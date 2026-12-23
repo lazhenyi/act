@@ -287,7 +287,13 @@ mod tests {
             report
                 .contains("Docker host:            DOCKER_HOST environment variable is not set\n")
         );
-        assert!(report.contains("Sockets found:\nConfig files:"));
+        let sockets = report
+            .find("Sockets found:\n")
+            .expect("report includes sockets section");
+        let config = report
+            .find("Config files:")
+            .expect("report includes config files section");
+        assert!(sockets < config);
         assert!(report.contains("Build info:\n"));
         assert!(build_info_section().contains("Rust package:"));
     }

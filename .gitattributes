@@ -1,0 +1,2 @@
+# Keep compatibility fixtures byte-identical across platforms.
+tests/fixtures/** -text
