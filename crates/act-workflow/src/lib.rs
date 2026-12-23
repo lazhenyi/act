@@ -8,6 +8,7 @@
 //! filesystem, or accesses the network.
 
 pub mod action;
+pub mod model;
 pub mod planner;
 pub mod schema;
 pub mod workflow;
@@ -15,11 +16,15 @@ pub mod workflow_pattern;
 pub mod yaml;
 
 pub use action::{Action, ActionError, ActionRuns, ActionRunsUsing, Input, Output, parse_action};
+pub use model::{
+    GitInfo, GitRevision, GithubContext, JobContainer, JobContext, JobService, NoGitInfo,
+    StepResult, StepStatus, StepStatusError, nested_map_lookup,
+};
 pub use planner::{Plan, PlannerError, Run, Stage, WorkflowPlanner, create_stages};
 pub use schema::{Schema, SchemaError};
 pub use workflow::{
     ContainerSpec, Defaults, Job, JobType, Step, StepType, Strategy, Workflow, WorkflowError,
-    parse_workflow,
+    parse_workflow, runs_on_labels,
 };
 pub use workflow_pattern::{
     EmptyTraceWriter, PatternError, TraceWriter, WorkflowPattern, compile_pattern,

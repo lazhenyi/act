@@ -4,6 +4,15 @@ description = "Execution engine: expression contexts, jobs, steps, workflow comm
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
 [lints]
 workspace = true
+
+[dependencies]
+act-core = { workspace = true }
+act-expr = { path = "../act-expr" }
+act-workflow = { workspace = true }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

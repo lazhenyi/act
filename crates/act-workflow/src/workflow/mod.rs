@@ -425,26 +425,7 @@ impl Job {
     /// Returns runner labels from `runs-on`, including `group` if present.
     #[must_use]
     pub fn runs_on(&self) -> Vec<String> {
-        match &self.raw_runs_on {
-            RawValue::Mapping(entries) => {
-                let labels = entries
-                    .iter()
-                    .find(|(key, _)| key == "labels")
-                    .map(|(_, value)| node_as_string_slice(value))
-                    .unwrap_or_default();
-                let mut result = labels;
-                if let Some(group) = entries
-                    .iter()
-                    .find(|(key, _)| key == "group")
-                    .and_then(|(_, value)| scalar_text(value))
-                    && !group.is_empty()
-                {
-                    result.push(group);
-                }
-                result
-            }
-            other => node_as_string_slice(other),
-        }
+        runs_on_labels(&self.raw_runs_on)
     }
 
     /// Returns true when `secrets` is the scalar value `inherit`.
@@ -696,6 +677,35 @@ fn decode_string_map_lenient(value: &RawValue) -> BTreeMap<String, String> {
         }
     }
     map
+}
+
+/// Returns runner labels from a decoded `runs-on` node.
+///
+/// Mirrors `Job.RunsOn` (`pkg/model/workflow.go:312-345 @9ae6f10`) for an
+/// already expression-evaluated node; the runner calls this after
+/// `EvaluateYamlNode` replaces expression scalars/sequences.
+#[must_use]
+pub fn runs_on_labels(node: &RawValue) -> Vec<String> {
+    match node {
+        RawValue::Mapping(entries) => {
+            let labels = entries
+                .iter()
+                .find(|(key, _)| key == "labels")
+                .map(|(_, value)| node_as_string_slice(value))
+                .unwrap_or_default();
+            let mut result = labels;
+            if let Some(group) = entries
+                .iter()
+                .find(|(key, _)| key == "group")
+                .and_then(|(_, value)| scalar_text(value))
+                && !group.is_empty()
+            {
+                result.push(group);
+            }
+            result
+        }
+        other => node_as_string_slice(other),
+    }
 }
 
 fn node_as_string_slice(node: &RawValue) -> Vec<String> {

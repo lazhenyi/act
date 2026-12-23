@@ -48,6 +48,14 @@ dependencies = [
 [[package]]
 name = "act-runner"
 version = "0.2.91"
+dependencies = [
+ "act-core",
+ "act-expr",
+ "act-workflow",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "act-workflow"
