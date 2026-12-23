@@ -7,7 +7,7 @@
 //! Container jobs, actions, and reusable workflows are deferred.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use act_core::logging::{EventSink, LogLevel, MatrixFields};
 use act_expr::Value;
@@ -16,7 +16,6 @@ use act_workflow::model::Run as ModelRun;
 use act_workflow::planner::{Plan, Run as PlanRun};
 use act_workflow::workflow::Step;
 use serde_json::json;
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -33,12 +32,19 @@ struct JobExecution {
     /// `skipped`), or `None` when the job produced no result (empty steps or
     /// unsupported platform).
     result: Option<String>,
-    /// Interpolated job outputs to write back to the workflow, when the job
-    /// ran to completion.
-    outputs: Option<BTreeMap<String, String>>,
 }
 
-type StageOutcome = Result<(usize, Vec<(usize, JobExecution)>), RunnerError>;
+/// Result of running one planner `Run` (all of its matrix members).
+#[derive(Debug)]
+struct RunGroupOutcome {
+    run_index: usize,
+    results: Vec<(usize, JobExecution)>,
+    /// Final shared job outputs after in-place interpolation, matching Go's
+    /// shared `Job.Outputs` map.
+    outputs: BTreeMap<String, String>,
+}
+
+type StageOutcome = Result<RunGroupOutcome, RunnerError>;
 
 /// Prepared matrix member ready to execute.
 #[derive(Debug, Clone)]
@@ -128,109 +134,92 @@ impl Runner {
         cancellation: CancellationToken,
     ) -> Result<(), RunnerError> {
         let base_logger = RunLogger::new(Some(sink));
-        let prepared = self.prepare_plan(plan, &base_logger);
-        let concurrent_jobs = self.config.get_concurrent_jobs();
+        let concurrent_jobs = self.config.get_concurrent_jobs().max(1);
         let event_json = self.event_json.clone();
         let mut max_job_name_len = 0usize;
 
         for stage_index in 0..plan.stages.len() {
-            let stage_prepared = &prepared[stage_index];
-            for prepared_run in stage_prepared {
+            // Mirrors pkg/runner/runner.go:131-218 @9ae6f10: matrices and
+            // names are evaluated when the stage executor runs, then the
+            // running maximum job-name width is applied to this stage's jobs.
+            let stage_prepared = self.prepare_stage(&plan.stages[stage_index].runs, &base_logger);
+            for prepared_run in &stage_prepared {
                 for member in &prepared_run.members {
                     if member.full_name.len() > max_job_name_len {
                         max_job_name_len = member.full_name.len();
                     }
                 }
             }
-            let stage_semaphore = Arc::new(Semaphore::new(concurrent_jobs.max(1)));
-            let mut stage_set: JoinSet<StageOutcome> = JoinSet::new();
-            for (run_index, prepared_run) in stage_prepared.iter().cloned().enumerate() {
-                let plan_run = plan.stages[stage_index].runs[run_index].clone();
-                let semaphore = Arc::clone(&stage_semaphore);
-                let config = self.config.clone();
-                let base_logger = base_logger.clone();
-                let event_json = event_json.clone();
-                let token = cancellation.child_token();
-                stage_set.spawn(async move {
-                    let permit =
-                        semaphore
-                            .acquire_owned()
-                            .await
-                            .map_err(|error| RunnerError::Message {
-                                message: error.to_string(),
-                            })?;
-                    let matrix_semaphore =
-                        Arc::new(Semaphore::new(prepared_run.max_parallel.max(1)));
-                    let mut inner: JoinSet<(usize, Result<JobExecution, RunnerError>)> =
-                        JoinSet::new();
-                    for (member_index, member) in prepared_run.members.into_iter().enumerate() {
-                        let plan_run = plan_run.clone();
-                        let config = config.clone();
-                        let matrix_semaphore = Arc::clone(&matrix_semaphore);
-                        let base_logger = base_logger.clone();
-                        let event_json = event_json.clone();
-                        let token = token.child_token();
-                        inner.spawn(async move {
-                            let _matrix_permit = matrix_semaphore.acquire_owned().await;
-                            let mut rc =
-                                build_run_context(&config, &plan_run, &member.matrix, &event_json);
-                            rc.name.clone_from(&member.name);
-                            rc.job_name.clone_from(&member.job_name);
-                            let job_display =
-                                format!("{:<width$}", member.full_name, width = max_job_name_len);
-                            let logger = base_logger.with_job(
-                                job_display,
-                                plan_run.job_id.clone(),
-                                Some(member.matrix_fields.clone()),
-                                config.dryrun,
-                            );
-                            rc.init_expression_evaluator();
-                            let result = execute_job(rc, logger, token, &config, &event_json).await;
-                            (member_index, result)
-                        });
+
+            // Mirrors common.NewParallelExecutor (pkg/common/executor.go):
+            // executors start in planner order and up to `concurrent_jobs`
+            // run at a time; max-parallel 1 therefore stays strictly ordered.
+            let mut stage_tasks: JoinSet<StageOutcome> = JoinSet::new();
+            let mut next_run = 0usize;
+            let mut stage_results: Vec<Option<RunGroupOutcome>> =
+                (0..stage_prepared.len()).map(|_| None).collect();
+            let mut first_error: Option<RunnerError> = None;
+            loop {
+                while stage_tasks.len() < concurrent_jobs && next_run < stage_prepared.len() {
+                    let run_index = next_run;
+                    next_run += 1;
+                    let prepared_run = stage_prepared[run_index].clone();
+                    let plan_run = plan.stages[stage_index].runs[run_index].clone();
+                    let config = self.config.clone();
+                    let base_logger = base_logger.clone();
+                    let event_json = event_json.clone();
+                    let token = cancellation.child_token();
+                    stage_tasks.spawn(async move {
+                        execute_run_group(
+                            run_index,
+                            prepared_run,
+                            plan_run,
+                            config,
+                            base_logger,
+                            event_json,
+                            token,
+                            max_job_name_len,
+                        )
+                        .await
+                    });
+                }
+                if stage_tasks.is_empty() {
+                    break;
+                }
+                match stage_tasks.join_next().await {
+                    Some(Ok(Ok(outcome))) => {
+                        let run_index = outcome.run_index;
+                        stage_results[run_index] = Some(outcome);
                     }
-                    let mut results = Vec::new();
-                    while let Some(joined) = inner.join_next().await {
-                        match joined {
-                            Ok((index, result)) => results.push((index, result?)),
-                            Err(error) => {
-                                return Err(RunnerError::Message {
-                                    message: error.to_string(),
-                                });
-                            }
+                    Some(Ok(Err(error))) => {
+                        if first_error.is_none() {
+                            first_error = Some(error);
                         }
                     }
-                    results.sort_by_key(|(index, _)| *index);
-                    drop(permit);
-                    Ok((run_index, results))
-                });
-            }
-            let mut stage_results: Vec<Option<Vec<(usize, JobExecution)>>> =
-                (0..stage_prepared.len()).map(|_| None).collect();
-            while let Some(joined) = stage_set.join_next().await {
-                match joined {
-                    Ok(Ok((run_index, results))) => {
-                        stage_results[run_index] = Some(results);
+                    Some(Err(error)) => {
+                        if first_error.is_none() {
+                            first_error = Some(RunnerError::Message {
+                                message: error.to_string(),
+                            });
+                        }
                     }
-                    Ok(Err(error)) => return Err(error),
-                    Err(error) => {
-                        return Err(RunnerError::Message {
-                            message: error.to_string(),
-                        });
-                    }
+                    None => break,
                 }
             }
-            for (run_index, results) in stage_results.into_iter().enumerate() {
-                let Some(results) = results else {
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+
+            for (run_index, outcome) in stage_results.into_iter().enumerate() {
+                let Some(outcome) = outcome else {
                     continue;
                 };
-                let mut outcomes: Vec<JobExecution> =
-                    results.into_iter().map(|(_, outcome)| outcome).collect();
+                let outputs = outcome.outputs;
                 let mut any_failure = false;
                 let mut any_success = false;
                 let mut any_skipped = false;
-                for outcome in &outcomes {
-                    match outcome.result.as_deref() {
+                for (_, execution) in &outcome.results {
+                    match execution.result.as_deref() {
                         Some("failure") => any_failure = true,
                         Some("success") => any_success = true,
                         Some("skipped") => any_skipped = true,
@@ -246,107 +235,188 @@ impl Runner {
                 } else {
                     None
                 };
-                let outputs = outcomes
-                    .iter_mut()
-                    .rev()
-                    .find_map(|outcome| outcome.outputs.take());
-                apply_run_outcome(plan, stage_index, run_index, aggregated, outputs);
+                apply_run_outcome(plan, stage_index, run_index, aggregated, Some(outputs));
             }
         }
         handle_failure(plan)
     }
 
-    fn prepare_plan(&self, plan: &Plan, base_logger: &RunLogger) -> Vec<Vec<PreparedRun>> {
-        let mut prepared_stages = Vec::with_capacity(plan.stages.len());
-        for stage in &plan.stages {
-            let mut prepared_stage = Vec::with_capacity(stage.runs.len());
-            for run in &stage.runs {
-                let workflow_name = run.workflow.name.clone();
-                let mut job = run.job().map(|job| job.into_owned()).unwrap_or_default();
-                if job.strategy.is_some() {
-                    let strategy_rc =
-                        build_run_context(&self.config, run, &BTreeMap::new(), &self.event_json);
-                    let mut strategy_rc = strategy_rc;
-                    strategy_rc.init_expression_evaluator();
-                    let mut raw_matrix = job
-                        .strategy
-                        .as_ref()
-                        .map(|strategy| strategy.raw_matrix.clone())
-                        .unwrap_or(RawValue::Null);
-                    if let Some(evaluator) = strategy_rc.expr_eval.as_ref()
-                        && let Err(error) = evaluator.evaluate_yaml_node(&mut raw_matrix)
-                    {
-                        base_logger.emit(
-                            LogLevel::Error,
-                            format!("Error while evaluating matrix: {error}"),
-                        );
-                    }
-                    if let Some(strategy) = job.strategy.as_mut() {
-                        strategy.raw_matrix = raw_matrix;
-                    }
-                }
-                let raw_matrixes = match job.matrixes() {
-                    Ok(matrixes) => matrixes,
-                    Err(error) => {
-                        base_logger.emit(
-                            LogLevel::Error,
-                            format!("Error while get job's matrix: {error}"),
-                        );
-                        Vec::new()
-                    }
-                };
-                let selected = select_matrixes(&raw_matrixes, &self.config.matrix);
-                let mut max_parallel = job
+    fn prepare_stage(&self, runs: &[PlanRun], base_logger: &RunLogger) -> Vec<PreparedRun> {
+        let mut prepared_stage = Vec::with_capacity(runs.len());
+        for run in runs {
+            let workflow_name = run.workflow.name.clone();
+            let mut job = run.job().map(|job| job.into_owned()).unwrap_or_default();
+            if job.strategy.is_some() {
+                let mut strategy_rc =
+                    build_run_context(&self.config, run, &BTreeMap::new(), &self.event_json);
+                strategy_rc.init_expression_evaluator();
+                let mut raw_matrix = job
                     .strategy
                     .as_ref()
-                    .map_or(4, |strategy| strategy.max_parallel);
-                if (selected.len() as i64) < max_parallel {
-                    max_parallel = selected.len() as i64;
+                    .map(|strategy| strategy.raw_matrix.clone())
+                    .unwrap_or(RawValue::Null);
+                if let Some(evaluator) = strategy_rc.expr_eval.as_ref()
+                    && let Err(error) = evaluator.evaluate_yaml_node(&mut raw_matrix)
+                {
+                    base_logger.emit(
+                        LogLevel::Error,
+                        format!("Error while evaluating matrix: {error}"),
+                    );
                 }
-                let max_parallel = if max_parallel <= 0 {
-                    0
+                if let Some(strategy) = job.strategy.as_mut() {
+                    strategy.raw_matrix = raw_matrix;
+                }
+            }
+            let raw_matrixes = match job.matrixes() {
+                Ok(matrixes) => matrixes,
+                Err(error) => {
+                    base_logger.emit(
+                        LogLevel::Error,
+                        format!("Error while get job's matrix: {error}"),
+                    );
+                    Vec::new()
+                }
+            };
+            let selected = select_matrixes(&raw_matrixes, &self.config.matrix);
+            let mut max_parallel = job
+                .strategy
+                .as_ref()
+                .map_or(4, |strategy| strategy.max_parallel);
+            if (selected.len() as i64) < max_parallel {
+                max_parallel = selected.len() as i64;
+            }
+            let max_parallel = if max_parallel <= 0 {
+                0
+            } else {
+                max_parallel as usize
+            };
+            let mut members = Vec::with_capacity(selected.len());
+            for (index, raw_matrix) in selected.iter().enumerate() {
+                let matrix: BTreeMap<String, Value> = raw_matrix
+                    .iter()
+                    .map(|(key, value)| (key.clone(), raw_value_to_value(value)))
+                    .collect();
+                let matrix_fields: MatrixFields = matrix
+                    .iter()
+                    .map(|(key, value)| (key.clone(), matrix_value_to_json(value)))
+                    .collect();
+                let mut rc = build_run_context(&self.config, run, &matrix, &self.event_json);
+                rc.init_expression_evaluator();
+                let mut name = rc.new_expression_evaluator().interpolate(&run.to_string());
+                let job_name = name.clone();
+                if selected.len() > 1 {
+                    name = format!("{}-{}", name, index + 1);
+                }
+                let full_name = if workflow_name.is_empty() {
+                    name.clone()
                 } else {
-                    max_parallel as usize
+                    format!("{workflow_name}/{name}")
                 };
-                let mut members = Vec::with_capacity(selected.len());
-                for (index, raw_matrix) in selected.iter().enumerate() {
-                    let matrix: BTreeMap<String, Value> = raw_matrix
-                        .iter()
-                        .map(|(key, value)| (key.clone(), raw_value_to_value(value)))
-                        .collect();
-                    let matrix_fields: MatrixFields = matrix
-                        .iter()
-                        .map(|(key, value)| (key.clone(), matrix_value_to_json(value)))
-                        .collect();
-                    let mut rc = build_run_context(&self.config, run, &matrix, &self.event_json);
-                    rc.init_expression_evaluator();
-                    let mut name = rc.new_expression_evaluator().interpolate(&run.to_string());
-                    let job_name = name.clone();
-                    if selected.len() > 1 {
-                        name = format!("{}-{}", name, index + 1);
-                    }
-                    let full_name = if workflow_name.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{workflow_name}/{name}")
-                    };
-                    members.push(PreparedMember {
-                        matrix,
-                        matrix_fields,
-                        name,
-                        job_name,
-                        full_name,
-                    });
-                }
-                prepared_stage.push(PreparedRun {
-                    max_parallel,
-                    members,
+                members.push(PreparedMember {
+                    matrix,
+                    matrix_fields,
+                    name,
+                    job_name,
+                    full_name,
                 });
             }
-            prepared_stages.push(prepared_stage);
+            prepared_stage.push(PreparedRun {
+                max_parallel,
+                members,
+            });
         }
-        prepared_stages
+        prepared_stage
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_run_group(
+    run_index: usize,
+    prepared_run: PreparedRun,
+    plan_run: PlanRun,
+    config: Config,
+    base_logger: RunLogger,
+    event_json: String,
+    token: CancellationToken,
+    max_job_name_len: usize,
+) -> Result<RunGroupOutcome, RunnerError> {
+    let shared_outputs: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(
+        plan_run
+            .job()
+            .map(|job| job.outputs.clone())
+            .unwrap_or_default(),
+    ));
+    let max_parallel = prepared_run.max_parallel.max(1);
+    let members = prepared_run.members;
+    let mut tasks: JoinSet<(usize, Result<JobExecution, RunnerError>)> = JoinSet::new();
+    let mut next_member = 0usize;
+    let mut results: Vec<Option<JobExecution>> = (0..members.len()).map(|_| None).collect();
+    let mut first_error: Option<RunnerError> = None;
+    loop {
+        while tasks.len() < max_parallel && next_member < members.len() {
+            let index = next_member;
+            next_member += 1;
+            let member = members[index].clone();
+            let plan_run = plan_run.clone();
+            let config = config.clone();
+            let base_logger = base_logger.clone();
+            let event_json = event_json.clone();
+            let token = token.child_token();
+            let shared_outputs = Arc::clone(&shared_outputs);
+            tasks.spawn(async move {
+                let mut rc = build_run_context(&config, &plan_run, &member.matrix, &event_json);
+                rc.name.clone_from(&member.name);
+                rc.job_name.clone_from(&member.job_name);
+                let job_display = format!("{:<width$}", member.full_name, width = max_job_name_len);
+                let logger = base_logger.with_job(
+                    job_display,
+                    plan_run.job_id.clone(),
+                    Some(member.matrix_fields.clone()),
+                    config.dryrun,
+                );
+                rc.init_expression_evaluator();
+                let result =
+                    execute_job(rc, logger, token, &config, &event_json, shared_outputs).await;
+                (index, result)
+            });
+        }
+        if tasks.is_empty() {
+            break;
+        }
+        match tasks.join_next().await {
+            Some(Ok((index, Ok(execution)))) => results[index] = Some(execution),
+            Some(Ok((_, Err(error)))) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+            Some(Err(error)) => {
+                if first_error.is_none() {
+                    first_error = Some(RunnerError::Message {
+                        message: error.to_string(),
+                    });
+                }
+            }
+            None => break,
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    let results = results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, execution)| execution.map(|execution| (index, execution)))
+        .collect();
+    let outputs = shared_outputs
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    Ok(RunGroupOutcome {
+        run_index,
+        results,
+        outputs,
+    })
 }
 
 impl Config {
@@ -547,6 +617,7 @@ async fn execute_job(
     cancellation: CancellationToken,
     config: &Config,
     event_json: &str,
+    shared_outputs: Arc<Mutex<BTreeMap<String, String>>>,
 ) -> Result<JobExecution, RunnerError> {
     if rc.expr_eval.is_none() {
         rc.init_expression_evaluator();
@@ -569,7 +640,6 @@ async fn execute_job(
             }
             return Ok(JobExecution {
                 result: Some("skipped".to_owned()),
-                outputs: None,
             });
         }
         for platform_name in rc.runs_on_platform_names() {
@@ -577,10 +647,7 @@ async fn execute_job(
                 "\u{1f6a7}  Skipping unsupported platform -- Try running with `-P {platform_name}=...`"
             ));
         }
-        return Ok(JobExecution {
-            result: None,
-            outputs: None,
-        });
+        return Ok(JobExecution { result: None });
     }
 
     let run_label = rc
@@ -598,10 +665,7 @@ async fn execute_job(
     let mut steps: Vec<Step> = rc.job().map(|job| job.steps.clone()).unwrap_or_default();
     if steps.is_empty() {
         logger.debug("No steps found");
-        return Ok(JobExecution {
-            result: None,
-            outputs: None,
-        });
+        return Ok(JobExecution { result: None });
     }
     for (index, step) in steps.iter_mut().enumerate() {
         if step.id.is_empty() {
@@ -718,17 +782,26 @@ async fn execute_job(
             host.remove();
         }
     }
-    let job_outputs = rc.job().map(|job| job.outputs.clone()).unwrap_or_default();
-    let outputs = if job_outputs.is_empty() {
-        None
-    } else {
-        let evaluator = rc.new_expression_evaluator();
-        let mut interpolated = BTreeMap::new();
-        for (key, value) in job_outputs {
-            interpolated.insert(key, evaluator.interpolate(&value));
+    // Mirrors RunContext.interpolateOutputs (pkg/runner/run_context.go:660-668
+    // @9ae6f10): Go mutates the shared Job.Outputs map in place, so with
+    // max-parallel 1 the first matrix member replaces each expression and
+    // later members see the already-interpolated value. A mutex reproduces
+    // that read-modify-write order without a data race.
+    if let Ok(mut guard) = shared_outputs.lock() {
+        let entries: Vec<(String, String)> = guard
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !entries.is_empty() {
+            let evaluator = rc.new_expression_evaluator();
+            for (key, value) in entries {
+                let interpolated = evaluator.interpolate(&value);
+                if interpolated != value {
+                    guard.insert(key, interpolated);
+                }
+            }
         }
-        Some(interpolated)
-    };
+    }
     {
         let extra = BTreeMap::from([("stepResult".to_owned(), json!("success"))]);
         complete_logger.emit_with_extra(
@@ -758,6 +831,5 @@ async fn execute_job(
     logger.emit_with_extra(LogLevel::Info, message, extra);
     Ok(JobExecution {
         result: Some(job_result),
-        outputs,
     })
 }

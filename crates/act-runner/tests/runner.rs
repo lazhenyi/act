@@ -330,3 +330,174 @@ async fn orchestrator_empty_steps_job_logs_no_steps_found() {
         .unwrap_or_default();
     assert_eq!(result, "");
 }
+
+#[tokio::test]
+async fn matrix_max_parallel_one_runs_in_index_order_deterministically() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let yaml = r#"
+name: wf
+on: push
+jobs:
+  first:
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      matrix:
+        item: [one, two]
+    steps:
+      - if: false
+        run: echo hi
+"#;
+    for _ in 0..3 {
+        let mut plan = make_plan(yaml);
+        let sink = Arc::new(RecordingSink::default());
+        let runner = Runner::new(config_for(&dir.path().to_string_lossy())).expect("runner");
+        runner
+            .run_plan(&mut plan, sink.clone())
+            .await
+            .expect("plan ok");
+        let matrix_messages: Vec<String> = sink
+            .messages()
+            .into_iter()
+            .filter(|message| message.starts_with("\u{1f9ea}  Matrix:"))
+            .collect();
+        assert_eq!(
+            matrix_messages,
+            vec![
+                "\u{1f9ea}  Matrix: map[item:one]".to_owned(),
+                "\u{1f9ea}  Matrix: map[item:two]".to_owned()
+            ]
+        );
+        let job_names: Vec<String> = sink
+            .events()
+            .into_iter()
+            .filter(|event| event.message.contains("Job succeeded"))
+            .filter_map(|event| event.job)
+            .map(|job| job.trim_end().to_owned())
+            .collect();
+        assert_eq!(
+            job_names,
+            vec!["wf/first-1".to_owned(), "wf/first-2".to_owned()]
+        );
+    }
+}
+
+#[tokio::test]
+async fn matrix_outputs_use_go_shared_in_place_interpolation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let yaml = r#"
+name: wf
+on: push
+jobs:
+  first:
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      matrix:
+        item: [one, two]
+    outputs:
+      out: "matrix-${{ matrix.item }}-${{ github.event_name }}"
+    steps:
+      - if: false
+        run: echo hi
+  second:
+    needs: first
+    runs-on: ubuntu-latest
+    outputs:
+      seen: ${{ needs.first.outputs.out }}
+    steps:
+      - if: false
+        run: echo hi
+"#;
+    for _ in 0..2 {
+        let mut plan = make_plan(yaml);
+        let sink = Arc::new(RecordingSink::default());
+        let runner = Runner::new(config_for(&dir.path().to_string_lossy())).expect("runner");
+        runner.run_plan(&mut plan, sink).await.expect("plan ok");
+        let all_runs = || plan.stages.iter().flat_map(|stage| stage.runs.iter());
+        let first = all_runs()
+            .find(|run| run.job_id == "first")
+            .and_then(|run| run.job())
+            .expect("first job");
+        assert_eq!(first.outputs["out"], "matrix-one-push");
+        let second = all_runs()
+            .find(|run| run.job_id == "second")
+            .and_then(|run| run.job())
+            .expect("second job");
+        assert_eq!(second.outputs["seen"], "matrix-one-push");
+    }
+}
+
+#[tokio::test]
+async fn multi_stage_job_name_padding_matches_go_oracle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let yaml = r#"
+name: wf
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - if: false
+        run: echo hi
+  longername:
+    needs: a
+    runs-on: ubuntu-latest
+    steps:
+      - if: false
+        run: echo hi
+  z:
+    needs: a
+    runs-on: ubuntu-latest
+    steps:
+      - if: false
+        run: echo hi
+"#;
+    let mut plan = make_plan(yaml);
+    let sink = Arc::new(RecordingSink::default());
+    let runner = Runner::new(config_for(&dir.path().to_string_lossy())).expect("runner");
+    runner
+        .run_plan(&mut plan, sink.clone())
+        .await
+        .expect("plan ok");
+    let events = sink.events();
+    let a_job = events
+        .iter()
+        .find(|event| {
+            event.message.contains("Run Set up job")
+                && event
+                    .job
+                    .as_deref()
+                    .is_some_and(|job| job.starts_with("wf/a"))
+        })
+        .and_then(|event| event.job.clone())
+        .expect("a event");
+    // Go oracle probe: stage 0 has no longer sibling, so `wf/a` is not padded
+    // by the longer names in the later stage (per-stage cumulative max).
+    assert_eq!(a_job, "wf/a");
+    let width = "wf/longername".len();
+    let long_job = events
+        .iter()
+        .find(|event| {
+            event.message.contains("Run Set up job")
+                && event
+                    .job
+                    .as_deref()
+                    .is_some_and(|job| job.starts_with("wf/longername"))
+        })
+        .and_then(|event| event.job.clone())
+        .expect("long event");
+    assert_eq!(long_job, "wf/longername");
+    let z_job = events
+        .iter()
+        .find(|event| {
+            event.message.contains("Run Set up job")
+                && event
+                    .job
+                    .as_deref()
+                    .is_some_and(|job| job.starts_with("wf/z"))
+        })
+        .and_then(|event| event.job.clone())
+        .expect("z event");
+    assert_eq!(z_job, format!("{:<width$}", "wf/z", width = width));
+}
