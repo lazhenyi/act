@@ -16,6 +16,10 @@ mod actrc;
 mod format;
 mod options;
 mod options_table;
+// Workflow loading is exercised by unit tests now and wired into `--list`,
+// `--graph`, and execution commands in later steps.
+#[allow(dead_code)]
+mod workflow_loader;
 
 use std::process::ExitCode;
 

@@ -11,9 +11,11 @@ path = "src/main.rs"
 
 [dependencies]
 act-core.workspace = true
+act-workflow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
