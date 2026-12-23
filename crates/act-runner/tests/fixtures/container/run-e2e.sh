@@ -24,6 +24,7 @@ fi
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1001}"
 export DOCKER_HOST="${DOCKER_HOST:-unix:///run/user/1001/podman/podman.sock}"
+export ACT_DISABLE_VERSION_CHECK="${ACT_DISABLE_VERSION_CHECK:-1}"
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../../../.." && pwd)
@@ -37,7 +38,6 @@ WORK_CREATED="$SCRIPT_DIR/scenario-c/created.txt"
 cleanup() {
   rm -f "$WORK_CREATED"
   podman rm -f act-s10-svcimg >/dev/null 2>&1 || true
-  podman volume rm act-toolcache >/dev/null 2>&1 || true
   podman rmi -f "$SERVICE_IMAGE" >/dev/null 2>&1 || true
   rm -rf "$TMP"
 }
@@ -113,13 +113,12 @@ fi
 rm -f "$WORK_CREATED"
 
 # --- Residual resource check ---
-podman volume rm act-toolcache >/dev/null 2>&1 || true
 leftovers=""
 for kind in ps network volume; do
   case "$kind" in
     ps) items=$(podman ps -a --format '{{.Names}}' | grep -E '^act-' || true) ;;
     network) items=$(podman network ls --format '{{.Name}}' | grep -E '^act-' || true) ;;
-    volume) items=$(podman volume ls --format '{{.Name}}' | grep -E '^act-' || true) ;;
+    volume) items=$(podman volume ls --format '{{.Name}}' | grep -E '^act-' | grep -v '^act-toolcache$' || true) ;;
   esac
   if [ -n "$items" ]; then
     leftovers="$leftovers
@@ -130,4 +129,4 @@ if [ -n "$leftovers" ]; then
   echo "FAIL residual resources:$leftovers"
   exit 1
 fi
-echo "PASS cleanup: no act-* containers/networks/volumes left"
+echo "PASS cleanup: no act-* containers/networks/unshared volumes left"

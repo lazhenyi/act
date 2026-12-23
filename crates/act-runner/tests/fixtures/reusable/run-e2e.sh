@@ -15,6 +15,7 @@ fi
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/1001}"
 export DOCKER_HOST="${DOCKER_HOST:-unix:///run/user/1001/podman/podman.sock}"
+export ACT_DISABLE_VERSION_CHECK="${ACT_DISABLE_VERSION_CHECK:-1}"
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../../../.." && pwd)
@@ -25,7 +26,7 @@ TMP=$(mktemp -d)
 
 cleanup() {
   rm -rf "$TMP"
-  for vol in $(podman volume ls --format '{{.Name}}' 2>/dev/null | grep -E '^act-' || true); do
+  for vol in $(podman volume ls --format '{{.Name}}' 2>/dev/null | grep -E '^act-' | grep -v '^act-toolcache$' || true); do
     podman volume rm "$vol" >/dev/null 2>&1 || true
   done
 }
