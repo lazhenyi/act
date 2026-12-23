@@ -79,17 +79,23 @@ impl HostEnvironment {
         fs::create_dir_all(&base)?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
+            .map(|duration| duration.as_nanos() as u64)
             .unwrap_or_default();
         let sequence = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
-        let mut attempt = 0u32;
+        let mut attempt = 0u64;
         let root = loop {
-            let name = format!(
-                "act-{:x}{:x}{:x}",
-                std::process::id(),
-                sequence.wrapping_add(u64::from(attempt)),
-                nanos
-            );
+            // Mirrors `startHostEnvironment`
+            // (pkg/runner/run_context.go:201-204 @9ae6f10): 8 random bytes
+            // rendered as 16 lowercase hex characters under the action cache.
+            let mut state = nanos
+                ^ (u64::from(std::process::id()) << 32)
+                ^ sequence
+                    .wrapping_add(attempt)
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let name = format!("{state:016x}");
             let candidate = base.join(name);
             match fs::create_dir(&candidate) {
                 Ok(()) => break candidate,
@@ -288,16 +294,15 @@ impl HostEnvironment {
     pub fn archive_path(&self, src: &Path) -> io::Result<Vec<u8>> {
         let src = src.to_path_buf();
         let metadata = fs::symlink_metadata(&src)?;
-        let mut builder = tar::Builder::new(Vec::new());
         if metadata.is_dir() {
-            append_dir_entries(&mut builder, &src, Path::new(""))?;
-        } else {
-            let name = src
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".to_owned());
-            builder.append_path_with_name(&src, &name)?;
+            return archive_directory(&src);
         }
+        let mut builder = tar::Builder::new(Vec::new());
+        let name = src
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_owned());
+        builder.append_path_with_name(&src, &name)?;
         builder.into_inner().map_err(io::Error::other)
     }
 
@@ -314,6 +319,23 @@ impl HostEnvironment {
     pub fn remove(&self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// Builds a tar archive of `src` with entries relative to `src` and no
+/// top-level directory entry.
+///
+/// Mirrors the archive layout produced by `containerReference.CopyDir`
+/// (`pkg/container/docker_run.go:755-800 @9ae6f10`) and `HostEnvironment`
+/// `GetContainerArchive` (`pkg/container/host_environment.go:122-170
+/// @9ae6f10`).
+///
+/// # Errors
+///
+/// Returns the underlying filesystem or archive error.
+pub(crate) fn archive_directory(src: &Path) -> io::Result<Vec<u8>> {
+    let mut builder = tar::Builder::new(Vec::new());
+    append_dir_entries(&mut builder, src, Path::new(""))?;
+    builder.into_inner().map_err(io::Error::other)
 }
 
 fn append_dir_entries(
@@ -382,7 +404,8 @@ fn clean_lexical(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::HostEnvironment;
+    use super::{HostEnvironment, archive_directory};
+    use std::fs;
 
     // Mirrors startHostEnvironment's MkdirAll behavior
     // (pkg/runner/run_context.go:205-215 @9ae6f10).
@@ -394,5 +417,50 @@ mod tests {
         assert!(host.root.starts_with(&cache));
         assert!(cache.is_dir());
         host.remove();
+    }
+
+    #[test]
+    fn scratch_dir_name_matches_go_sixteen_hex_chars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host =
+            HostEnvironment::create(&dir.path().to_string_lossy(), "work").expect("host env");
+        let name = host
+            .root
+            .file_name()
+            .expect("file name")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(name.len(), 16, "unexpected scratch directory name {name}");
+        assert!(name.chars().all(|ch| ch.is_ascii_hexdigit()), "{name}");
+        host.remove();
+    }
+
+    #[test]
+    fn archive_directory_entries_are_relative_without_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("a.txt"), "a").unwrap();
+        fs::write(dir.path().join("sub/b.txt"), "b").unwrap();
+        let archive = archive_directory(dir.path()).unwrap();
+        let mut tar = tar::Archive::new(archive.as_slice());
+        let names: Vec<String> = tar
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert!(names.contains(&"a.txt".to_owned()));
+        assert!(names.contains(&"sub/b.txt".to_owned()));
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.starts_with("./") && name != ".")
+        );
     }
 }

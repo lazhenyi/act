@@ -1,0 +1,1577 @@
+{
+  "version": 1,
+  "description": "S15 Go runner fixture differential manifest; workflow paths are relative to the fixture dir (\".\" = fixture dir) and invoked with workdir = copied tests/fixtures/go/pkg/runner/testdata root to mirror Go runner_test.go",
+  "fixtures": [
+    {
+      "name": ".github",
+      "kind": "support",
+      "runs": [],
+      "note": "shared reusable workflows used by uses-workflow (pull_request local-workflow.yml) and uses-workflow-defaults"
+    },
+    {
+      "name": "GITHUB_ENV-use-in-env-ctx",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "GITHUB_STATE",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "act-composite-env-test",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "action-cache-v2-fetch-failure-is-job-error",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host",
+          "args": [
+            "--action-offline-mode"
+          ],
+          "note": "Go test injects failing mock cache; CLI equivalent uses offline mode with empty cache so fetch fails"
+        }
+      ],
+      "note": "mock cache failure"
+    },
+    {
+      "name": "actions",
+      "kind": "support",
+      "runs": [],
+      "note": "local actions (action1/node12/node16/node20/docker-local/docker-url/composite) used by basic, parallel, local-action-* fixtures"
+    },
+    {
+      "name": "actions-environment-and-context-tests",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "basic",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "checkout",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "commands",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "composite-fail-with-output",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "container-hostname",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "defaults-run",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "main.yaml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "dir with spaces",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "do-not-leak-step-env-in-composite",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "docker-action-custom-path",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "docker-action-host-env",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "ensure-post-steps",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "env-and-path",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yaml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "environment-files",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yaml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "environment-files-parser-bug",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yaml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "environment-variables",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "evalenv",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "evalmatrix",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "evalmatrix-merge-array",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "evalmatrix-merge-map",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "evalmatrixneeds",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "evalmatrixneeds2",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "fail",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "if-env-act",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "if-expressions",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "input-from-cli",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "workflow_dispatch",
+          "workflow": "input.yml",
+          "mode": "host",
+          "inputs": [
+            "SOME_INPUT=input"
+          ]
+        }
+      ],
+      "note": "CLI input SOME_INPUT"
+    },
+    {
+      "name": "inputs-via-env-context",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "issue-104",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "main.yaml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "issue-1195",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "issue-122",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "main.yaml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "issue-141",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "main.yaml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent tables; real CLI differential attempted; classify env-blocked if external tooling required"
+    },
+    {
+      "name": "issue-1595",
+      "kind": "planner",
+      "runs": [
+        {
+          "id": "missing",
+          "event": "push",
+          "workflow": "missing.yml",
+          "mode": "host",
+          "args": [
+            "--list"
+          ],
+          "expect_kind": "list"
+        },
+        {
+          "id": "no-event",
+          "event": "push",
+          "workflow": "no-event.yml",
+          "mode": "host",
+          "args": [
+            "--list"
+          ],
+          "expect_kind": "list"
+        },
+        {
+          "id": "no-first",
+          "event": "push",
+          "workflow": "no-first.yml",
+          "mode": "host",
+          "args": [
+            "--list"
+          ],
+          "expect_kind": "list"
+        }
+      ],
+      "note": "Go planner error fixtures (missing needs, no events, no first job)"
+    },
+    {
+      "name": "issue-597",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "spelling.yaml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "issue-598",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "spelling.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "job-container",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "job-container-invalid-credentials",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "job-container-non-root",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "job-needs-context-contains-result",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "job-nil-step",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "note": "null step entry; planner/runner parity"
+    },
+    {
+      "name": "job-status-check",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "local-action-docker-url",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "local-action-dockerfile",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "local-action-js",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "local-action-via-composite-dockerfile",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "local-remote-action-overrides",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container",
+          "local_repositories": {
+            "https://github.com/nektos/test-override@a": "actions/node20",
+            "nektos/test-override@b": "actions/node16"
+          }
+        }
+      ],
+      "note": "config/config.yml local-repositories translated to --local-repository"
+    },
+    {
+      "name": "localdockerimagetest_",
+      "kind": "support",
+      "runs": [],
+      "note": "local Docker action (Dockerfile only) used by local-action-dockerfile and local-action-via-composite-dockerfile"
+    },
+    {
+      "name": "mask-values",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "matrix",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host",
+          "platform_extra": {
+            "ubuntu-18.04": "-self-hosted",
+            "macos-latest": "-self-hosted",
+            "ubuntu-16.04": "-self-hosted"
+          }
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "matrix-exitcode",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host",
+          "platform_extra": {
+            "ubuntu-18.04": "-self-hosted",
+            "macos-latest": "-self-hosted",
+            "ubuntu-16.04": "-self-hosted"
+          }
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "matrix-include-exclude",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host",
+          "platform_extra": {
+            "ubuntu-18.04": "-self-hosted",
+            "macos-latest": "-self-hosted",
+            "ubuntu-16.04": "-self-hosted"
+          }
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "matrix-with-user-inclusions",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host",
+          "platform_extra": {
+            "ubuntu-18.04": "-self-hosted",
+            "macos-latest": "-self-hosted",
+            "ubuntu-16.04": "-self-hosted"
+          },
+          "args": [
+            "--matrix",
+            "node:8",
+            "--matrix",
+            "node:8.x",
+            "--matrix",
+            "os:ubuntu-18.04"
+          ]
+        }
+      ],
+      "note": "CLI --matrix user inclusions",
+      "unordered_jobs": true
+    },
+    {
+      "name": "mysql-service-container-with-health-check",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "serial": true
+    },
+    {
+      "name": "networking",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "nix-prepend-path",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "no-panic-on-invalid-composite-action",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "node",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent tables; real CLI differential attempted; classify env-blocked if external tooling required"
+    },
+    {
+      "name": "non-existent-action",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "outputs",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "parallel",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "path-handling",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "post-step-failure-is-job-failure",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "pull-request",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "pull_request",
+          "workflow": "main.yaml",
+          "mode": "container",
+          "auto_eventpath": true
+        }
+      ],
+      "note": "event.json provided"
+    },
+    {
+      "name": "python",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "main.yml",
+          "mode": "host"
+        }
+      ],
+      "note": "not in Go TestRunEvent tables; real CLI differential attempted; classify env-blocked if external tooling required"
+    },
+    {
+      "name": "remote-action-composite-action-ref",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "remote-action-composite-js-pre-with-defaults",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "remote-action-docker",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "remote-action-docker-new-cache",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "remote-action-js",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "remote-action-js-node-user",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "runs-on",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "secrets",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host",
+          "env_file": ".env",
+          "secret_file": ".secrets"
+        }
+      ],
+      "note": "fixture .env/.secrets loaded via explicit CLI flags"
+    },
+    {
+      "name": "services",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yaml",
+          "mode": "container"
+        }
+      ],
+      "serial": true
+    },
+    {
+      "name": "services-empty-image",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yaml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "services-host-network",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "custom",
+          "platforms": {
+            "ubuntu-latest": "act-ci/bookworm-curl:latest"
+          }
+        }
+      ],
+      "note": "requires CI image act-ci/bookworm-curl:latest and nginx:latest"
+    },
+    {
+      "name": "services-with-container",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "custom",
+          "platforms": {
+            "ubuntu-latest": "act-ci/bookworm-curl:latest"
+          }
+        }
+      ],
+      "note": "requires CI image act-ci/bookworm-curl:latest and nginx:latest"
+    },
+    {
+      "name": "set-env-new-env-file-per-step",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "set-env-step-env-override",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "shells",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "defaults",
+          "event": "push",
+          "workflow": "defaults",
+          "mode": "custom",
+          "platforms": {
+            "ubuntu-latest": "node:24-bookworm-slim"
+          }
+        },
+        {
+          "id": "bash",
+          "event": "push",
+          "workflow": "bash",
+          "mode": "container"
+        },
+        {
+          "id": "sh",
+          "event": "push",
+          "workflow": "sh",
+          "mode": "custom",
+          "platforms": {
+            "ubuntu-latest": "node:24-bookworm-slim"
+          }
+        },
+        {
+          "id": "python",
+          "event": "push",
+          "workflow": "python",
+          "mode": "custom",
+          "platforms": {
+            "ubuntu-latest": "python:3.13-slim-bookworm"
+          }
+        },
+        {
+          "id": "pwsh",
+          "event": "push",
+          "workflow": "pwsh",
+          "mode": "custom",
+          "platforms": {
+            "ubuntu-latest": "catthehacker/ubuntu:pwsh-latest"
+          }
+        },
+        {
+          "id": "custom",
+          "event": "push",
+          "workflow": "custom",
+          "mode": "custom",
+          "platforms": {
+            "ubuntu-latest": "catthehacker/ubuntu:pwsh-latest"
+          },
+          "note": "upstream Go test table has this case commented out (TODO)"
+        }
+      ],
+      "note": "multiple shell workflows; each subdirectory is an invocation",
+      "unordered_jobs": true
+    },
+    {
+      "name": "steps-context",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "conclusion",
+          "event": "push",
+          "workflow": "conclusion",
+          "mode": "host"
+        },
+        {
+          "id": "outcome",
+          "event": "push",
+          "workflow": "outcome",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "stepsummary",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-action-with-pre-and-post-step",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-and-run-in-one-step",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "note": "invalid step with both uses and run"
+    },
+    {
+      "name": "uses-composite",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "uses-composite-check-for-input-collision",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "uses-composite-check-for-input-in-if-uses",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "uses-composite-check-for-input-shadowing",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "uses-composite-with-error",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "uses-composite-with-inputs",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "uses-composite-with-pre-and-post-steps",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "note": "not in Go TestRunEvent table; CLI differential attempted"
+    },
+    {
+      "name": "uses-docker-url",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-github-empty",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "note": "step with only name; validation/runner parity"
+    },
+    {
+      "name": "uses-github-full-sha",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "main.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-github-noref",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "host"
+        }
+      ],
+      "note": "uses without @ref; planner/runner error parity"
+    },
+    {
+      "name": "uses-github-path",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-github-root",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-github-short-sha",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "main.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-nested-composite",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "uses-workflow",
+      "kind": "workflow",
+      "unordered_jobs": true,
+      "runs": [
+        {
+          "id": "push",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container",
+          "secrets": [
+            "secret=keep_it_private"
+          ]
+        },
+        {
+          "id": "pull-request",
+          "event": "pull_request",
+          "workflow": "local-workflow.yml",
+          "mode": "container",
+          "secrets": [
+            "secret=keep_it_private"
+          ]
+        }
+      ],
+      "note": "push uses remote reusable workflow; pull_request uses local .github reusable workflows; independent stage jobs have nondeterministic Go plan order"
+    },
+    {
+      "name": "uses-workflow-defaults",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "workflow_dispatch",
+          "workflow": "workflow_dispatch.yml",
+          "mode": "container"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "windows-add-env",
+      "kind": "windows",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "windows"
+        }
+      ],
+      "note": "windows-latest fixture; executed on Windows host by scripts/fixture-differential-windows.ps1",
+      "requires_executable": [
+        "pwsh"
+      ]
+    },
+    {
+      "name": "windows-add-env-powershell-5",
+      "kind": "windows",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "windows"
+        }
+      ],
+      "note": "windows-latest fixture; executed on Windows host by scripts/fixture-differential-windows.ps1"
+    },
+    {
+      "name": "windows-prepend-path",
+      "kind": "windows",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "windows"
+        }
+      ],
+      "note": "windows-latest fixture; executed on Windows host by scripts/fixture-differential-windows.ps1",
+      "requires_executable": [
+        "pwsh"
+      ]
+    },
+    {
+      "name": "windows-prepend-path-powershell-5",
+      "kind": "windows",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "windows"
+        }
+      ],
+      "note": "windows-latest fixture; executed on Windows host by scripts/fixture-differential-windows.ps1"
+    },
+    {
+      "name": "windows-shell-cmd",
+      "kind": "windows",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "windows"
+        }
+      ],
+      "note": "windows-latest fixture; executed on Windows host by scripts/fixture-differential-windows.ps1"
+    },
+    {
+      "name": "workdir",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "push.yml",
+          "mode": "container"
+        }
+      ],
+      "unordered_jobs": true
+    },
+    {
+      "name": "workflow_call_inputs",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "workflow_call_inputs.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "workflow_dispatch",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "workflow_dispatch.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "workflow_dispatch-scalar",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "workflow_dispatch.yml",
+          "mode": "host"
+        }
+      ]
+    },
+    {
+      "name": "workflow_dispatch-scalar-composite-action",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "workflow_dispatch.yml",
+          "mode": "container"
+        }
+      ]
+    },
+    {
+      "name": "workflow_dispatch_no_inputs_mapping",
+      "kind": "workflow",
+      "runs": [
+        {
+          "id": "default",
+          "event": "push",
+          "workflow": "workflow_dispatch.yml",
+          "mode": "host"
+        }
+      ]
+    }
+  ]
+}

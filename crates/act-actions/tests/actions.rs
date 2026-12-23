@@ -337,3 +337,28 @@ fn action_cache_fetch_tar_and_offline_fallback() {
         cache.get_tar_archive("org/repo", &sha, "sub").unwrap()
     );
 }
+
+#[test]
+fn action_cache_concurrent_fetch_same_repository_succeeds() {
+    let Some((_dir, bare, sha)) = setup_local_repo() else {
+        return;
+    };
+    let cache_dir = tempfile::tempdir().unwrap();
+    let bare_url = format!("file://{}", bare.to_string_lossy().replace('\\', "/"));
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let url = bare_url.clone();
+        let path = cache_dir.path().to_path_buf();
+        let barrier = std::sync::Arc::clone(&barrier);
+        let expected = sha.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            let cache = GoGitActionCache::new(path);
+            assert_eq!(cache.fetch("org/repo", &url, "main", "").unwrap(), expected);
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("fetch thread");
+    }
+}

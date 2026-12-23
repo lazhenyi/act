@@ -325,7 +325,7 @@ pub fn reject_host_context_escape(root: &str, full: &str) -> Result<(), ActionPa
             });
         }
     };
-    if rel != Path::new(".") && !is_local_path(&to_slash(&rel)) {
+    if !rel.as_os_str().is_empty() && rel != Path::new(".") && !is_local_path(&to_slash(&rel)) {
         return Err(ActionPathError::HostContextEscape {
             full: full.to_owned(),
             root: root.to_owned(),

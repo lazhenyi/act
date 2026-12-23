@@ -102,6 +102,7 @@ dependencies = [
  "act-expr",
  "act-workflow",
  "async-trait",
+ "gix",
  "regex",
  "serde_json",
  "tar",

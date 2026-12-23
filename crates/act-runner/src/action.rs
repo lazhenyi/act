@@ -628,6 +628,9 @@ impl ActionStep {
                 .insert(rc.current_step.clone(), step_result.clone());
         }
         setup_env(rc, &self.step, &mut self.env)?;
+        let action_github = self.github_for_action(rc);
+        let runtime = rc.config.runtime.clone();
+        rc.with_github_env(&action_github, &mut self.env, &runtime);
         rc.cancelled = cancellation.is_cancelled();
         let run_step = match is_step_enabled(rc, &self.env, if_expression, stage) {
             Ok(value) => value,
@@ -938,7 +941,41 @@ impl ActionStep {
         {
             let github = rc.get_github_context();
             if is_local_checkout(&github, &self.step) && !rc.config.no_skip_checkout {
-                logger.debug("Skipping local actions/checkout because workdir was already copied");
+                if rc.config.bind_workdir {
+                    logger
+                        .debug("Skipping local actions/checkout because you bound your workspace");
+                    return Ok(());
+                }
+                // Mirrors `stepActionRemote.main` (`pkg/runner/step_action_remote.go:186-193 @9ae6f10`):
+                // local checkout copies the host workdir (optionally into `with.path`) instead of
+                // fetching the remote action.
+                let with_path = self.step.with.get("path").map_or("", String::as_str);
+                let interpolated = rc.new_expression_evaluator().interpolate(with_path);
+                let workdir = rc.config.workdir.clone();
+                let source = PathBuf::from(&workdir);
+                if let Some(container) = &rc.container_env {
+                    let target = posix_join(container.workspace(), &interpolated);
+                    if !rc.config.dryrun {
+                        logger.info(format!(
+                            "  \u{1f433}  docker cp src={workdir}{sep}. dst={target}",
+                            sep = std::path::MAIN_SEPARATOR
+                        ));
+                        let archive = crate::host::archive_directory(&source).map_err(|error| {
+                            RunnerError::Message {
+                                message: error.to_string(),
+                            }
+                        })?;
+                        container.copy_archive_to_dir(&target, &archive).await?;
+                        container.chown_path(logger, &target).await;
+                    }
+                    return Ok(());
+                }
+                if let Some(host) = &rc.host_env {
+                    let dest = PathBuf::from(host.to_container_path(&workdir)).join(&interpolated);
+                    if dest != source {
+                        copy_dir_filtered(&source, &dest, rc.config.use_gitignore)?;
+                    }
+                }
                 return Ok(());
             }
         }
@@ -1123,32 +1160,28 @@ impl ActionStep {
         self.action_dir = action_dir.to_string_lossy().into_owned();
 
         let workspace_root = rc.config.workdir.clone();
+        let relative = os_safe_relative_path(&self.action_dir, &workspace_root);
         let is_host = rc.host_env.is_some();
         let container_action_dir = if is_host {
-            lets_copy_host_action(rc, &action_dir, &self.step)?;
-            let name = os_safe_relative_path(&self.action_dir, &workspace_root);
-            let name = if name.is_empty() {
-                Path::new(&self.action_dir)
-                    .file_name()
-                    .map(|value| value.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                name
-            };
             let host = rc.host_env.as_ref().unwrap();
-            host.to_container_path(&rc.config.workdir) + "/" + &name
+            let base = host.to_container_path(&rc.config.workdir);
+            if relative.is_empty() {
+                // Mirrors `getContainerActionPaths` (pkg/runner/action.go:483-502
+                // @9ae6f10): a local action at the workspace root reads from the
+                // copied workspace root, where earlier steps may have written
+                // action.yml/Dockerfile.
+                base
+            } else {
+                lets_copy_host_action(rc, &action_dir, &self.step)?;
+                format!("{base}/{relative}")
+            }
         } else {
             let container = rc.container_env.as_ref().unwrap();
-            let relative = os_safe_relative_path(&self.action_dir, &workspace_root);
-            let name = if relative.is_empty() {
-                Path::new(&self.action_dir)
-                    .file_name()
-                    .map(|value| value.to_string_lossy().into_owned())
-                    .unwrap_or_default()
+            if relative.is_empty() {
+                container.workspace().to_owned()
             } else {
-                relative
-            };
-            format!("{}/{name}", container.workspace())
+                format!("{}/{relative}", container.workspace())
+            }
         };
 
         let reader_root = container_action_dir.clone();
@@ -1172,7 +1205,17 @@ impl ActionStep {
         }
         let read_file = move |filename: &str| -> Result<Vec<u8>, std::io::Error> {
             if host_mode {
-                std::fs::read(Path::new(&posix_join(&reader_root, filename)))
+                let full_path = posix_join(&reader_root, filename);
+                std::fs::read(Path::new(&full_path)).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            format!("lstat {full_path}: no such file or directory"),
+                        )
+                    } else {
+                        error
+                    }
+                })
             } else {
                 match prefetched.get(filename) {
                     Some(Ok(bytes)) => Ok(bytes.clone()),
@@ -1250,6 +1293,7 @@ impl ActionStep {
                 })?;
         } else if let Some(container) = &rc.container_env {
             container.copy_archive_to_dir(&dest, &archive).await?;
+            container.chown_path(logger, &dest).await;
         }
         Ok(())
     }
@@ -1488,9 +1532,14 @@ impl ActionStep {
         logger: &RunLogger,
         cancellation: &CancellationToken,
     ) -> Result<(), RunnerError> {
-        self.run_composite(StepStage::Main, rc, logger, cancellation)
-            .await?;
+        // Mirrors `execAsComposite` (pkg/runner/action_composite.go:84-123
+        // @9ae6f10): outputs and env updates are mapped even when a composite
+        // step failed, before returning the collected job error.
+        let composite_result = self
+            .run_composite(StepStage::Main, rc, logger, cancellation)
+            .await;
         let Some(action) = self.action.clone() else {
+            composite_result?;
             return Ok(());
         };
         let Some(composite) = &mut self.composite else {
@@ -1516,7 +1565,7 @@ impl ActionStep {
             merge_into_map_case_sensitive(env, &[&composite_global_env]);
         }
         rc.extra_path = composite_extra_path;
-        Ok(())
+        composite_result
     }
 
     async fn run_composite(
@@ -1539,98 +1588,101 @@ impl ActionStep {
                 message: "missing steps in composite action".to_owned(),
             });
         };
-        let result = match &mut composite.steps {
-            Err(message) => Err(RunnerError::Message {
+        let result = match (&mut composite.steps, stage) {
+            (Err(message), StepStage::Main) => Err(RunnerError::Message {
                 message: message.clone(),
             }),
-            Ok(steps) => {
+            (Err(_), StepStage::Pre | StepStage::Post) => Err(RunnerError::Message {
+                message: "missing steps in composite action".to_owned(),
+            }),
+            (Ok(steps), StepStage::Pre) => {
+                // Mirrors `newCompositeStepLogExecutor`
+                // (`pkg/runner/action_composite.go:222-236 @9ae6f10`): child
+                // pre errors are logged and swallowed, recording the job error.
                 let composite_logger = logger.with_composite_step(&self.step.id);
-                match stage {
-                    StepStage::Pre => {
-                        let mut first_error = None;
-                        for step in steps.iter_mut() {
-                            let child_logger = if let Some(id) = step_step_id(step) {
-                                composite_logger.with_composite_step(id)
-                            } else {
-                                composite_logger.clone()
-                            };
-                            if let Err(error) = step
-                                .run_stage(
-                                    StepStage::Pre,
-                                    &mut composite.rc,
-                                    &child_logger,
-                                    cancellation,
-                                )
-                                .await
-                            {
-                                child_logger.error(error.to_string());
-                                if first_error.is_none() {
-                                    first_error = Some(error);
-                                }
-                            }
-                        }
-                        match first_error {
-                            Some(error) => Err(error),
-                            None => Ok(()),
-                        }
+                for step in steps.iter_mut() {
+                    let child_logger = if let Some(id) = step_step_id(step) {
+                        composite_logger.with_composite_step(id)
+                    } else {
+                        composite_logger.clone()
+                    };
+                    if let Err(error) = step
+                        .run_stage(
+                            StepStage::Pre,
+                            &mut composite.rc,
+                            &child_logger,
+                            cancellation,
+                        )
+                        .await
+                    {
+                        child_logger.error(error.to_string());
+                        rc.pending_job_error = Some(error.to_string());
                     }
-                    StepStage::Main => {
-                        let mut first_error = None;
-                        for step in steps.iter_mut() {
-                            let child_logger = if let Some(id) = step_step_id(step) {
-                                composite_logger.with_composite_step(id)
-                            } else {
-                                composite_logger.clone()
-                            };
-                            if let Err(error) = step
-                                .run_stage(
-                                    StepStage::Main,
-                                    &mut composite.rc,
-                                    &child_logger,
-                                    cancellation,
-                                )
-                                .await
-                            {
-                                child_logger.error(error.to_string());
-                                if first_error.is_none() {
-                                    first_error = Some(error);
-                                }
-                            }
-                        }
-                        match first_error {
-                            Some(error) => Err(error),
-                            None => Ok(()),
-                        }
-                    }
-                    StepStage::Post => {
-                        let mut first_error = None;
-                        for step in steps.iter_mut().rev() {
-                            let child_logger = if let Some(id) = step_step_id(step) {
-                                composite_logger.with_composite_step(id)
-                            } else {
-                                composite_logger.clone()
-                            };
-                            if let Err(error) = step
-                                .run_stage(
-                                    StepStage::Post,
-                                    &mut composite.rc,
-                                    &child_logger,
-                                    cancellation,
-                                )
-                                .await
-                            {
-                                child_logger.error(error.to_string());
-                                if first_error.is_none() {
-                                    first_error = Some(error);
-                                }
-                            }
-                        }
-                        match first_error {
-                            Some(error) => Err(error),
-                            None => Ok(()),
+                }
+                Ok(())
+            }
+            (Ok(steps), StepStage::Main) => {
+                let composite_logger = logger.with_composite_step(&self.step.id);
+                let mut first_error = None;
+                for step in steps.iter_mut() {
+                    let child_logger = if let Some(id) = step_step_id(step) {
+                        composite_logger.with_composite_step(id)
+                    } else {
+                        composite_logger.clone()
+                    };
+                    if let Err(error) = step
+                        .run_stage(
+                            StepStage::Main,
+                            &mut composite.rc,
+                            &child_logger,
+                            cancellation,
+                        )
+                        .await
+                    {
+                        child_logger.error(error.to_string());
+                        if first_error.is_none() {
+                            first_error = Some(error);
                         }
                     }
                 }
+                match first_error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
+            }
+            (Ok(steps), StepStage::Post) => {
+                if steps.is_empty() {
+                    // Mirrors `runPostStep` (`pkg/runner/action.go:704-712
+                    // @9ae6f10`): a composite action without steps has no post
+                    // executor.
+                    return {
+                        self.composite = Some(composite);
+                        Err(RunnerError::Message {
+                            message: "missing steps in composite action".to_owned(),
+                        })
+                    };
+                }
+                let composite_logger = logger.with_composite_step(&self.step.id);
+                for step in steps.iter_mut().rev() {
+                    let child_logger = if let Some(id) = step_step_id(step) {
+                        composite_logger.with_composite_step(id)
+                    } else {
+                        composite_logger.clone()
+                    };
+                    if let Err(error) = step
+                        .run_stage(
+                            StepStage::Post,
+                            &mut composite.rc,
+                            &child_logger,
+                            cancellation,
+                        )
+                        .await
+                    {
+                        child_logger.error(error.to_string());
+                        rc.pending_job_error = Some(error.to_string());
+                    }
+                }
+                Ok(())
             }
         };
         self.composite = Some(composite);
@@ -1767,17 +1819,38 @@ fn action_cache_root(rc: &RunContext) -> String {
 }
 
 fn posix_join(base: &str, rel: &str) -> String {
-    if rel.is_empty() {
-        return base.to_owned();
+    // Mirrors Go `path.Join` cleaning (used for action entry points such as
+    // `./main.js`), which collapses `.` and duplicate separators.
+    let joined = if base.is_empty() {
+        rel.to_owned()
+    } else if rel.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}/{rel}")
+    };
+    let absolute = joined.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in joined.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
     }
-    if base.is_empty() {
-        return rel.to_owned();
+    let cleaned = parts.join("/");
+    if absolute {
+        format!("/{cleaned}")
+    } else if cleaned.is_empty() {
+        ".".to_owned()
+    } else {
+        cleaned
     }
-    format!(
-        "{}/{}",
-        base.trim_end_matches('/'),
-        rel.trim_start_matches('/')
-    )
 }
 
 fn remote_action_location(action_dir: &str, action_path: &str) -> String {
@@ -1814,7 +1887,7 @@ fn get_container_action_paths(step: &Step, action_dir: &str, rc: &RunContext) ->
         };
         container_action_dir = format!("{base}/actions/{action_name}");
     }
-    if action_name == "./" || action_name.is_empty() {
+    if action_name.is_empty() {
         action_name = Path::new(action_dir)
             .file_name()
             .map(|value| value.to_string_lossy().into_owned())
@@ -2854,16 +2927,11 @@ fn lets_copy_host_action(
         return Ok(());
     }
     let rel = os_safe_relative_path(&action_dir.to_string_lossy(), &rc.config.workdir);
-    let name = if rel.is_empty() {
-        action_dir
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    } else {
-        rel
-    };
+    if rel.is_empty() {
+        return Ok(());
+    }
     let host = rc.host_env.as_ref().unwrap();
-    let dest = PathBuf::from(host.to_container_path(&rc.config.workdir)).join(name);
+    let dest = PathBuf::from(host.to_container_path(&rc.config.workdir)).join(rel);
     let _ = step;
     copy_dir_filtered(action_dir, &dest, rc.config.use_gitignore)
 }

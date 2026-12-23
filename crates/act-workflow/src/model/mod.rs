@@ -197,9 +197,9 @@ fn format_pull_number(value: Option<&serde_json::Value>) -> String {
         Some(serde_json::Value::Number(number)) => {
             format!("{:.0}", number.as_f64().unwrap_or(0.0))
         }
-        // Go's `fmt.Sprintf("%.0f", nil)` renders `%!f(<nil>)`; keep a readable
-        // fallback for other unexpected shapes.
+        // Go's `fmt.Sprintf("%.0f", nil)` renders `%!f(<nil>)`.
         Some(serde_json::Value::String(text)) => text.clone(),
+        None | Some(serde_json::Value::Null) => "%!f(<nil>)".to_owned(),
         _ => String::new(),
     }
 }

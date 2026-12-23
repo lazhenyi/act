@@ -115,6 +115,21 @@ impl ActionCache for GoGitActionCache {
         fs::create_dir_all(&self.path)
             .map_err(|err| ActionCacheError::io("create cache dir", err))?;
         let git_path = self.git_path(cache_dir);
+        // Concurrent jobs can resolve the same remote action/reusable workflow.
+        // Go's cache relies on job scheduling, while gix can observe a bare repo
+        // while another thread is still initializing or fetching it; serialize
+        // per repository with an OS file lock shared by every cache instance.
+        let lock_path = git_path.with_extension("git.lock");
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|err| ActionCacheError::io("open action cache lock", err))?;
+        lock_file
+            .lock()
+            .map_err(|err| ActionCacheError::io("lock action cache", err))?;
         let repo = if git_path.exists() {
             gix::open(&git_path).map_err(|err| {
                 map_git_error(
@@ -379,10 +394,12 @@ fn append_tar_entry(
 ) -> Result<(), ActionCacheError> {
     let mut header = tar::Header::new_gnu();
     header.set_entry_type(tar::EntryType::Regular);
-    header.set_mode(match mode & 0o170000 {
-        0o100755 => 0o755,
-        0o120000 => 0o777,
-        _ => 0o644,
+    header.set_mode(if (mode & 0o170000) == 0o120000 {
+        0o777
+    } else if (mode & 0o111) != 0 {
+        0o755
+    } else {
+        0o644
     });
     header.set_size(content.len() as u64);
     header.set_mtime(0);

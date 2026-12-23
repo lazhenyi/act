@@ -943,6 +943,20 @@ impl ContainerEnvironment {
         Ok(())
     }
 
+    /// Chowns `path` to the container user when that user is not root.
+    ///
+    /// Mirrors the `cr.UID != 0 || cr.GID != 0` chown step in
+    /// `containerReference.Start`/`CopyDir` (`pkg/container/docker_run.go:94-100,
+    /// 127-138 @9ae6f10`); errors are ignored like Go.
+    pub(crate) async fn chown_path(&self, logger: &RunLogger, path: &str) {
+        if self.dryrun {
+            return;
+        }
+        if let (Some(runtime), Some(id)) = (self.runtime.as_ref(), self.job_container_id.as_ref()) {
+            chown_if_non_root(runtime, id, logger, path).await;
+        }
+    }
+
     /// Downloads a container path's archive bytes.
     ///
     /// # Errors
@@ -1395,6 +1409,74 @@ async fn resolve_image_path(
     }
 }
 
+async fn read_container_id(
+    runtime: &Arc<dyn ContainerRuntime>,
+    id: &ContainerId,
+    flag: &str,
+) -> Option<i64> {
+    let request = act_container::ExecRequest {
+        command: vec!["id".to_owned(), flag.to_owned()],
+        env: Vec::new(),
+        user: None,
+        working_dir: None,
+        tty: false,
+    };
+    let output = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let captured = Arc::clone(&output);
+    let sink = log_sink(move |_: LogStream, bytes: &[u8]| {
+        if let Ok(mut buffer) = captured.lock() {
+            buffer.extend_from_slice(bytes);
+        }
+    });
+    let token = act_container::CancellationToken::new();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        runtime.exec(id, &request, &sink, &token),
+    )
+    .await;
+    if !matches!(result, Ok(Ok(exit)) if exit.code() == 0) {
+        return None;
+    }
+    let raw = output
+        .lock()
+        .map(|buffer| String::from_utf8_lossy(&buffer).trim().to_owned())
+        .unwrap_or_default();
+    raw.lines()
+        .next()
+        .and_then(|line| line.trim().parse::<i64>().ok())
+}
+
+async fn chown_if_non_root(
+    runtime: &Arc<dyn ContainerRuntime>,
+    id: &ContainerId,
+    logger: &RunLogger,
+    path: &str,
+) {
+    let uid = read_container_id(runtime, id, "-u").await.unwrap_or(0);
+    let gid = read_container_id(runtime, id, "-g").await.unwrap_or(0);
+    if uid == 0 && gid == 0 {
+        return;
+    }
+    let spec = format!("{uid}:{gid}");
+    logger.info(format!(
+        "  \u{1f433}  docker exec cmd=[chown -R {spec} {path}] user=0 workdir="
+    ));
+    let request = act_container::ExecRequest {
+        command: vec!["chown".to_owned(), "-R".to_owned(), spec, path.to_owned()],
+        env: Vec::new(),
+        user: Some("0".to_owned()),
+        working_dir: None,
+        tty: false,
+    };
+    let sink = log_sink(|_: LogStream, _: &[u8]| {});
+    let token = act_container::CancellationToken::new();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(60),
+        runtime.exec(id, &request, &sink, &token),
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn initialize_node_tool(
     config: &Config,
@@ -1636,6 +1718,11 @@ pub async fn start_job_container(
             &network_name,
         );
         start_container_if_needed(config, runtime.as_ref(), id.as_ref()).await?;
+        if !config.dryrun
+            && let (Some(rt), Some(container_id)) = (runtime.as_ref(), id.as_ref())
+        {
+            chown_if_non_root(rt, container_id, logger, &workspace).await;
+        }
         started_services.push(ServiceContainer { id });
     }
 
@@ -1690,6 +1777,11 @@ pub async fn start_job_container(
         job_spec.network_mode.as_deref().unwrap_or(""),
     );
     start_container_if_needed(config, runtime.as_ref(), job_container_id.as_ref()).await?;
+    if !config.dryrun
+        && let (Some(rt), Some(container_id)) = (runtime.as_ref(), job_container_id.as_ref())
+    {
+        chown_if_non_root(rt, container_id, logger, &workspace).await;
+    }
 
     let env = ContainerEnvironment {
         runtime: runtime.clone(),

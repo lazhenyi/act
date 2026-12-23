@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.archive_os }}-${{ matrix.archive_arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive_os: linux
+            archive_arch: x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive_os: linux
+            archive_arch: aarch64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive_os: windows
+            archive_arch: x86_64
+          - os: macos-13
+            target: x86_64-apple-darwin
+            archive_os: macos
+            archive_arch: x86_64
+          - os: macos-14
+            target: aarch64-apple-darwin
+            archive_os: macos
+            archive_arch: aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked -p act-cli --target ${{ matrix.target }}
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bash scripts/package-release.sh \
+            --binary "target/${{ matrix.target }}/release/act" \
+            --version 0.2.91 \
+            --os "${{ matrix.archive_os }}" \
+            --arch "${{ matrix.archive_arch }}" \
+            --out-dir dist
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/package-release.ps1 `
+            -Binary "target/${{ matrix.target }}/release/act.exe" `
+            -Version "0.2.91" `
+            -Os "${{ matrix.archive_os }}" `
+            -Arch "${{ matrix.archive_arch }}" `
+            -OutDir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: act-${{ matrix.archive_os }}-${{ matrix.archive_arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate combined checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --title "act ${GITHUB_REF_NAME}" --generate-notes

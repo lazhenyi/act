@@ -29,6 +29,7 @@ pub mod container;
 pub mod context;
 pub mod error;
 pub mod expression;
+mod git_info;
 pub mod hash_files;
 pub mod host;
 pub mod log;

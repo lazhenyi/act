@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bin: ./target/debug/act
+          - os: windows-latest
+            bin: ./target/debug/act.exe
+          - os: macos-latest
+            bin: ./target/debug/act
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+      - name: Build act-cli
+        run: cargo build -p act-cli --locked
+      - name: Verify version and help surface
+        shell: bash
+        run: |
+          version="$(${{ matrix.bin }} --version)"
+          echo "$version"
+          test "$version" = "act version 0.2.91"
+          ${{ matrix.bin }} --help > /dev/null
+          options="$(${{ matrix.bin }} --list-options)"
+          echo "$options" | grep -q '"name"'
+
+  cli-surface:
+    name: CLI surface vs Go oracle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out Go reference at pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: nektos/act
+          ref: 9ae6f10002ba61c3af7112d2a2df1458e22d872a
+          path: .oracle/act-src
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .oracle/act-src/go.mod
+          cache: false
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - name: Build Go oracle
+        working-directory: .oracle/act-src
+        run: go build -trimpath -ldflags "-X main.version=0.2.91" -o ../act-go-linux-amd64 .
+      - name: Build Rust act
+        run: cargo build -p act-cli --locked
+      - name: Prepare version baseline
+        run: printf 'act version 0.2.91\n' > .oracle/version-linux.txt
+      - name: Compare CLI surface
+        run: pwsh -NoProfile -File scripts/compare-cli-surface.ps1 -GoOracle .oracle/act-go-linux-amd64 -RustBinary target/debug/act -Baseline .oracle/version-linux.txt

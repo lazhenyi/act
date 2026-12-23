@@ -11,7 +11,7 @@ use std::fmt;
 
 use act_core::config::host_platform::is_host_platform;
 use act_expr::Value;
-use act_workflow::model::{GitInfo, GithubContext, JobContext, NoGitInfo, Run, StepResult};
+use act_workflow::model::{GitInfo, GithubContext, JobContext, Run, StepResult};
 use act_workflow::workflow::{Job, JobType, Step, runs_on_labels};
 
 use crate::auth::create_signed_authorization_token;
@@ -247,6 +247,11 @@ pub struct RunContext {
     /// Resolved reusable-workflow sources on the current call chain, used to
     /// detect cycles and nesting depth.
     pub reusable_sources: Vec<String>,
+    /// Error swallowed by a composite post step so the job result still fails.
+    ///
+    /// Mirrors `newCompositeStepLogExecutor` calling `common.SetJobError`
+    /// (`pkg/runner/action_composite.go:222-236 @9ae6f10`).
+    pub pending_job_error: Option<String>,
 }
 
 impl fmt::Display for RunContext {
@@ -307,6 +312,7 @@ impl RunContext {
             container_runtime: self.container_runtime.clone(),
             local_repository_cache_dirs: self.local_repository_cache_dirs.clone(),
             reusable_sources: self.reusable_sources.clone(),
+            pending_job_error: self.pending_job_error.clone(),
         };
         snapshot.init_expression_evaluator();
         snapshot
@@ -570,7 +576,7 @@ impl RunContext {
     /// [`RunContext::get_github_context_with`] passing [`NoGitInfo`].
     #[must_use]
     pub fn get_github_context(&self) -> GithubContext {
-        self.get_github_context_with(&NoGitInfo)
+        self.get_github_context_with(&crate::git_info::RepositoryGitInfo)
     }
 
     /// Builds the `github` context using the supplied git lookup port.

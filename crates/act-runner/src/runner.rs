@@ -846,7 +846,7 @@ async fn execute_job(
             step.id = index.to_string();
         }
     }
-    for (index, step) in steps.iter().enumerate() {
+    for step in steps.iter() {
         let has_run = !step.run.is_empty();
         let has_uses = !step.uses.is_empty();
         if has_run && has_uses {
@@ -859,7 +859,10 @@ async fn execute_job(
         }
         if !has_run && !has_uses {
             return Err(RunnerError::Message {
-                message: format!("invalid Step {index}: missing run or uses key"),
+                message: format!(
+                    "Invalid run/uses syntax for job:{run_label} step:{}",
+                    step.display_name()
+                ),
             });
         }
     }
@@ -935,6 +938,7 @@ async fn execute_job(
             }
         }
     }
+    let mut pre_failed = false;
     for executor in &mut executors {
         if let Err(error) = executor
             .run_stage(StepStage::Pre, &mut rc, &logger, &cancellation)
@@ -942,42 +946,62 @@ async fn execute_job(
         {
             logger.error(error.to_string());
             job_error.get_or_insert(error);
+            pre_failed = true;
+            break;
         }
     }
-    if !rc.matrix.is_empty() {
+    if !pre_failed && !rc.matrix.is_empty() {
         logger.info(format!(
             "\u{1f9ea}  Matrix: {}",
             format_matrix_map(&rc.matrix)
         ));
     }
-    for executor in &mut executors {
-        match executor
-            .run_stage(StepStage::Main, &mut rc, &logger, &cancellation)
-            .await
-        {
-            Ok(()) => {
-                if cancellation.is_cancelled() && job_error.is_none() {
-                    let error = RunnerError::Message {
-                        message: "context canceled".to_owned(),
-                    };
-                    logger.error(error.to_string());
-                    job_error = Some(error);
+    if !pre_failed {
+        for executor in &mut executors {
+            match executor
+                .run_stage(StepStage::Main, &mut rc, &logger, &cancellation)
+                .await
+            {
+                Ok(()) => {
+                    if cancellation.is_cancelled() && job_error.is_none() {
+                        let error = RunnerError::Message {
+                            message: "context canceled".to_owned(),
+                        };
+                        logger.error(error.to_string());
+                        job_error = Some(error);
+                    }
                 }
-            }
-            Err(error) => {
-                logger.error(error.to_string());
-                job_error.get_or_insert(error);
+                Err(error) => {
+                    logger.error(error.to_string());
+                    job_error.get_or_insert(error);
+                }
             }
         }
     }
+    let mut post_error: Option<RunnerError> = None;
     for index in (0..executors.len()).rev() {
         if let Err(error) = executors[index]
             .run_stage(StepStage::Post, &mut rc, &logger, &cancellation)
             .await
         {
             logger.error(error.to_string());
+            if post_error.is_none() {
+                post_error = Some(RunnerError::Message {
+                    message: error.to_string(),
+                });
+            }
             job_error.get_or_insert(error);
         }
+        if let Some(message) = rc.pending_job_error.take()
+            && job_error.is_none()
+        {
+            job_error = Some(RunnerError::Message { message });
+        }
+    }
+    if let Some(message) = rc.pending_job_error.take()
+        && job_error.is_none()
+    {
+        job_error = Some(RunnerError::Message { message });
     }
 
     let complete_logger = logger.with_pseudo_step("--complete-job", "Complete job");
@@ -1040,6 +1064,22 @@ async fn execute_job(
     };
     let extra = BTreeMap::from([("jobResult".to_owned(), json!(job_result))]);
     logger.emit_with_extra(LogLevel::Info, message, extra);
+    if pre_failed {
+        // Mirrors `job_executor.go` pre-step `.ThenError(setJobError)`:
+        // pre-stage failures abort remaining steps and propagate the original
+        // error to the CLI instead of the generic `Job '<id>' failed`.
+        if let Some(error) = job_error {
+            return Err(error);
+        }
+    }
+    if let Some(error) = post_error {
+        // Mirrors `common.Executor.Finally` (`pkg/common/executor.go:226-235
+        // @9ae6f10`) wrapping a post-stage error when the main pipeline
+        // returned nil.
+        return Err(RunnerError::Message {
+            message: format!("Error occurred running finally: {error} (original error: <nil>)"),
+        });
+    }
     Ok(JobExecution {
         result: Some(job_result),
     })

@@ -504,16 +504,19 @@ pub(crate) fn execute(
         let (plan, error) = planner.plan_all();
         (plan, error.map(|error| error.to_string()))
     };
-    if filter_plan.stages.is_empty() && planner_message.is_some() {
-        planner_message = None;
-    }
     if get_bool(matches, "list") {
         print_list(&filter_plan)?;
-        return planner_message.map_or(Ok(()), |message| Err(CliError::Message(message)));
+        return planner_message.map_or(Ok(()), |message| {
+            logger.warn(&message);
+            Err(CliError::Message(message))
+        });
     }
     if get_bool(matches, "graph") {
         draw_graph(&filter_plan)?;
-        return planner_message.map_or(Ok(()), |message| Err(CliError::Message(message)));
+        return planner_message.map_or(Ok(()), |message| {
+            logger.warn(&message);
+            Err(CliError::Message(message))
+        });
     }
 
     let event_name = if let Some(event) = &event_arg {
