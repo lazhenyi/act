@@ -1,9 +1,9 @@
 //! Filesystem adapter for the `hashFiles` expression function.
 //!
 //! `act-expr` owns pattern matching and hashing and reaches the filesystem
-//! only through [`act_expr::HashFilesSource`]. This adapter supplies Go
-//! `filepath.Walk` ordering and `os.Open`-style diagnostics so the runner can
-//! install it on in-process evaluators without a container.
+//! only through [`act_expr::HashFilesSource`]. This adapter supplies
+//! depth-first walk ordering and `open`/`lstat`-style diagnostics so the
+//! runner can install it on in-process evaluators without a container.
 
 use std::path::Path;
 
@@ -12,9 +12,8 @@ use act_expr::HashFilesSource;
 /// Real-filesystem [`HashFilesSource`] rooted at the runner working directory.
 ///
 /// The walk order is depth-first with each directory's entries sorted
-/// bytewise by file name, matching Go `filepath.Walk` (which
-/// `pkg/exprparser/functions.go:199-215 @9ae6f10` relies on). The root
-/// directory itself is not reported; its entries are.
+/// bytewise by file name. The root directory itself is not reported; its
+/// entries are.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FsHashFilesSource;
 
@@ -24,11 +23,8 @@ impl HashFilesSource for FsHashFilesSource {
         let metadata =
             std::fs::symlink_metadata(&root_path).map_err(|err| format!("lstat {root}: {err}"))?;
         if !metadata.is_dir() {
-            // Go filepath.Walk invokes the callback on a file root, but the
-            // hashFiles callback skips paths that are not directories only
-            // after matching; with a relative path equal to root (not
-            // stripped) Go would never match it. Report nothing for a file
-            // root; reading it is not reachable through relative patterns.
+            // A file root cannot be matched by relative patterns, so report
+            // nothing for it; reading the root file itself is not reachable.
             return Ok(());
         }
         walk_directory(&root_path, "", visit)

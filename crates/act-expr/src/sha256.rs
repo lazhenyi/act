@@ -2,7 +2,7 @@
 //!
 //! `act-expr` keeps its dependency set small and pure; FIPS 180-4 SHA-256 is
 //! small enough to own directly. Verified against the standard test vectors
-//! and the Go `TestFunctionHashFiles` expected digests.
+//! and the expected `hashFiles` digests.
 
 const K: [u32; 64] = [
     0x428a_2f98,

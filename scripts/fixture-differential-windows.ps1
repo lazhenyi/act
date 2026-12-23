@@ -1,5 +1,5 @@
-# Runs the Windows-only runner fixtures on the Windows host with the Go oracle
-# and the Rust act binary, using the same differential logic as
+# Runs the Windows-only runner fixtures on the Windows host with the reference
+# binary and the Rust act binary, using the same differential logic as
 # scripts/fixture-differential.sh (Python 3 required: `py` or `python`).
 #
 # Usage:

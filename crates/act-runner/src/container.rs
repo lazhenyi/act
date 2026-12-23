@@ -1,18 +1,11 @@
 //! Container job and service-container lifecycle and configuration helpers.
 //!
-//! Mirrors the container branch of `RunContext.startJobContainer` and
-//! `RunContext.startServiceContainers`
-//! (`pkg/runner/run_context.go:258-640 @9ae6f10`), the container bookkeeping in
-//! `RunContext.GetBindsAndMounts`/`GetServiceBindsAndMounts`, and the pure
-//! configuration port of `pkg/container/docker_run.go` (`create`, `exec`).
 //! Daemon access goes through [`act_container::ContainerRuntime`]; this module
-//! only decides *what* to run and *how* to translate Go's defaults.
+//! decides *what* to run and *how* to translate runner defaults.
 //!
-//! The Linux container environment extensions
-//! (`pkg/container/linux_container_environment_extensions.go @9ae6f10`) are
-//! fixed constants here: the act path is `/var/run/act`, the workspace is the
-//! host workdir translated to a Linux path, and `RUNNER_*` values match the Go
-//! defaults.
+//! The Linux container environment constants are fixed: the act path is
+//! `/var/run/act`, the workspace is the host workdir translated to a Linux
+//! path, and `RUNNER_*` values use the defaults below.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -39,22 +32,13 @@ use crate::log::RunLogger;
 // --- Linux container environment extensions ---
 
 /// Act's runner files directory inside Linux containers.
-///
-/// Mirrors `LinuxContainerEnvironmentExtensions.GetActPath`
-/// (`pkg/container/linux_container_environment_extensions.go:50 @9ae6f10`).
 pub const CONTAINER_ACT_PATH: &str = "/var/run/act";
 
 /// Default path used when a container image exposes no `PATH` variable.
-///
-/// Mirrors `LinuxContainerEnvironmentExtensions.DefaultPathVariable`
-/// (`pkg/container/linux_container_environment_extensions.go:58 @9ae6f10`).
 pub const DEFAULT_CONTAINER_PATH: &str =
     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Default daemon socket path used when no socket is configured.
-///
-/// Mirrors the fallback in `RunContext.GetBindsAndMounts`
-/// (`pkg/runner/run_context.go:136-138 @9ae6f10`).
 pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
 
 const RUNNER_TOOL_CACHE: &str = "/opt/hostedtoolcache";
@@ -63,9 +47,7 @@ const SERVICE_HEALTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Translates a host workdir into the container-visible Linux path.
 ///
-/// Mirrors `LinuxContainerEnvironmentExtensions.ToContainerPath`
-/// (`pkg/container/linux_container_environment_extensions.go:19-47 @9ae6f10`):
-/// absolute host paths are returned as-is on Unix; Windows drive paths map to
+/// Absolute host paths are returned as-is on Unix; Windows drive paths map to
 /// `/mnt/<drive>/...`; Linux-style paths passed on Windows are rejected.
 ///
 /// # Errors
@@ -106,10 +88,8 @@ fn convert_windows_path(path: &str) -> Option<String> {
 
 /// Resolves the mount source path for the daemon socket bind.
 ///
-/// Mirrors `getDockerDaemonSocketMountPath`
-/// (`pkg/runner/run_context.go:111-128 @9ae6f10`): unknown schemes and named
-/// pipes mount the default socket, unix URIs mount their path, and plain paths
-/// are used unchanged.
+/// Unknown schemes and named pipes mount the default socket, unix URIs mount
+/// their path, and plain paths are used unchanged.
 #[must_use]
 pub fn get_docker_daemon_socket_mount_path(daemon_path: &str) -> String {
     if let Some(index) = daemon_path.find("://") {
@@ -142,9 +122,8 @@ fn socket_bind(daemon_socket: &str) -> Option<String> {
 }
 
 fn is_abs_host_path(value: &str) -> bool {
-    // Go uses filepath.IsAbs on the host OS; accept POSIX-style absolute bind
-    // sources on every platform because Docker bind strings use paths from the
-    // daemon's host namespace.
+    // Accept POSIX-style absolute bind sources on every platform because
+    // Docker bind strings use paths from the daemon's host namespace.
     value.starts_with('/') || (cfg!(windows) && convert_windows_path(value).is_some())
 }
 
@@ -154,9 +133,8 @@ enum VolumePlacement {
 }
 
 fn volume_placement(value: &str) -> VolumePlacement {
-    // Mirrors pkg/runner/run_context.go:165-170 @9ae6f10: strings without a
-    // colon or absolute host paths stay bind strings; other strings split once
-    // into named-volume source and target.
+    // Strings without a colon or absolute host paths stay bind strings; other
+    // strings split once into named-volume source and target.
     if !value.contains(':') || is_abs_host_path(value) {
         return VolumePlacement::Bind(value.to_owned());
     }
@@ -168,21 +146,21 @@ fn volume_placement(value: &str) -> VolumePlacement {
 }
 
 fn selinux_enabled() -> bool {
-    // Go's selinux.GetEnabled checks whether SELinux is mounted and enforcing;
-    // presence of the selinuxfs enforce file is the closest portable probe.
+    // Checks whether SELinux is mounted and enforcing; presence of the
+    // selinuxfs enforce file is the closest portable probe.
     Path::new("/sys/fs/selinux/enforce").exists()
 }
 
 /// Builds the job container's binds and mounts.
 ///
-/// Mirrors `RunContext.GetBindsAndMounts`
-/// (`pkg/runner/run_context.go:130-187 @9ae6f10`): daemon socket bind,
-/// `act-toolcache` and `<name>-env` named volumes, workflow container volumes,
-/// then either a `--bind` host bind or the `<name>` workspace named volume.
+/// Includes the daemon socket bind, `act-toolcache` and `<name>-env` named
+/// volumes, workflow container volumes, then either a `--bind` host bind or
+/// the `<name>` workspace named volume.
 ///
 /// # Errors
 ///
-/// Currently infallible; the result mirrors the Go helper signature.
+/// Currently infallible; the `Result` return type is kept for uniform error
+/// handling by callers.
 pub fn get_binds_and_mounts(
     config: &Config,
     job: Option<&Job>,
@@ -240,9 +218,7 @@ pub fn get_binds_and_mounts(
 
 /// Builds a service container's binds and mounts.
 ///
-/// Mirrors `RunContext.GetServiceBindsAndMounts`
-/// (`pkg/runner/run_context.go:1226-1254 @9ae6f10`): daemon socket bind plus
-/// the service's interpolated volumes.
+/// Includes the daemon socket bind plus the service's interpolated volumes.
 #[must_use]
 pub fn get_service_binds_and_mounts(
     config: &Config,
@@ -268,9 +244,8 @@ pub fn get_service_binds_and_mounts(
 
 /// Chooses the network used by the job's containers.
 ///
-/// Mirrors `RunContext.networkName`
-/// (`pkg/runner/run_context.go:101-109 @9ae6f10`): services create a dedicated
-/// bridge network, otherwise the configured network mode (or `host`).
+/// Services create a dedicated bridge network, otherwise the configured network
+/// mode (or `host`).
 #[must_use]
 pub fn resolve_network_name(
     job_id: &str,
@@ -289,9 +264,6 @@ pub fn resolve_network_name(
 }
 
 /// Resolves the job container's network mode.
-///
-/// Mirrors the `jobContainerNetwork` calculation in
-/// `pkg/runner/run_context.go:392-398 @9ae6f10`.
 #[must_use]
 pub fn job_container_network_mode(
     config: &Config,
@@ -309,13 +281,10 @@ pub fn job_container_network_mode(
 
 /// Parses the `--container-architecture` value into a platform.
 ///
-/// Mirrors the `Platform` validation in `containerReference.create`
-/// (`pkg/container/docker_run.go:457-469 @9ae6f10`).
-///
 /// # Errors
 ///
-/// Returns [`RunnerError::Message`] with Go's message when the value does not
-/// split into `os/arch`.
+/// Returns [`RunnerError::Message`] when the value does not split into
+/// `os/arch`.
 pub fn parse_container_platform(value: &str) -> Result<Option<Platform>, RunnerError> {
     if value.is_empty() {
         return Ok(None);
@@ -387,14 +356,13 @@ fn parse_port_range(value: &str) -> Result<(u16, u16), ()> {
 
 /// Parses Docker-style port specifications.
 ///
-/// Mirrors `nat.ParsePortSpecs` used by `startJobContainer`
-/// (`pkg/runner/run_context.go:326 @9ae6f10`): `[ip:][hostPort:]containerPort[/proto]`,
-/// including port ranges and IPv6 host IPs in brackets.
+/// Accepts `[ip:][hostPort:]containerPort[/proto]`, including port ranges and
+/// IPv6 host IPs in brackets.
 ///
 /// # Errors
 ///
-/// Returns [`RunnerError::Message`] with the corresponding `nat` error text
-/// for invalid ports, protocols, IPs, or mismatched ranges.
+/// Returns [`RunnerError::Message`] with the corresponding error text for
+/// invalid ports, protocols, IPs, or mismatched ranges.
 pub fn parse_port_specs(ports: &[String]) -> Result<(Vec<String>, Vec<PortBinding>), RunnerError> {
     let mut exposed = Vec::new();
     let mut bindings = Vec::new();
@@ -502,8 +470,6 @@ fn handle_credentials(
     job: Option<&Job>,
     evaluator: &ExpressionEvaluator,
 ) -> Result<(String, String), RunnerError> {
-    // Mirrors RunContext.handleCredentials (pkg/runner/run_context.go:1169-1200
-    // @9ae6f10).
     let mut username = config
         .secrets
         .get("DOCKER_USERNAME")
@@ -562,8 +528,6 @@ fn service_credentials(
     spec: &WorkflowContainerSpec,
     evaluator: &ExpressionEvaluator,
 ) -> Result<(String, String), RunnerError> {
-    // Mirrors RunContext.handleServiceCredentials
-    // (pkg/runner/run_context.go:1202-1224 @9ae6f10).
     if spec.credentials.is_empty() {
         return Ok((String::new(), String::new()));
     }
@@ -612,9 +576,6 @@ fn check_workflow_container_volumes(
     job: Option<&Job>,
     evaluator: &ExpressionEvaluator,
 ) -> Result<(bool, bool), RunnerError> {
-    // Mirrors RunContext.restrictWorkflowContainerOptions and
-    // checkWorkflowContainerVolumes (pkg/runner/run_context.go:802-850
-    // @9ae6f10).
     let restrict = match config.container_options_policy.as_str() {
         "" | "auto" => config.container_daemon_socket == "-",
         "restrict" => true,
@@ -945,9 +906,7 @@ impl ContainerEnvironment {
 
     /// Chowns `path` to the container user when that user is not root.
     ///
-    /// Mirrors the `cr.UID != 0 || cr.GID != 0` chown step in
-    /// `containerReference.Start`/`CopyDir` (`pkg/container/docker_run.go:94-100,
-    /// 127-138 @9ae6f10`); errors are ignored like Go.
+    /// Errors from the chown operation are ignored.
     pub(crate) async fn chown_path(&self, logger: &RunLogger, path: &str) {
         if self.dryrun {
             return;
@@ -971,10 +930,6 @@ impl ContainerEnvironment {
     }
 
     /// Returns the `runner` expression context for a Linux container job.
-    ///
-    /// Mirrors `LinuxContainerEnvironmentExtensions.GetRunnerContext`
-    /// (`pkg/container/linux_container_environment_extensions.go:66-74
-    /// @9ae6f10`).
     #[must_use]
     pub fn runner_context(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
@@ -1020,11 +975,9 @@ impl ContainerEnvironment {
         Ok(content)
     }
 
-    /// Downloads a file whose archive failure Go's `parseEnvFile` ignores.
+    /// Downloads a file, returning `Ok(None)` when the archive download fails.
     ///
-    /// Returns `Ok(None)` when `GetContainerArchive` fails and propagates tar
-    /// extraction failures, mirroring `pkg/container/parse_env_file.go
-    /// @9ae6f10`.
+    /// Tar extraction failures are propagated.
     pub(crate) async fn read_env_file_text(
         &self,
         path: &str,
@@ -1058,9 +1011,7 @@ impl ContainerEnvironment {
 
     /// Removes the job container, its volumes, services, and network.
     ///
-    /// Mirrors the `cleanUpJobContainer` closure in
-    /// `pkg/runner/run_context.go:356-390 @9ae6f10`; `reuse` skips removal
-    /// entirely, matching `ReuseContainers`.
+    /// `reuse` skips removal entirely.
     pub(crate) async fn cleanup(&self, logger: &RunLogger, job_name: &str, reuse: bool) {
         if reuse || self.dryrun {
             return;
@@ -1486,9 +1437,8 @@ async fn initialize_node_tool(
     workspace: &str,
     image_path: &str,
 ) -> String {
-    // Mirrors RunContext.InitializeNodeTool/GetNodeToolFullPath
-    // (pkg/runner/run_context.go:454-496 @9ae6f10). Output is captured, not
-    // logged; only the docker exec info line is visible.
+    // Output is captured, not logged; only the docker exec info line is
+    // visible.
     logger.info(
         "  \u{1f433}  docker exec cmd=[node --no-warnings -e console.log(process.execPath)] user= workdir=",
     );
@@ -1540,10 +1490,9 @@ async fn initialize_node_tool(
 
 /// Creates and starts the job container, service containers, and network.
 ///
-/// Mirrors `RunContext.startJobContainer` and `startServiceContainers`
-/// (`pkg/runner/run_context.go:258-640 @9ae6f10`): credentials, platform
-/// image, mounts/binds, service pull/start order, dedicated network for
-/// services, runner file copy, health wait, and node-tool probing.
+/// Handles credentials, platform image, mounts/binds, service pull/start order,
+/// a dedicated network for services, runner file copy, health wait, and
+/// node-tool probing.
 ///
 /// # Errors
 ///
@@ -1632,9 +1581,8 @@ pub async fn start_job_container(
         .filter_map(|plan| plan.spec.name.clone())
         .collect();
 
-    // Mirrors pkg/runner/run_context.go:414-438 @9ae6f10: pull service
-    // images and the job image, clean stale resources, create the network,
-    // then start services and the job container.
+    // Pull service images and the job image, clean stale resources, create the
+    // network, then start services and the job container.
     for plan in &service_plans {
         ensure_image(
             config,
@@ -1882,7 +1830,6 @@ fn build_service_plans(
             })?;
         let image = evaluator.interpolate(&spec.image);
         if image.is_empty() {
-            // Mirrors pkg/runner/run_context.go:331-334 @9ae6f10.
             logger.info(format!(
                 "The service '{service_id}' will not be started because the container definition has an empty image."
             ));

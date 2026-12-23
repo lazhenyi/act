@@ -1,5 +1,5 @@
-//! Cache server integration tests ported from `pkg/artifactcache/handler_test.go`
-//! @9ae6f10 with ephemeral ports and temporary directories.
+//! Cache server integration tests using ephemeral ports and temporary
+//! directories.
 
 mod support;
 
@@ -392,7 +392,7 @@ async fn concurrent_chunks_and_overlapping_offsets() {
     .await;
     assert_eq!(response.text(), "hello world");
 
-    // Re-uploading the same offset truncates the staged chunk (Go root.Create).
+    // Re-uploading the same offset truncates the staged chunk.
     let id = reserve(addr, &api, "overwrite", 5).await;
     assert_eq!(
         upload_chunk(addr, &api, id, b"aaaaa", "bytes 0-4/*").await,

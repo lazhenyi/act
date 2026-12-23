@@ -1,8 +1,5 @@
 //! Action step execution: local, remote, composite, JavaScript, and Docker.
 //!
-//! Mirrors `pkg/runner/action.go`, `step_action_local.go`,
-//! `step_action_remote.go`, `action_composite.go`, `step_docker.go`,
-//! `step_factory.go`, `action_path.go`, and `action_cache*.go` at `9ae6f10`.
 //! Resolution, fetching, caching, and path containment live in `act-actions`;
 //! this module decides how an action's files are placed and executed for the
 //! current host or container job.
@@ -56,10 +53,8 @@ const TRAMPOLINE_JS: &str = include_str!("../assets/trampoline.js");
 
 /// Resolves the cached `node` executable path once per job.
 ///
-/// Mirrors `RunContext.InitializeNodeTool` / `GetNodeToolFullPath`
-/// (`pkg/runner/run_context.go:454-496 @9ae6f10`): probes
-/// `node --no-warnings -e console.log(process.execPath)` and falls back to
-/// `node` when the probe fails or prints multiple lines.
+/// Probes `node --no-warnings -e console.log(process.execPath)` and falls back
+/// to `node` when the probe fails or prints multiple lines.
 pub(crate) async fn initialize_node_tool(rc: &mut RunContext) {
     if !rc.node_tool_full_path.is_empty() {
         return;
@@ -214,10 +209,10 @@ struct CompositeState {
     steps: Result<Vec<StepExecutor>, String>,
 }
 
-/// Action cache wrapper that mirrors Go's cache info logs.
+/// Action cache wrapper that emits cache info logs.
 ///
-/// Wraps `GoGitActionCache` (optionally offline) and `LocalRepositoryCache`
-/// so matched local repositories and parent fetches log in Go's order.
+/// Wraps the remote action cache (optionally offline) and the local repository
+/// cache so matched local repositories and parent fetches log in lookup order.
 pub(crate) struct LoggedCache<'a> {
     base: GoGitActionCache,
     offline: Option<GoGitActionCacheOfflineMode>,
@@ -234,9 +229,8 @@ impl LoggedCache<'_> {
 
 /// Builds a logged cache honoring offline mode and `--local-repository`.
 ///
-/// Mirrors the `Config.ActionCache` construction in `cmd/root.go:651-677
-/// @9ae6f10`: offline mode wraps the bare git cache, and local repository
-/// overrides wrap the result and share the cache-dir mapping state.
+/// Offline mode wraps the bare git cache, and local repository overrides wrap
+/// the result and share the cache-dir mapping state.
 pub(crate) fn logged_action_cache<'a>(rc: &RunContext, logger: &'a RunLogger) -> LoggedCache<'a> {
     let cache_root = action_cache_root(rc);
     let base = GoGitActionCache::new(cache_root.clone());
@@ -419,8 +413,8 @@ impl ActionStep {
         let mut remote = remote;
         remote.url = github.server_url.clone();
         let mut fetch_token = github.token.clone();
-        // Mirrors pkg/runner/step_action_remote.go:60-65 @9ae6f10: matching
-        // GHE actions are fetched from github.com with the configured token.
+        // Matching GHE actions are fetched from github.com with the configured
+        // token.
         for action in &rc.config.replace_ghe_action_with_github_com {
             if format!("{}/{}", remote.org, remote.repo).eq_ignore_ascii_case(action) {
                 remote.url = "https://github.com".to_owned();
@@ -946,9 +940,8 @@ impl ActionStep {
                         .debug("Skipping local actions/checkout because you bound your workspace");
                     return Ok(());
                 }
-                // Mirrors `stepActionRemote.main` (`pkg/runner/step_action_remote.go:186-193 @9ae6f10`):
-                // local checkout copies the host workdir (optionally into `with.path`) instead of
-                // fetching the remote action.
+                // Local checkout copies the host workdir (optionally into
+                // `with.path`) instead of fetching the remote action.
                 let with_path = self.step.with.get("path").map_or("", String::as_str);
                 let interpolated = rc.new_expression_evaluator().interpolate(with_path);
                 let workdir = rc.config.workdir.clone();
@@ -1166,9 +1159,8 @@ impl ActionStep {
             let host = rc.host_env.as_ref().unwrap();
             let base = host.to_container_path(&rc.config.workdir);
             if relative.is_empty() {
-                // Mirrors `getContainerActionPaths` (pkg/runner/action.go:483-502
-                // @9ae6f10): a local action at the workspace root reads from the
-                // copied workspace root, where earlier steps may have written
+                // A local action at the workspace root reads from the copied
+                // workspace root, where earlier steps may have written
                 // action.yml/Dockerfile.
                 base
             } else {
@@ -1532,9 +1524,8 @@ impl ActionStep {
         logger: &RunLogger,
         cancellation: &CancellationToken,
     ) -> Result<(), RunnerError> {
-        // Mirrors `execAsComposite` (pkg/runner/action_composite.go:84-123
-        // @9ae6f10): outputs and env updates are mapped even when a composite
-        // step failed, before returning the collected job error.
+        // Outputs and env updates are mapped even when a composite step failed,
+        // before returning the collected job error.
         let composite_result = self
             .run_composite(StepStage::Main, rc, logger, cancellation)
             .await;
@@ -1596,9 +1587,8 @@ impl ActionStep {
                 message: "missing steps in composite action".to_owned(),
             }),
             (Ok(steps), StepStage::Pre) => {
-                // Mirrors `newCompositeStepLogExecutor`
-                // (`pkg/runner/action_composite.go:222-236 @9ae6f10`): child
-                // pre errors are logged and swallowed, recording the job error.
+                // Child pre errors are logged and swallowed, recording the job
+                // error.
                 let composite_logger = logger.with_composite_step(&self.step.id);
                 for step in steps.iter_mut() {
                     let child_logger = if let Some(id) = step_step_id(step) {
@@ -1652,9 +1642,7 @@ impl ActionStep {
             }
             (Ok(steps), StepStage::Post) => {
                 if steps.is_empty() {
-                    // Mirrors `runPostStep` (`pkg/runner/action.go:704-712
-                    // @9ae6f10`): a composite action without steps has no post
-                    // executor.
+                    // A composite action without steps has no post executor.
                     return {
                         self.composite = Some(composite);
                         Err(RunnerError::Message {
@@ -1819,8 +1807,8 @@ fn action_cache_root(rc: &RunContext) -> String {
 }
 
 fn posix_join(base: &str, rel: &str) -> String {
-    // Mirrors Go `path.Join` cleaning (used for action entry points such as
-    // `./main.js`), which collapses `.` and duplicate separators.
+    // Cleans action entry points such as `./main.js`, collapsing `.` and
+    // duplicate separators.
     let joined = if base.is_empty() {
         rel.to_owned()
     } else if rel.is_empty() {
@@ -2863,7 +2851,6 @@ async fn run_guarded_docker_url(
 // --- Local helpers used above ---
 
 fn is_local_checkout(github: &act_workflow::model::GithubContext, step: &Step) -> bool {
-    // Mirrors `isLocalCheckout` (`pkg/runner/run_context.go:1053-1077 @9ae6f10`).
     if step.step_type() != StepType::UsesActionRemote {
         return false;
     }

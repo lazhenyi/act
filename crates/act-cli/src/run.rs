@@ -1,11 +1,10 @@
-//! Workflow run path mirroring `cmd/root.go:newRunCommand`.
+//! Workflow run path.
 //!
-//! Mirrors `newRunCommand` (`cmd/root.go:387-717` @9ae6f10) after the early
-//! operations handled in `main`: Docker socket resolution and diagnostics,
-//! project file loading (`.env`, `.input`, `.secrets`, `.vars`), GitHub token
-//! lookup, matrix parsing, workflow planning, `--validate`/`--list`/`--graph`
-//! short-circuits, platform survey, runner configuration assembly, and the
-//! `--watch` loop.
+//! After the early operations handled in `main`, this module performs Docker
+//! socket resolution and diagnostics, project file loading (`.env`, `.input`,
+//! `.secrets`, `.vars`), GitHub token lookup, matrix parsing, workflow
+//! planning, `--validate`/`--list`/`--graph` short-circuits, platform survey,
+//! runner configuration assembly, and the `--watch` loop.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{IsTerminal, Write};
@@ -39,8 +38,6 @@ use crate::watch::watch_and_run;
 use crate::workflow_loader::{LoadError, load_workflow_planner_with_logger};
 
 /// Reports whether any planned job declares service containers.
-///
-/// Mirrors `planHasServiceContainers` (`cmd/root.go:732-751` @9ae6f10).
 fn plan_has_service_containers(plan: &Plan) -> bool {
     plan.stages.iter().any(|stage| {
         stage
@@ -50,10 +47,9 @@ fn plan_has_service_containers(plan: &Plan) -> bool {
     })
 }
 
-// Mirrors pkg/runner/logger.go:19-38 @9ae6f10: blue, yellow, green,
-// magenta, red, gray, cyan. WithJobLogger increments nextColor before
-// indexing, so the first job gets index 1 (yellow) and the seventh gets
-// index 0 (blue).
+// Job log colors: blue, yellow, green, magenta, red, gray, cyan. The color
+// counter increments before indexing, so the first job gets index 1 (yellow)
+// and the seventh gets index 0 (blue).
 const JOB_COLORS: [u8; 7] = [34, 33, 32, 35, 31, 37, 36];
 
 struct CliEventSink {
@@ -372,9 +368,9 @@ fn log_socket_resolution(
 ///
 /// # Errors
 ///
-/// Returns [`CliError::Message`] for cobra-visible failures (planner,
+/// Returns [`CliError::Message`] for failures reported by `main` (planner,
 /// validation, runner errors) and [`CliError::Exit1`] after already logging a
-/// fatal diagnostic like Go's `log.Fatalf`.
+/// fatal diagnostic.
 pub(crate) fn execute(
     matches: &ArgMatches,
     defaults: &RuntimeDefaults,
@@ -387,8 +383,8 @@ pub(crate) fn execute(
     logger.debug("Handling container host and socket");
     let requested_socket = string_arg(matches, "container-daemon-socket");
     let env_lookup = |key: &str| process_env.get(key).cloned();
-    // Mirrors os.Lstat in socketLocation (pkg/container/docker_socket.go:29
-    // @9ae6f10): a dangling symlink still counts as a discovered socket.
+    // Use symlink metadata so a dangling symlink still counts as a discovered
+    // socket.
     let exists = |path: &str| std::fs::symlink_metadata(path).is_ok();
     let resolution = get_socket_and_host(
         &requested_socket,
@@ -806,8 +802,8 @@ mod tests {
             event.job_id = Some(format!("a{index}"));
             assigned.push(sink.job_color(&event));
         }
-        // Mirrors WithJobLogger: nextColor starts at 0 and increments before
-        // indexing colors = [34, 33, 32, 35, 31, 37, 36].
+        // The color counter starts at 0 and increments before indexing
+        // colors = [34, 33, 32, 35, 31, 37, 36].
         assert_eq!(assigned, vec![33, 32, 35, 31, 37, 36, 34, 33]);
 
         // Existing jobs keep their assigned color.

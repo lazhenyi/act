@@ -1,4 +1,4 @@
-//! CLI alignment tests mirroring `cmd/*_test.go` scenarios.
+//! CLI behavior tests for command invocations and output formats.
 //!
 //! Every invocation uses a temporary HOME/XDG root, disables version notices,
 //! clears DOCKER_HOST, and closes stdin so tests never depend on the real user
@@ -257,7 +257,7 @@ fn project_files_flags_masking_json_and_secret_prompt() {
     };
     assert!(prompt_err.contains(expected), "{prompt_err}");
 
-    // Duplicate secret names log the Go error without stopping.
+    // Duplicate secret names log the expected error without stopping.
     let duplicate = run_act(
         &work,
         &home,

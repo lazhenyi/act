@@ -1,4 +1,4 @@
-//! YAML anchor/alias validation mirroring `pkg/model/anchors.go`.
+//! YAML anchor/alias validation.
 //!
 //! Aliases are validated before decoding: unresolved aliases fail, and a
 //! cycle through alias targets is rejected instead of recursing forever.
@@ -15,8 +15,8 @@ pub(crate) fn resolve_aliases(ast: &Ast, root: NodeId) -> Result<(), YamlError> 
     resolve_node(ast, root, &mut path, false, 0)
 }
 
-// Mirrors pkg/model/anchors.go:9 @9ae6f10: path tracks active alias nodes so
-// a self-reference reaches "circular alias" instead of recursing forever.
+// Path tracks active alias nodes so a self-reference reaches "circular alias"
+// instead of recursing forever.
 fn resolve_node(
     ast: &Ast,
     id: NodeId,

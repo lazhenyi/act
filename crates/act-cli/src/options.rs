@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::options_table::OPTIONS;
 
-/// Value type of one CLI option, mirroring pflag's `Value.Type()` names.
+/// Value type of one CLI option, using the type names reported by `--list-options`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FlagKind {
     /// Boolean switch (`bool`).
@@ -30,7 +30,7 @@ pub(crate) enum FlagKind {
 }
 
 impl FlagKind {
-    /// Returns the pflag type name reported by `--list-options`.
+    /// Returns the type name reported by `--list-options`.
     pub(crate) const fn go_type(self) -> &'static str {
         match self {
             Self::Bool => "bool",
@@ -50,7 +50,7 @@ impl FlagKind {
 /// Static or runtime-resolved default value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DefaultValue {
-    /// Fixed default string reported by Go's pflag.
+    /// Fixed default string.
     Static(&'static str),
     /// `CacheHomeDir/act`.
     ActionCachePath,
@@ -71,7 +71,7 @@ pub(crate) struct OptionSpec {
     pub(crate) kind: FlagKind,
     /// Default value source.
     pub(crate) default: DefaultValue,
-    /// Usage text shown by `--help` and mirrored in `--list-options`.
+    /// Usage text shown by `--help` and `--list-options`.
     pub(crate) description: &'static str,
 }
 
@@ -128,7 +128,7 @@ pub(crate) fn flag_table() -> FlagTable<'static> {
 }
 
 // Built at compile time from OPTIONS so `.actrc` parsing and clap cannot
-// diverge; `table_covers_every_go_option_and_is_sorted` checks the count.
+// diverge; flag-table tests verify its count.
 static FLAG_SPECS: [FlagSpec; 68] = build_flag_specs();
 
 const fn build_flag_specs() -> [FlagSpec; 68] {
@@ -150,7 +150,7 @@ const fn build_flag_specs() -> [FlagSpec; 68] {
     out
 }
 
-/// Builds the root clap command with all 68 Go-compatible options.
+/// Builds the root clap command with all 68 options.
 pub(crate) fn build_command(defaults: &RuntimeDefaults) -> Command {
     let mut command = Command::new("act")
         .about("Run GitHub actions locally by specifying the event name (e.g. `push`) or an action name directly.")
@@ -228,7 +228,7 @@ pub(crate) struct ListOption {
     pub(crate) description: String,
 }
 
-/// Renders the `--list-options` JSON array in pflag's lexicographic order.
+/// Renders the `--list-options` JSON array sorted lexicographically by name.
 pub(crate) fn list_options_json(defaults: &RuntimeDefaults) -> String {
     let mut options: Vec<ListOption> = OPTIONS
         .iter()

@@ -4,11 +4,10 @@ use std::collections::HashSet;
 
 /// Replaces every occurrence of a secret or registered mask with `***`.
 ///
-/// Mirrors `maskValues` in `pkg/runner/logger.go:261-294` @9ae6f10: values are
-/// deduplicated across both slices, empty strings are skipped, longer values
-/// are preferred over shorter ones (equal lengths fall back to lexicographic
-/// order), and the message is scanned once so a short value nested inside a
-/// longer one cannot be replaced first.
+/// Values are deduplicated across both slices, empty strings are skipped,
+/// longer values are preferred over shorter ones (equal lengths fall back to
+/// lexicographic order), and the message is scanned once so a short value
+/// nested inside a longer one cannot be replaced first.
 pub fn mask_values(message: &str, secrets: &[String], masks: &[String]) -> String {
     let mut values: Vec<&str> = Vec::with_capacity(secrets.len() + masks.len());
     let mut seen: HashSet<&str> = HashSet::with_capacity(secrets.len() + masks.len());

@@ -1,27 +1,28 @@
 <#
 .SYNOPSIS
-Builds the Go reference binaries used as the behavioral oracle and captures baselines.
+Builds the reference act binaries and captures baseline outputs.
 
 .DESCRIPTION
-Verifies that the Go repository is at commit 9ae6f10 with a clean working tree
-(unless -AllowDifferentCommit / -AllowDirty is given), cross-compiles the
-Windows and Linux amd64 binaries of act with main.version=0.2.91, writes
-BUILD-INFO.txt, and captures --version / --help baselines. The Linux binary is
-executed inside WSL as user act-verify. The Go repository is only read.
+Verifies that the source repository is at the expected commit with a clean
+working tree (unless -AllowDifferentCommit / -AllowDirty is given),
+cross-compiles the Windows and Linux amd64 binaries of act with
+main.version=0.2.91, writes BUILD-INFO.txt, and captures --version / --help
+baselines. The Linux binary is executed inside WSL as user act-verify. The
+source repository is only read.
 
 .PARAMETER GoRepo
-Path to the nektos/act Go checkout. Defaults to ..\..\..\act relative to this
+Path to the source checkout. Defaults to ..\..\..\act relative to this
 script.
 
 .PARAMETER OutDir
-Directory for the binaries, BUILD-INFO.txt, and baseline/. Defaults to
-..\.oracle relative to this script (ignored by git).
+Directory for the binaries, BUILD-INFO.txt, and baseline/. Defaults to the
+repository-level hidden output directory next to the script's parent (ignored by git).
 
 .PARAMETER AllowDifferentCommit
-Build even when the Go repository HEAD differs from the expected commit.
+Build even when the source repository HEAD differs from the expected commit.
 
 .PARAMETER AllowDirty
-Build even when the Go repository working tree has uncommitted changes.
+Build even when the source repository working tree has uncommitted changes.
 #>
 [CmdletBinding()]
 param(
@@ -123,7 +124,7 @@ try {
     $outRoot = [System.IO.Path]::GetFullPath($OutDir)
     $baselineDir = Join-Path $outRoot 'baseline'
 
-    # --- Verify the Go checkout ---
+    # --- Verify the source checkout ---
     $expectedCommit = (@(Invoke-Git -Repository $repoRoot -Arguments @('rev-parse', "$ExpectedShortCommit^{commit}"))[0]).Trim()
     $headCommit = (@(Invoke-Git -Repository $repoRoot -Arguments @('rev-parse', 'HEAD'))[0]).Trim()
     if ($headCommit -ne $expectedCommit) {
@@ -206,7 +207,7 @@ try {
     $winHelpText = (($winHelp.StdOut -join "`n").TrimEnd()) + "`n"
     Write-Utf8File -Path (Join-Path $baselineDir 'help-windows.txt') -Content $winHelpText
 
-    # --- Run the Linux oracle inside WSL as the verification user ---
+    # --- Run the Linux binary inside WSL as the verification user ---
     $wslLinuxBin = ConvertTo-WslPath -WindowsPath $linuxBin
     $linuxVersion = Invoke-Native -FilePath 'wsl.exe' -Arguments @('-u', 'root', '--', 'runuser', '-l', $WslUser, '-c', "$wslLinuxBin --version")
     if ($linuxVersion.ExitCode -ne 0) {

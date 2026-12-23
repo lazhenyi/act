@@ -9,11 +9,9 @@
 //! It depends on `act-core` only and is consumed by `act-runner`, which starts
 //! and stops the service around a job run.
 //!
-//! The artifact server serves the v3 upload/download routes
-//! (`pkg/artifacts/server.go @9ae6f10`) and the v4 JSON API with signed URLs
-//! (`pkg/artifacts/artifacts_v4.go @9ae6f10`). The cache server implements
-//! `_apis/artifactcache` (`pkg/artifactcache @9ae6f10`). Runtime token
-//! signing and validation live in [`token`](crate::create_signed_authorization_token)
+//! The artifact server serves the v3 upload/download routes and the v4 JSON
+//! API with signed URLs. The cache server implements `_apis/artifactcache`.
+//! Runtime token signing and validation live in [`token`](crate::create_signed_authorization_token)
 //! and are re-exported by `act-runner::auth`.
 
 mod artifact;

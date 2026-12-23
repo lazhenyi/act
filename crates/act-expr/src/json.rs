@@ -1,22 +1,21 @@
-//! JSON encoding and decoding compatible with Go's `encoding/json` where the
-//! expression functions `toJSON` and `fromJSON` expose it.
+//! JSON encoding and decoding for the expression functions `toJSON` and
+//! `fromJSON`.
 //!
-//! Encoding is hand-written because Go's `json.MarshalIndent(value, "", "  ")`
-//! differs from `serde_json::to_string_pretty` in three observable ways:
+//! Encoding is hand-written instead of using `serde_json::to_string_pretty`:
 //! map keys are sorted, HTML characters `<`, `>`, `&` (and U+2028/U+2029) are
-//! escaped, and floats use Go's shortest `strconv` form with `e` notation only
+//! escaped, and floats use shortest round-trip digits with `e` notation only
 //! below `1e-6` or at/above `1e21`. Decoding uses `serde_json` and translates
-//! its diagnostics to Go's `encoding/json` wording for the common cases.
+//! its diagnostics to stable messages for the common cases.
 
 use std::collections::BTreeMap;
 
 use crate::value::Value;
 
-/// Serializes `value` like Go `json.MarshalIndent(value, "", "  ")`.
+/// Serializes `value` as two-space-indented JSON.
 ///
 /// # Errors
-/// Returns the Go error text (`json: unsupported value: NaN` and similar) for
-/// non-finite floats, which `encoding/json` also rejects.
+/// Returns an error such as `json: unsupported value: NaN` for non-finite
+/// floats.
 pub(crate) fn to_json_indent(value: &Value) -> Result<String, String> {
     let mut out = String::new();
     write_value(value, 0, &mut out)?;
@@ -60,8 +59,7 @@ fn write_value(value: &Value, depth: usize, out: &mut String) -> Result<(), Stri
         Value::Struct { fields, .. } => {
             write_entries(fields.iter().map(|(k, v)| (k, v)), depth, out)?;
         }
-        // Go's encoding/json dereferences pointers and encodes a nil pointer
-        // as `null`.
+        // Pointers are dereferenced; a nil pointer encodes as `null`.
         Value::Pointer {
             target: Some(target),
             ..
@@ -97,9 +95,9 @@ fn write_entries<'a>(
     Ok(())
 }
 
-/// Escapes a JSON string the way Go's `encoding/json` does with HTML escaping
-/// enabled: control characters use Go's short forms or `\u00xx`, and `<`, `>`,
-/// `&`, U+2028, U+2029 are escaped.
+/// Escapes a JSON string with HTML escaping enabled: control characters use
+/// short escapes or `\u00xx`, and `<`, `>`, `&`, U+2028, and U+2029 are
+/// escaped.
 fn write_json_string(string: &str, out: &mut String) {
     out.push('"');
     for ch in string.chars() {
@@ -124,10 +122,9 @@ fn write_json_string(string: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Formats a float the way Go's `encoding/json` does (see `floatEncoder` in
-/// `encoding/json/encode.go`): shortest round-trip digits, `f` notation for
-/// magnitudes in `[1e-6, 1e21)`, `e` notation outside with a signed exponent
-/// and no leading zero on negative exponents shorter than three digits.
+/// Formats a float for JSON: shortest round-trip digits, `f` notation for
+/// magnitudes in `[1e-6, 1e21)`, and `e` notation outside with a signed
+/// exponent and no leading zero on exponents shorter than three digits.
 fn format_json_float(f: f64) -> Result<String, String> {
     if f.is_nan() {
         return Err("json: unsupported value: NaN".to_string());
@@ -140,9 +137,8 @@ fn format_json_float(f: f64) -> Result<String, String> {
     }
     let abs = f.abs();
     if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
-        // Rust's `{:e}` prints the shortest round-trip digits, e.g. `1e-7`,
-        // `1.5e21`. Go prints `1e-7` (after stripping the zero of `e-07`) and
-        // `1e+21`, so only the exponent sign needs to be supplied.
+        // Rust's `{:e}` prints the shortest round-trip digits and omits the
+        // exponent sign, so only the sign needs to be supplied.
         let rendered = format!("{f:e}");
         if let Some((mantissa, exponent)) = rendered.split_once('e') {
             let value: i32 = exponent.parse().unwrap_or(0);
@@ -154,12 +150,11 @@ fn format_json_float(f: f64) -> Result<String, String> {
     Ok(format!("{f}"))
 }
 
-/// Parses JSON the way `fromJSON` does: numbers become [`Value::Float`]
-/// because Go unmarshals into `interface{}` and therefore `float64`.
+/// Parses JSON for `fromJSON`: all numbers become [`Value::Float`].
 ///
 /// # Errors
-/// Returns a Go-style `encoding/json` diagnostic (without the `Invalid JSON: `
-/// prefix that `fromJSON` adds).
+/// Returns a JSON syntax diagnostic without the `Invalid JSON: ` prefix that
+/// `fromJSON` adds.
 pub(crate) fn parse_json(input: &str) -> Result<Value, String> {
     match serde_json::from_str::<serde_json::Value>(input) {
         Ok(value) => Ok(convert_serde_value(value)),
@@ -186,10 +181,9 @@ fn convert_serde_value(value: serde_json::Value) -> Value {
     }
 }
 
-/// Translates the common `serde_json` syntax errors into the text Go's
-/// `encoding/json` produces. Exotic diagnostics fall back to serde's message
-/// without the position suffix so callers still get a stable `Invalid JSON: `
-/// error.
+/// Translates the common `serde_json` syntax errors into stable diagnostic
+/// text. Exotic diagnostics fall back to serde's message without the position
+/// suffix so callers still get a stable `Invalid JSON: ` error.
 fn go_json_error(input: &str, err: &serde_json::Error) -> String {
     let message = err.to_string();
     let suffix_start = message.rfind(" at line ").unwrap_or(message.len());
@@ -256,7 +250,7 @@ fn go_json_error(input: &str, err: &serde_json::Error) -> String {
     }
 
     if base.starts_with("expected ident") {
-        // Go treats a truncated literal at end of input as unexpected end.
+        // A truncated literal at end of input reports unexpected end.
         if position_char.is_none() {
             return "unexpected end of JSON input".to_string();
         }

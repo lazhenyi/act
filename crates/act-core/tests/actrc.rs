@@ -1,5 +1,4 @@
-//! Behavioural tests for `.actrc` loading ported from Go's
-//! `cmd/actrc_test.go` and the `readArgsFile` cases in `cmd/root_test.go`.
+//! Behavioural tests for `.actrc` loading and project-file trust handling.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ use act_core::config::args_file::{
 };
 use act_core::config::values::platforms_with_defaults;
 
-/// Flag metadata matching the Go root command surface for `.actrc` parsing.
+/// Flag metadata used to parse `.actrc` arguments in tests.
 const TEST_FLAGS: &[FlagSpec] = &[
     FlagSpec {
         name: "action-cache-path",
@@ -712,8 +711,9 @@ fn project_actrc_bypass_vectors() {
     )));
     let default_secret_file = res.project.with_file_name(".secrets");
     assert_ne!(default_secret_file, secret_path);
-    // readProjectEnvs/escapesWorkdir file loading is covered in its own step;
-    // here we confirm the rejected line never reaches the parsed arguments.
+    // Project-file loading of environment and escaping paths is covered
+    // elsewhere; here we confirm the rejected line never reaches the parsed
+    // arguments.
 }
 
 #[test]
@@ -895,8 +895,8 @@ fn project_actrc_rejects_escaping_path_symlinks() {
 
     let abs_link = repo.join("abs-link.json");
     if make_file_symlink(&outside.join("event.json"), &abs_link).is_err() {
-        // Symlink creation requires Developer Mode or elevation on Windows;
-        // like the Go test, skip the symlink-only assertions when unavailable.
+        // Symlink creation requires Developer Mode or elevation on Windows, so
+        // skip the symlink-only assertions when it is unavailable.
         return;
     }
     make_file_symlink(&outside.join("event.json"), &repo.join("rel-link.json"))

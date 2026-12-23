@@ -1,6 +1,6 @@
 //! Recursive-descent parser for GitHub Actions expressions.
 //!
-//! Grammar and operator precedence mirror actionlint v1.7.7 `expr_parser.go`:
+//! Grammar and operator precedence:
 //!
 //! ```text
 //! logical_or  := logical_and ( "||" logical_or )?
@@ -12,28 +12,27 @@
 //! ```
 //!
 //! `compare`, `&&`, and `||` are right-associative and `!` binds tighter than
-//! comparisons, exactly as in actionlint. Keywords `true`, `false`, and `null`
-//! are case sensitive; identifiers are not.
+//! comparisons. Keywords `true`, `false`, and `null` are case sensitive;
+//! identifiers are not.
 
 use crate::ast::{CompareOp, Expr, LogicalOp, ParseError, Position};
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::value::go_lower;
 
-/// Parses an expression after the preprocessing performed by Go
-/// `Evaluate` (`pkg/exprparser/interpreter.go:81-118` @9ae6f10): a single
-/// leading `${{` is removed and `}}` is appended so the lexer sees actionlint's
-/// end marker. Parsing stops at the first `}}` outside a string literal, so
-/// text after it (including a second `}}`) is ignored, like Go.
+/// Parses an expression after preprocessing: a single leading `${{` is
+/// removed and `}}` is appended so the lexer sees an end marker. Parsing
+/// stops at the first `}}` outside a string literal, so text after it
+/// (including a second `}}`) is ignored.
 ///
 /// # Errors
-/// Returns a [`ParseError`] with the actionlint-compatible message and source
-/// position when lexing or parsing fails. This function never panics.
+/// Returns a [`ParseError`] with the diagnostic message and source position
+/// when lexing or parsing fails. This function never panics.
 pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
     parse_go_expression(input)
 }
 
 /// Parses one expression from `input`, which must contain its own `}}`
-/// terminator (as in `pkg/schema/schema.go`'s interpolation scanner).
+/// terminator.
 ///
 /// Returns the expression together with the number of bytes consumed,
 /// including the `}}` terminator. Trailing bytes after the terminator are not
@@ -64,12 +63,11 @@ pub(crate) fn parse_source(source: &str) -> Result<(Expr, usize), ParseError> {
     let root = parser.parse_logical_or()?;
 
     if parser.cur.kind != TokenKind::End {
-        // Mirrors actionlint's trailing-token diagnostic: count and quote the
-        // remaining token kinds after the expression.
+        // Count and quote the remaining token kinds after the expression.
         let pos = parser.cur.pos;
         let mut kinds = vec![parser.cur.kind.as_str().to_string()];
         loop {
-            // actionlint prefers this parser error over a later lexer error
+            // This parser error takes precedence over a later lexer error
             // raised while scanning the remaining tokens.
             match parser.lexer.next_token() {
                 Ok(token) if token.kind == TokenKind::End => break,
@@ -272,7 +270,7 @@ impl<'a> Parser<'a> {
                         TokenKind::Ident => {
                             let token = self.advance()?;
                             // Property names are case insensitive in GitHub
-                            // Actions and in actionlint's AST.
+                            // Actions.
                             ret = Expr::ObjectDeref {
                                 receiver: Box::new(ret),
                                 property: go_lower(token.text),
@@ -367,8 +365,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Parses a number token the way Go's `strconv.ParseInt(text, 0, 32)` does
-/// for the decimal and `0x` hex forms produced by the lexer.
+/// Parses a decimal or `0x` hex integer token, enforcing the int32 range.
 fn parse_int_literal(text: &str) -> Result<i64, String> {
     let (negative, body) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -414,8 +411,8 @@ fn parse_int_literal(text: &str) -> Result<i64, String> {
     Ok(signed as i64)
 }
 
-/// Parses a float token the way Go's `strconv.ParseFloat(text, 64)` does for
-/// the literals the lexer accepts, including its `ErrRange` reporting.
+/// Parses a float token accepted by the lexer, rejecting overflow and
+/// underflow with range errors.
 fn parse_float_literal(text: &str) -> Result<f64, String> {
     let value: f64 = text
         .parse()
@@ -425,7 +422,7 @@ fn parse_float_literal(text: &str) -> Result<f64, String> {
         return Err(out_of_range);
     }
     if value == 0.0 {
-        // Go reports underflow (for example 1e-400) as a range error instead
+        // Underflow (for example 1e-400) is reported as a range error instead
         // of silently accepting zero.
         let mantissa = text.split(['e', 'E']).next().unwrap_or("");
         if mantissa.chars().any(|ch| matches!(ch, '1'..='9')) {
@@ -436,5 +433,5 @@ fn parse_float_literal(text: &str) -> Result<f64, String> {
 }
 
 /// Synthetic position used for nodes the evaluator injects (the default
-/// status-check wrapper has no source token in Go either).
+/// status-check wrapper has no source token).
 pub(crate) const SYNTHETIC_POSITION: Position = Position::START;

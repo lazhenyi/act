@@ -1,7 +1,7 @@
 //! On-disk cache blob storage.
 //!
-//! Mirrors `pkg/artifactcache/storage.go` @9ae6f10: blobs live at
-//! `<root>/<id % 0xff as two lowercase hex digits>/<id>`, partial uploads are
+//! Blobs live at `<root>/<id % 0xff as two lowercase hex digits>/<id>`,
+//! partial uploads are
 //! staged at `<root>/tmp/<id>/<offset as sixteen lowercase hex digits>`, and
 //! every access goes through a capability root so a symlink placed in the
 //! cache directory cannot redirect a read or write outside it.
@@ -69,10 +69,9 @@ impl CacheStorage {
 
     /// Concatenates staged chunks in filename order and validates `size`.
     ///
-    /// Mirrors `Storage.Commit` (`pkg/artifactcache/storage.go:70-119
-    /// @9ae6f10`): a negative `size` means the size is unknown (old
-    /// `actions/cache` clients) and skips validation; staged chunks are
-    /// removed whether or not the commit succeeds.
+    /// A negative `size` means the size is unknown (older `actions/cache`
+    /// clients) and skips validation; staged chunks are removed whether or not
+    /// the commit succeeds.
     pub(crate) fn commit(&self, id: u64, size: i64) -> Result<i64, CommitError> {
         let result = self.commit_inner(id, size);
         let _ = self.root.remove_dir_all(&temp_dir(id));
@@ -170,7 +169,7 @@ mod tests {
         storage.write(3, 6, b"world").expect("write 6");
         assert_eq!(storage.commit(3, 11).expect("commit"), 11);
         assert!(storage.exist(3).expect("exist"));
-        // Mirrors filename: <id % 0xff as 2 hex>/<id>.
+        // Blob filename: <id % 0xff as 2 hex>/<id>.
         let blob = root_dir.join("03").join("3");
         assert_eq!(std::fs::read(&blob).expect("blob"), b"hello world");
         assert!(!root_dir.join("tmp").join("3").exists());

@@ -42,9 +42,9 @@ use crate::types::{
 
 /// Docker API version pinned for compatibility with Docker 25+ and Podman 5.
 ///
-/// Go's client negotiates the version with the daemon; a fixed 1.44 keeps
-/// container, image, and exec endpoints available across both backends, and
-/// platform-scoped inspect falls back when the daemon predates API 1.49.
+/// A fixed 1.44 keeps container, image, and exec endpoints available across
+/// both backends, and platform-scoped inspect falls back when the daemon
+/// predates API 1.49.
 const CLIENT_API_VERSION: bollard::ClientVersion = bollard::ClientVersion {
     major_version: 1,
     minor_version: 44,
@@ -111,8 +111,7 @@ impl BollardRuntime {
     /// Resolves the daemon URI from `DOCKER_HOST` or the common socket
     /// locations and connects with [`DEFAULT_TIMEOUT`].
     ///
-    /// Mirrors the host resolution path of `GetSocketAndHost` when act does
-    /// not need to mount a socket (`container_socket = "-"`).
+    /// Socket mounting is skipped (`container_socket = "-"`).
     ///
     /// # Errors
     ///
@@ -141,9 +140,7 @@ impl BollardRuntime {
 
     /// Fetches daemon information for `--bug-report`.
     ///
-    /// Mirrors `GetHostInfo` (`pkg/container/docker_run.go:243-257` @9ae6f10)
-    /// by calling Docker's `/info` endpoint and flattening the fields act
-    /// reports.
+    /// Calls Docker's `/info` endpoint and flattens the fields act reports.
     ///
     /// # Errors
     ///
@@ -236,7 +233,7 @@ fn is_user_defined_network(mode: &str) -> bool {
 }
 
 fn health_from_inspect(response: &ContainerInspectResponse) -> Health {
-    // Mirrors containerReference.GetHealth in pkg/container/docker_run.go @9ae6f10.
+    // Treat absent or disabled health checks as healthy.
     let Some(config) = response.config.as_ref() else {
         return Health::Healthy;
     };
@@ -914,7 +911,7 @@ impl ContainerRuntime for BollardRuntime {
                 .as_ref()
                 .is_some_and(|containers| !containers.is_empty());
             if !has_containers {
-                // Mirrors Go's debug-only logging and continue on remove failures.
+                // Removal failures are ignored so cleanup stays best-effort.
                 let _ = self.docker.remove_network(&target).await;
             }
         }

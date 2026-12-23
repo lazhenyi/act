@@ -1,8 +1,7 @@
 //! Artifact v3 upload and download routes.
 //!
-//! Mirrors `uploads` and `downloads` in `pkg/artifacts/server.go:205-427
-//! @9ae6f10`: prepare/finalize upload, blob upload with gzip and range
-//! handling, artifact listing, container listing, and file download.
+//! Covers prepare/finalize upload, blob upload with gzip and range handling,
+//! artifact listing, container listing, and file download.
 
 use std::io::Write as _;
 use std::path::{Component, Path as FsPath};
@@ -17,8 +16,6 @@ use serde::Serialize;
 use super::*;
 
 /// The `.gz__` suffix appended to gzip-encoded uploads.
-///
-/// Mirrors `gzipExtension` (`pkg/artifacts/server.go:149 @9ae6f10`).
 const GZIP_EXTENSION: &str = ".gz__";
 
 #[derive(Serialize)]
@@ -61,7 +58,7 @@ struct ResponseMessage {
 
 /// `POST /_apis/pipelines/workflows/:runId/artifacts`
 ///
-/// Mirrors the prepare route in `pkg/artifacts/server.go:206-223 @9ae6f10`.
+/// Prepares an artifact upload and returns the per-run upload URL.
 pub(super) async fn prepare_upload(
     State(_state): State<Arc<ArtifactState>>,
     Path(run_id): Path<String>,
@@ -80,7 +77,6 @@ pub(super) async fn prepare_upload(
 
 /// `PUT /upload/:runId`
 ///
-/// Mirrors the upload route in `pkg/artifacts/server.go:225-281 @9ae6f10`.
 /// Gzip bodies are stored under a `.gz__` suffix; a non-zero `Content-Range`
 /// appends instead of truncating, and the request path must stay below the
 /// run directory.
@@ -141,7 +137,7 @@ pub(super) async fn upload_blob(
 
 /// `PATCH /_apis/pipelines/workflows/:runId/artifacts`
 ///
-/// Mirrors the finalize route in `pkg/artifacts/server.go:283-299 @9ae6f10`.
+/// Acknowledges finalizing an artifact upload with a success message.
 pub(super) async fn finalize_upload(
     State(_state): State<Arc<ArtifactState>>,
     Path(run_id): Path<String>,
@@ -158,8 +154,7 @@ pub(super) async fn finalize_upload(
 
 /// `GET /_apis/pipelines/workflows/:runId/artifacts`
 ///
-/// Mirrors the artifact list route in `pkg/artifacts/server.go:303-336
-/// @9ae6f10`.
+/// Lists artifacts stored for the run with their download container URLs.
 pub(super) async fn list_artifacts(
     State(state): State<Arc<ArtifactState>>,
     Path(run_id): Path<String>,
@@ -196,9 +191,9 @@ pub(super) async fn list_artifacts(
 
 /// `GET /download/:container`
 ///
-/// Mirrors the container list route in `pkg/artifacts/server.go:338-388
-/// @9ae6f10`, including the `"."` relative path emitted for a single-file
-/// root and the raw `itemPath` prefix in `contentLocation`.
+/// Lists files below the requested container, including the `"."` relative
+/// path emitted for a single-file root and the raw `itemPath` prefix in
+/// `contentLocation`.
 pub(super) async fn list_container(
     State(state): State<Arc<ArtifactState>>,
     Path(container): Path<String>,
@@ -243,10 +238,9 @@ pub(super) async fn list_container(
 
 /// `GET /artifact/*path`
 ///
-/// Mirrors the download route in `pkg/artifacts/server.go:390-426 @9ae6f10`:
-/// traversal is rejected before splitting the run id, missing plain files fall
-/// back to a `.gz__` sibling with `Content-Encoding: gzip`, and any other
-/// open failure is an internal error.
+/// Traversal is rejected before splitting the run id, missing plain files fall
+/// back to a `.gz__` sibling with `Content-Encoding: gzip`, and any other open
+/// failure is an internal error.
 pub(super) async fn download_artifact(
     State(state): State<Arc<ArtifactState>>,
     Path(path): Path<String>,

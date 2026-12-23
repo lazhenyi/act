@@ -3,8 +3,8 @@
 //! The runner never formats user-facing text: it builds [`LogEvent`] values
 //! and hands them to an [`EventSink`]. Mask values registered through
 //! `::add-mask::` are kept in a [`MaskRegistry`] shared between a job's run
-//! context and the presentation formatter in `act-cli`, mirroring Go's
-//! pointer-to-slice logger context (`pkg/runner/logger.go:74-112 @9ae6f10`).
+//! context and the presentation formatter in `act-cli` through shared
+//! reference-counted storage.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -14,10 +14,8 @@ use serde_json::Value as JsonValue;
 
 /// Thread-safe list of `::add-mask::` values for one runner scope.
 ///
-/// Mirrors the `*[]string` masks pointer passed through the Go logger context
-/// (`WithJobLogger`, `pkg/runner/logger.go:74-112 @9ae6f10`). Clones share the
-/// same backing list so a mask added by a command handler is visible to the
-/// formatter immediately.
+/// Clones share the same backing list so a mask added by a command handler is
+/// visible to the formatter immediately.
 #[derive(Debug, Clone, Default)]
 pub struct MaskRegistry {
     values: Arc<Mutex<Vec<String>>>,
@@ -40,7 +38,7 @@ impl MaskRegistry {
 
     /// Registers a new mask value.
     ///
-    /// Empty values are ignored, matching Go's `maskValues` filter.
+    /// Empty values are ignored.
     pub fn add(&self, value: impl Into<String>) {
         let value = value.into();
         if value.is_empty() {
@@ -63,8 +61,8 @@ impl MaskRegistry {
 
 /// Job- and step-scoped logger that emits structured [`LogEvent`]s.
 ///
-/// Field propagation mirrors Go's `withJobLogger`, `withStepLogger`, and
-/// `useStepLogger` context loggers (`pkg/runner/logger.go:74-143 @9ae6f10`).
+/// Builder methods clone the logger and replace the job-, step-, or stage-level
+/// fields.
 #[derive(Clone, Default)]
 pub struct RunLogger {
     sink: Option<Arc<dyn EventSink>>,
@@ -89,9 +87,8 @@ impl RunLogger {
 
     /// Returns a copy with the same sink and no job, step, or stage fields.
     ///
-    /// Used when a reusable workflow starts a nested plan: Go creates a fresh
-    /// job logger for each callee job instead of inheriting the caller job's
-    /// fields (`WithJobLogger`, `pkg/runner/logger.go:74-112 @9ae6f10`).
+    /// Used when a reusable workflow starts a nested plan: each callee job gets
+    /// a fresh job logger instead of inheriting the caller job's fields.
     #[must_use]
     pub fn root(&self) -> Self {
         Self {
@@ -100,7 +97,8 @@ impl RunLogger {
         }
     }
 
-    /// Returns a logger carrying the job fields used by Go's `WithJobLogger`.
+    /// Returns a logger carrying the job fields, matrix fields, and dry-run
+    /// mode.
     #[must_use]
     pub fn with_job(
         &self,
@@ -117,7 +115,7 @@ impl RunLogger {
         next
     }
 
-    /// Returns a logger carrying the step fields used by Go's `withStepLogger`.
+    /// Returns a logger carrying the step identifier, step name, and stage.
     #[must_use]
     pub fn with_step(&self, step_id: &str, step: &str, stage: &str) -> Self {
         let mut next = self.clone();
@@ -128,9 +126,6 @@ impl RunLogger {
     }
 
     /// Returns a logger with an appended composite step identifier.
-    ///
-    /// Mirrors `WithCompositeStepLogger`
-    /// (`pkg/runner/logger.go:119-135 @9ae6f10`).
     #[must_use]
     pub fn with_composite_step(&self, step_id: &str) -> Self {
         let mut next = self.clone();
@@ -139,9 +134,6 @@ impl RunLogger {
     }
 
     /// Returns a logger carrying only step fields, without a stage.
-    ///
-    /// Mirrors the `FieldExecutor` fields used for `Set up job` and
-    /// `Complete job` (`pkg/runner/job_executor.go:133-154 @9ae6f10`).
     #[must_use]
     pub fn with_pseudo_step(&self, step_id: &str, step: &str) -> Self {
         let mut next = self.with_step(step_id, step, "");

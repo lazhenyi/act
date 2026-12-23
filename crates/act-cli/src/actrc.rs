@@ -42,7 +42,7 @@ where
     actrc_args(table, fs, &locations[0..2], &locations[2], cli_args, lookup)
 }
 
-/// Renders one structured warning the way Go logs it for `.actrc` loading.
+/// Renders one structured `.actrc` loading warning as a log message.
 pub(crate) fn format_warning(warning: &ActrcWarning) -> String {
     match warning {
         ActrcWarning::IgnoredProjectLine { line, file, reason } => format!(

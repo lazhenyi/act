@@ -1,17 +1,13 @@
 <#
 .SYNOPSIS
-Snapshots the Go reference repository's testdata directories into tests/fixtures/go.
+Refreshes the read-only compatibility fixtures snapshot.
 
 .DESCRIPTION
-Copies every directory named "testdata" found under pkg/ and cmd/ of the Go
-reference repository to tests/fixtures/go/<relative path>, excluding any file
-whose path contains a "node_modules" segment. The destination directory is
-rebuilt from scratch on every run so the snapshot is idempotent. The Go
-repository is only read, never modified.
-
-.PARAMETER GoRepo
-Path to the nektos/act Go checkout. Defaults to ..\..\..\act relative to this
-script (the sibling "act" directory next to the "prepare" folder).
+Copies every directory named "testdata" from the configured source checkout
+into the fixtures snapshot, excluding any file whose path contains a
+"node_modules" segment. The destination directory is rebuilt from scratch on
+every run so the snapshot is idempotent. The source repository is only read,
+never modified.
 #>
 [CmdletBinding()]
 param(

@@ -1,22 +1,19 @@
 //! Evaluation environment, contexts, configuration, and I/O seams.
 //!
-//! Types here mirror `EvaluationEnvironment`, `Config`, and the `model`
-//! context structs consumed by Go `pkg/exprparser` (`interpreter.go` and
-//! `functions.go` @9ae6f10), converted into pure data so the expression engine
-//! performs no I/O and reads no globals.
+//! All inputs are plain data so the expression engine performs no I/O and
+//! reads no globals.
 
 use std::collections::BTreeMap;
 
 use crate::value::Value;
 
-/// The `github` context (`model.GithubContext` in the Go reference).
+/// The `github` context.
 ///
-/// Field names follow the Go json tags. Missing or unset values are empty
-/// strings (or an empty `event` object), and `github.<missing>` yields `""`
-/// through struct property lookup like Go. Lookup is case-insensitive on the
-/// json-tag names; Go matches json tags case-sensitively and then falls back
-/// to Go field names, so an index access such as `github['EVENT_PATH']`
-/// resolves here but is empty in Go.
+/// Field names match the GitHub context property names. Missing or unset
+/// values are empty strings (or an empty `event` object), and
+/// `github.<missing>` yields `""` through struct property lookup. Lookup is
+/// case-insensitive on the property names, including for index access such as
+/// `github['EVENT_PATH']`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GithubContext {
     /// `github.event`: parsed webhook payload.
@@ -39,9 +36,9 @@ pub struct GithubContext {
     pub event_name: String,
     /// `github.sha`.
     pub sha: String,
-    /// `github.ref` (Go `GithubContext.Ref`).
+    /// `github.ref`.
     pub git_ref: String,
-    /// `github.ref_name` (Go `GithubContext.RefName`).
+    /// `github.ref_name`.
     pub ref_name: String,
     /// `github.ref_type`.
     pub ref_type: String,
@@ -97,7 +94,7 @@ pub struct JobService {
     pub id: String,
 }
 
-/// The `job` context (`model.JobContext` in the Go reference).
+/// The `job` context.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobContext {
     /// Current job or step status (`success`, `failure`, `cancelled`, ...).
@@ -108,10 +105,10 @@ pub struct JobContext {
     pub services: BTreeMap<String, JobService>,
 }
 
-/// Completion state of a finished step (`stepStatus` in the Go model).
+/// Completion state of a finished step.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StepStatus {
-    /// `success`; also the zero value in Go, so an unset status reports success.
+    /// `success`; this is the default, so an unset status reports success.
     #[default]
     Success,
     /// `failure`.
@@ -121,7 +118,7 @@ pub enum StepStatus {
 }
 
 impl StepStatus {
-    /// Text used in expressions (`MarshalText` in Go).
+    /// Text used in expressions.
     pub fn as_str(self) -> &'static str {
         match self {
             StepStatus::Success => "success",
@@ -131,7 +128,7 @@ impl StepStatus {
     }
 }
 
-/// One entry of the `steps` context (`model.StepResult` in the Go reference).
+/// One entry of the `steps` context.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepResult {
     /// Step outputs.
@@ -142,7 +139,7 @@ pub struct StepResult {
     pub outcome: StepStatus,
 }
 
-/// One entry of the `needs` context (`exprparser.Needs` in the Go reference).
+/// One entry of the `needs` context.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Needs {
     /// Outputs exported by the needed job.
@@ -151,9 +148,10 @@ pub struct Needs {
     pub result: String,
 }
 
-/// One entry of the `jobs` context (`model.WorkflowCallResult` in the Go
-/// reference). Go's struct has no json tags, so its JSON field name is
-/// `Outputs`; property lookup stays case-insensitive like `github.*`.
+/// One entry of the `jobs` context.
+///
+/// The JSON field name is `Outputs`, while property lookup is
+/// case-insensitive like `github.*`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowCallResult {
     /// Outputs of the called workflow job.
@@ -162,29 +160,25 @@ pub struct WorkflowCallResult {
 
 /// All contexts visible to an expression.
 ///
-/// Mirrors `EvaluationEnvironment` (`interpreter.go:14-33` @9ae6f10) without
-/// the Go-only `HashFiles` callback; the filesystem port lives on
-/// [`Config::hash_files`]. Go maps that are `nil` behave like empty maps for
-/// every lookup here; the only observable difference is that `toJSON` renders
-/// them as `{}` where Go renders `null`.
+/// The filesystem port for `hashFiles` lives on [`Config::hash_files`].
+/// Empty maps behave as empty contexts for every lookup and `toJSON` renders
+/// them as `{}`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EvalEnvironment {
-    /// `github` context. `Some` evaluates to Go's `*model.GithubContext`
-    /// pointer value (falsy, stringifies as `<*model.GithubContext Value>`);
-    /// `None` is a typed nil pointer with the same kind and name.
+    /// `github` context. `Some` evaluates to a pointer value (falsy,
+    /// stringifying as `"<*Type Value>"`); `None` is a typed nil pointer with
+    /// the same kind and name.
     pub github: Option<GithubContext>,
     /// `env` context.
     pub env: BTreeMap<String, String>,
-    /// `job` context. `Some` evaluates to Go's `*model.JobContext` pointer
-    /// value (falsy, stringifies as `<*model.JobContext Value>`); `None` is a
-    /// typed nil pointer with the same kind and name.
+    /// `job` context. `Some` evaluates to a pointer value (falsy,
+    /// stringifying as `"<*Type Value>"`); `None` is a typed nil pointer with
+    /// the same kind and name.
     pub job: Option<JobContext>,
     /// `jobs` context; `None` makes `jobs` unavailable
-    /// (`Unavailable context: jobs`), matching Go's nil
-    /// `*map[string]*WorkflowCallResult`. `Some` evaluates to that pointer to
-    /// map: property lookup and JSON encoding see the map, while truthiness is
-    /// false and string coercion yields
-    /// `<*map[string]*model.WorkflowCallResult Value>`.
+    /// (`Unavailable context: jobs`). `Some` evaluates to a pointer to a map:
+    /// property lookup and JSON encoding see the map, while truthiness is
+    /// false and string coercion yields `"<*Type Value>"`.
     pub jobs: Option<BTreeMap<String, WorkflowCallResult>>,
     /// `steps` context.
     pub steps: BTreeMap<String, StepResult>,
@@ -205,7 +199,7 @@ pub struct EvalEnvironment {
 }
 
 /// Default status check injected around expressions that do not call a status
-/// function (`DefaultStatusCheck` in `interpreter.go:41-62` @9ae6f10).
+/// function.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DefaultStatusCheck {
     /// No injection.
@@ -237,9 +231,8 @@ impl DefaultStatusCheck {
 
 /// Job graph and results read by job-level `success()`/`failure()`.
 ///
-/// Mirrors the parts of Go `Config.Run` that `functions.go:244-295` reads:
-/// `Run.Workflow.Jobs[id].Result`, `Run.Job().Needs()`, and
-/// `Workflow.GetJob(need).Needs()`.
+/// Holds each job's result, the current job's direct needs, and every job's
+/// direct needs for transitive expansion.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobRunStatus {
     /// Result of each job keyed by job id (`"success"`, `"failure"`, ...).
@@ -258,53 +251,46 @@ pub struct JobRunStatus {
 /// adapters. The walk order is part of the contract because file contents are
 /// concatenated in that order before hashing.
 pub trait HashFilesSource: Send + Sync {
-    /// Visits every entry below `root` in Go `filepath.Walk` order:
-    /// depth-first with each directory's entries sorted bytewise by name and
-    /// directories reported before their descendants. The root directory
-    /// itself need not be reported.
+    /// Visits every entry below `root` in depth-first order: each directory's
+    /// entries are sorted bytewise by name and directories are reported
+    /// before their descendants. The root directory itself need not be
+    /// reported.
     ///
     /// `path` is relative to `root`, separated by `/`, with no leading `./`;
     /// `is_dir` marks directories. Directories are never hashed but should
-    /// still be reported so implementations mirror Go's walk.
+    /// still be reported so child entries are visited in order.
     ///
     /// # Errors
-    /// Returns a message wrapped by `hashFiles` as
-    /// `Unable to filepath.Walk: <message>`.
+    /// Returns a message that `hashFiles` reports as a walk failure.
     fn walk(&self, root: &str, visit: &mut dyn FnMut(&str, bool)) -> Result<(), String>;
 
     /// Reads the complete contents of the file at `relative_path` under
     /// `root`.
     ///
     /// # Errors
-    /// Returns a message wrapped by `hashFiles` as
-    /// `Unable to os.Open: <message>`.
+    /// Returns a message that `hashFiles` reports as a file-open failure.
     fn read(&self, root: &str, relative_path: &str) -> Result<Vec<u8>, String>;
 }
 
-/// Evaluator configuration (`Config` in `interpreter.go:35-39` @9ae6f10 plus
-/// the `hashFiles` port).
+/// Evaluator configuration, including the `hashFiles` port.
 #[derive(Default)]
 pub struct Config {
-    /// Root directory passed to [`HashFilesSource`] for `hashFiles`
-    /// (Go `Config.WorkingDir`).
+    /// Root directory passed to [`HashFilesSource`] for `hashFiles`.
     pub working_dir: String,
     /// Status function context: `"job"` or `"step"`. Any other value makes
     /// `success()`/`failure()` return
-    /// `Context '<value>' must be one of 'job' or 'step'` like Go
-    /// `Config.Context`.
+    /// `Context '<value>' must be one of 'job' or 'step'`.
     pub context: String,
-    /// Job graph and results for job-level status functions
-    /// (Go `Config.Run`).
+    /// Job graph and results for job-level status functions.
     pub run: Option<JobRunStatus>,
     /// Filesystem implementation used by `hashFiles`; without it the function
     /// returns an error instead of reading the host filesystem.
     pub hash_files: Option<Box<dyn HashFilesSource>>,
 }
 
-// Go type names that `reflect.Value.String()` embeds in `<Type Value>` when
-// `coerceToString` hits a struct or pointer (`interpreter.go:456-491`
-// @9ae6f10). Spellings were captured from the Go oracle; the anonymous
-// container/service struct tags are part of `reflect.Type.String()`.
+// Type names embedded in `<Type Value>` when string coercion encounters a
+// struct or pointer. The anonymous container/service struct tags are part of
+// the rendered type name.
 pub(crate) const GITHUB_CONTEXT_TYPE: &str = "model.GithubContext";
 pub(crate) const GITHUB_CONTEXT_POINTER_TYPE: &str = "*model.GithubContext";
 pub(crate) const JOB_CONTEXT_TYPE: &str = "model.JobContext";
@@ -376,8 +362,8 @@ impl From<&GithubContext> for Value {
                 context.graphql_url.clone().into(),
             ),
         ];
-        // `github` is a `*model.GithubContext` in Go, so truthiness is false
-        // and string coercion yields `<*model.GithubContext Value>`.
+        // `github` is represented as a pointer, so truthiness is false and
+        // string coercion yields `<*Type Value>`.
         Value::Pointer {
             type_name: GITHUB_CONTEXT_POINTER_TYPE.to_string(),
             target: Some(Box::new(Value::Struct {
@@ -420,7 +406,7 @@ impl From<&JobContext> for Value {
             ("container".to_string(), container),
             ("services".to_string(), services),
         ];
-        // `job` is a `*model.JobContext` in Go.
+        // `job` is represented as a pointer.
         Value::Pointer {
             type_name: JOB_CONTEXT_POINTER_TYPE.to_string(),
             target: Some(Box::new(Value::Struct {
@@ -440,8 +426,7 @@ impl From<&StepResult> for Value {
                 .map(|(key, value)| (key.clone(), Value::String(value.clone())))
                 .collect(),
         );
-        // Map lookups unwrap `*StepResult` via Go's `getMapValue`, so the
-        // value observed in expressions is the struct itself.
+        // Map lookups yield the struct itself rather than a pointer.
         Value::Struct {
             type_name: STEP_RESULT_TYPE.to_string(),
             fields: vec![
@@ -487,8 +472,8 @@ impl From<&WorkflowCallResult> for Value {
                 .map(|(key, value)| (key.clone(), Value::String(value.clone())))
                 .collect(),
         );
-        // Go's WorkflowCallResult has no json tags, so encoding/json names
-        // the field `Outputs`; map lookups unwrap the pointer.
+        // The serialized field is named `Outputs`, and map lookups unwrap the
+        // pointer.
         Value::Struct {
             type_name: WORKFLOW_CALL_RESULT_TYPE.to_string(),
             fields: vec![("Outputs".to_string(), outputs)],

@@ -1,9 +1,7 @@
 //! Local-repository overrides on top of the action cache.
 //!
-//! Mirrors `LocalRepositoryCache` and `localPrefixWithinRoot`
-//! (`pkg/runner/local_repository_cache.go @9ae6f10`): matching
-//! `<url>@<ref>` or `<url path>@<ref>` entries map a cache fetch to a host
-//! directory and return the ref itself as the resolved revision. Archive
+//! Matching `<url>@<ref>` or `<url path>@<ref>` entries map a cache fetch to
+//! a host directory and return the ref itself as the resolved revision. Archive
 //! reads then build a tar from that directory while refusing prefixes that
 //! escape it lexically or through symlinks.
 
@@ -68,10 +66,9 @@ impl LocalRepositoryCache {
 
     /// Checks `url` and its parsed path against the local overrides.
     ///
-    /// On a match the `cacheDir@ref` mapping is recorded and the destination
-    /// directory is returned. Mirrors the two lookup forms of
-    /// `LocalRepositoryCache.Fetch` (`pkg/runner/local_repository_cache.go:25-45
-    /// @9ae6f10`).
+    /// Both `<url>@<ref>` and `<url path>@<ref>` forms are checked. On a match
+    /// the `cacheDir@ref` mapping is recorded and the destination directory is
+    /// returned.
     #[must_use]
     pub fn match_local(&self, cache_dir: &str, url: &str, ref_: &str) -> Option<String> {
         let by_url = format!("{url}@{ref_}");
@@ -101,11 +98,8 @@ impl LocalRepositoryCache {
     /// Builds a tar archive from a local repository directory.
     ///
     /// `include_prefix` is a repository-relative slash path; an empty prefix
-    /// or `.` selects the repository root. Mirrors the local branch of
-    /// `LocalRepositoryCache.GetTarArchive`
-    /// (`pkg/runner/local_repository_cache.go:44-110 @9ae6f10`), including the
-    /// `filepath.IsLocal` rejection and the symlink-resolution containment
-    /// check performed by `localPrefixWithinRoot`.
+    /// or `.` selects the repository root. Prefixes are rejected if they
+    /// escape the repository lexically or through symlink resolution.
     ///
     /// # Errors
     ///
@@ -223,9 +217,6 @@ pub fn read_local_archive(
 }
 
 /// Rejects `include_prefix` when symlink resolution leaves `destination`.
-///
-/// Mirrors `localPrefixWithinRoot`
-/// (`pkg/runner/local_repository_cache.go:114-129 @9ae6f10`).
 fn local_prefix_within_root(
     destination: &str,
     include_prefix: &str,
@@ -495,8 +486,6 @@ mod tests {
         );
     }
 
-    // Mirrors TestLocalRepositoryCacheRejectsEscapingPrefix
-    // (pkg/runner/action_path_test.go:91-106 @9ae6f10).
     #[test]
     fn rejects_escaping_prefix() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -520,8 +509,6 @@ mod tests {
         assert!(contents["action.yml"].contains("node20"));
     }
 
-    // Mirrors TestLocalRepositoryCacheRejectsSymlinkPrefix
-    // (pkg/runner/action_path_test.go:108-138 @9ae6f10).
     #[cfg(unix)]
     #[test]
     fn rejects_symlink_prefix_escape_and_allows_internal_symlink() {

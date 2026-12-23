@@ -1,11 +1,9 @@
-//! `--bug-report` diagnostics mirroring `cmd/root.go:bugReport`.
+//! `--bug-report` diagnostics for host, configuration, build, and Docker state.
 //!
-//! Mirrors `bugReport` (`cmd/root.go:163-250` @9ae6f10): fixed-width
-//! `%-24s` key/value lines, Docker host and socket probing, config-file lines
-//! expanded like `readArgsFile(c, false)`, Rust build metadata in place of
-//! Go's `debug.ReadBuildInfo`, and Docker Engine fields from `/info`. The
-//! report is printed before a Docker connection error is returned, matching
-//! Go's `fmt.Println(report); return err` path.
+//! The report uses fixed-width 24-character key/value lines, Docker host and
+//! socket probing, config-file lines expanded with `$VAR` lookups, Rust build
+//! metadata, and Docker Engine fields from `/info`. The report is printed
+//! before a Docker connection error is returned.
 
 use act_container::socket::{COMMON_SOCKET_LOCATIONS, expand_env};
 use act_container::{BollardRuntime, HostInfo};
@@ -21,7 +19,8 @@ fn field(key: &str, value: impl AsRef<str>) -> String {
     format!("{key:<24}{value}\n")
 }
 
-// Mirrors runtime.GOOS names printed by Go: windows, linux, darwin.
+// Maps the target platform to the report's operating-system name: windows,
+// linux, or darwin.
 fn goos() -> &'static str {
     if cfg!(target_os = "windows") {
         "windows"
@@ -189,7 +188,7 @@ fn fetch_host_info(uri: &str) -> Result<HostInfo, String> {
 /// # Errors
 ///
 /// Returns [`CliError::Message`] with the Docker connection diagnostic when
-/// `GetHostInfo` fails, matching Go's printed-report-then-error path.
+/// fetching host information fails, after printing the partial report.
 pub(crate) fn run_bug_report() -> Result<(), CliError> {
     let lookup = |key: &str| std::env::var(key).ok();
     let report = head_report(&lookup);

@@ -1,10 +1,8 @@
 //! Workflow YAML model and pure parser.
 //!
-//! The types mirror `pkg/model/workflow.go` at `9ae6f10` and keep raw YAML
-//! nodes wherever Go keeps `yaml.Node` or `interface{}`. Parsing is a pure
-//! text-to-model operation: no file, environment, clock, or network access.
-//! Schema validation ([`crate::schema`]) runs on the YAML AST before decoding,
-//! matching Go `Workflow.UnmarshalYAML`.
+//! The types keep raw YAML nodes wherever a field's shape is open. Parsing is a
+//! pure text-to-model operation: no file, environment, clock, or network access.
+//! Schema validation ([`crate::schema`]) runs on the YAML AST before decoding.
 
 mod parse;
 
@@ -33,8 +31,8 @@ pub enum WorkflowError {
     },
     /// Schema validation failed in lenient mode.
     ///
-    /// The message mirrors Go's `errors.Join` output: the validator detail
-    /// followed by the schema guidance suffix.
+    /// The message places the validator detail before the schema guidance
+    /// suffix.
     #[error(
         "{detail}\nActions YAML Schema Validation Error detected:\nFor more information, see: https://nektosact.com/usage/schema.html"
     )]
@@ -83,10 +81,8 @@ pub enum WorkflowError {
 
 /// Parses a workflow YAML document into the model.
 ///
-/// Mirrors `ReadWorkflow` from `pkg/model/workflow.go:714 @9ae6f10`. Job id
-/// validation is intentionally not performed here; Go performs it in the
-/// planner's `validateJobName` (`pkg/model/planner.go:186 @9ae6f10`), and the
-/// planner stage calls [`Workflow::validate_job_names`] for that check.
+/// Job id validation is intentionally not performed here; the planner stage
+/// calls [`Workflow::validate_job_names`] for that check.
 ///
 /// # Errors
 ///
@@ -176,7 +172,7 @@ impl Workflow {
     }
 
     /// Returns `workflow_call` configuration; absent or shorthand forms yield
-    /// an empty configuration like Go's `WorkflowCallConfig`.
+    /// an empty configuration.
     #[must_use]
     pub fn workflow_call_config(&self) -> WorkflowCall {
         match &self.raw_on {
@@ -200,15 +196,15 @@ impl Workflow {
         self.jobs.get(job_id)
     }
 
-    /// Looks up a job by id and applies Go `GetJob` defaults in place.
+    /// Looks up a job by id and applies defaults in place.
     #[must_use]
     pub fn get_job(&mut self, job_id: &str) -> Option<&mut Job> {
         let job = self.jobs.get_mut(job_id)?;
         if job.name.is_empty() {
             job.name = job_id.to_owned();
         }
-        // Mirrors pkg/model/workflow.go:726 @9ae6f10: only an empty
-        // `yaml.Node.Value` (`if` missing) defaults to `success()`.
+        // Only a missing `if` node leaves the text empty and defaults to
+        // `success()`.
         if job.if_value().is_empty() {
             job.if_condition = RawValue::String("success()".to_owned());
         }
@@ -223,8 +219,7 @@ impl Workflow {
 
     /// Validates job ids against GitHub's job-name grammar.
     ///
-    /// Mirrors `validateJobName` from `pkg/model/planner.go:186 @9ae6f10`;
-    /// exposed here for the planner to call after parsing.
+    /// Exposed here for the planner to call after parsing.
     ///
     /// # Errors
     ///
@@ -282,7 +277,7 @@ pub struct WorkflowCallInput {
     pub description: String,
     /// Whether the input is required.
     pub required: bool,
-    /// Raw default value; Go keeps a `yaml.Node` here.
+    /// Raw default value.
     pub default: RawValue,
     /// Input type (`string`, `number`, `boolean`).
     pub input_type: String,
@@ -355,9 +350,8 @@ pub struct Job {
     pub if_condition: RawValue,
     /// Whether the `if` key was present in the YAML document.
     ///
-    /// Go's `yaml.Node.Value` is empty for a missing `if` but `"null"` for an
-    /// explicit `if: null`, so this distinguishes the two without changing
-    /// [`Job::if_condition`] away from [`RawValue::Null`].
+    /// Distinguishes a missing `if` from an explicit `if: null` without
+    /// changing [`Job::if_condition`] away from [`RawValue::Null`].
     pub if_condition_explicit: bool,
     /// Ordered steps (`steps`).
     pub steps: Vec<Step>,
@@ -392,12 +386,11 @@ pub struct Job {
 }
 
 impl Job {
-    /// Returns Go `Job.If.Value` text used for default checks and expressions.
+    /// Returns the `if` condition text used for default checks and expressions.
     ///
-    /// Mirrors `pkg/model/workflow.go:726 @9ae6f10`: a missing `if` yields
-    /// `""`, an explicit `if: null` yields `"null"` (despite staying
-    /// [`RawValue::Null`]), and scalar bool/number/string values keep their
-    /// YAML text.
+    /// A missing `if` yields `""`, an explicit `if: null` yields `"null"`
+    /// (despite staying [`RawValue::Null`]), and scalar bool/number/string
+    /// values keep their YAML text.
     #[must_use]
     pub fn if_value(&self) -> String {
         match &self.if_condition {
@@ -469,17 +462,17 @@ impl Job {
         parse::decode_strategy_matrix(&strategy.raw_matrix)
     }
 
-    /// Computes the matrix cross product like Go's `Job.GetMatrixes`.
+    /// Computes the matrix cross product.
     ///
-    /// Updates `strategy.fail_fast` and `strategy.max_parallel` with defaults
-    /// resolved the same way as Go.
+    /// Updates `strategy.fail_fast` and `strategy.max_parallel` with their
+    /// resolved defaults.
     ///
     /// # Errors
     ///
     /// Returns [`WorkflowError::InvalidMatrixExclude`] when an `exclude`
     /// entry names a key that does not exist in the matrix dimensions.
-    // Mirrors pkg/model/workflow.go:401 @9ae6f10: include/exclude handling
-    // and the Cartesian product, including the exclude-key hard failure.
+    // Include/exclude handling and the Cartesian product, including the
+    // hard failure for an unknown exclude key.
     pub fn matrixes(&mut self) -> Result<Vec<BTreeMap<String, RawValue>>, WorkflowError> {
         let Some(strategy) = self.strategy.as_mut() else {
             return Ok(vec![BTreeMap::new()]);
@@ -539,14 +532,12 @@ impl Job {
         Ok(matrixes)
     }
 
-    /// Classifies the job like Go `Job.Type`.
+    /// Classifies the job by its `uses` reference.
     ///
     /// # Errors
     ///
     /// Returns [`WorkflowError::InvalidReusableWorkflowPath`] when `uses` is
     /// set but is neither a local `./*.yml` path nor a remote `org/repo/...@ref`.
-    // Mirrors pkg/model/workflow.go:530 @9ae6f10: local and remote reusable
-    // workflow path rules and their error message.
     pub fn job_type(&self) -> Result<JobType, WorkflowError> {
         if self.uses.is_empty() {
             return Ok(JobType::Default);
@@ -681,9 +672,8 @@ fn decode_string_map_lenient(value: &RawValue) -> BTreeMap<String, String> {
 
 /// Returns runner labels from a decoded `runs-on` node.
 ///
-/// Mirrors `Job.RunsOn` (`pkg/model/workflow.go:312-345 @9ae6f10`) for an
-/// already expression-evaluated node; the runner calls this after
-/// `EvaluateYamlNode` replaces expression scalars/sequences.
+/// Expects an already expression-evaluated node; the runner calls this after
+/// expressions have been evaluated.
 #[must_use]
 pub fn runs_on_labels(node: &RawValue) -> Vec<String> {
     match node {
@@ -741,7 +731,7 @@ pub struct Strategy {
 }
 
 impl Strategy {
-    /// Resolves `max-parallel` with Go's default of 4.
+    /// Resolves `max-parallel` with a default of 4.
     #[must_use]
     pub fn max_parallel(&self) -> i64 {
         if self.max_parallel_string.is_empty() {
@@ -750,7 +740,7 @@ impl Strategy {
         self.max_parallel_string.parse::<i64>().unwrap_or(0)
     }
 
-    /// Resolves `fail-fast` with Go's default of true.
+    /// Resolves `fail-fast` with a default of true.
     #[must_use]
     pub fn fail_fast(&self) -> bool {
         if self.fail_fast_string.is_empty() {
@@ -795,13 +785,13 @@ pub struct ContainerSpec {
     pub options: String,
     /// Registry credentials (`credentials`).
     pub credentials: BTreeMap<String, String>,
-    /// Runtime entrypoint override (untagged in Go).
+    /// Runtime entrypoint override (not a YAML key).
     pub entrypoint: String,
-    /// Runtime arguments override (untagged in Go).
+    /// Runtime arguments override (not a YAML key).
     pub args: String,
-    /// Runtime container name (untagged in Go).
+    /// Runtime container name (not a YAML key).
     pub name: String,
-    /// Whether the container is reused (untagged in Go).
+    /// Whether the container is reused (not a YAML key).
     pub reuse: bool,
 }
 
@@ -820,7 +810,7 @@ pub struct Step {
     pub run: String,
     /// Working directory override (`working-directory`).
     pub working_directory: String,
-    /// Effective shell from job/workflow defaults (untagged in Go).
+    /// Effective shell from job/workflow defaults (not a YAML key).
     pub workflow_shell: String,
     /// Step shell (`shell`).
     pub shell: String,
@@ -835,7 +825,7 @@ pub struct Step {
 }
 
 impl Step {
-    /// Returns the display label Go's `Step.String` produces.
+    /// Returns the display label for the step.
     #[must_use]
     pub fn display_name(&self) -> String {
         if !self.name.is_empty() {
@@ -873,10 +863,9 @@ impl Step {
         env
     }
 
-    /// Returns the shell invocation template Go's `ShellCommand` selects.
+    /// Returns the shell invocation template for the step's shell.
     #[must_use]
-    // Mirrors pkg/model/workflow.go:615 @9ae6f10: shell templates taken from
-    // actions/runner ScriptHandlerHelpers.
+    // Shell templates follow GitHub Actions runner command formats.
     pub fn shell_command(&self) -> String {
         match self.shell.as_str() {
             "" => "bash -e {0}".to_owned(),
@@ -896,10 +885,10 @@ impl Step {
         }
     }
 
-    /// Classifies the step like Go `Step.Type`.
+    /// Classifies the step by its `run`/`uses` fields.
     #[must_use]
-    // Mirrors pkg/model/workflow.go:691 @9ae6f10: classification order is
-    // significant because remote reusable workflows also contain .github/workflows.
+    // Classification order is significant because remote reusable workflows
+    // also contain `.github/workflows`.
     pub fn step_type(&self) -> StepType {
         if self.run.is_empty() && self.uses.is_empty() {
             return StepType::Invalid;
@@ -943,7 +932,7 @@ pub enum JobType {
 }
 
 impl JobType {
-    /// Returns Go's `JobType.String` text.
+    /// Returns the `JobType` text label.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -981,7 +970,7 @@ pub enum StepType {
 }
 
 impl StepType {
-    /// Returns Go's `StepType.String` text.
+    /// Returns the `StepType` text label.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

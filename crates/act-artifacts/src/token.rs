@@ -1,8 +1,7 @@
 //! `ACTIONS_RUNTIME_TOKEN` JWT creation and validation.
 //!
-//! Mirrors `pkg/common/auth.go:45-111 @9ae6f10` (HS256 tokens carrying
-//! `scp: Actions.Results:<run>:<job>`) with an explicit clock parameter so
-//! tests and the runner stay deterministic. The module lives in
+//! Implements HS256 tokens carrying `scp: Actions.Results:<run>:<job>` with an
+//! explicit clock parameter so tests and the runner stay deterministic. The module lives in
 //! `act-artifacts` because the artifact server validates these tokens while
 //! `act-runner` issues them; the runner's `auth` module re-exports this API.
 
@@ -17,7 +16,7 @@ type HmacSha256 = Hmac<Sha256>;
 /// Failure while creating or validating an authorization token.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthError {
-    /// The signing key was empty; Go rejects validation with this message.
+    /// The signing key was empty; validation fails with this message.
     #[error("no authorization key configured")]
     NoAuthorizationKey,
     /// The `Authorization` header was not a non-empty `Bearer` value.
@@ -45,9 +44,8 @@ pub enum AuthError {
 
 /// Creates an `ACTIONS_RUNTIME_TOKEN` style JWT signed with `key` (HS256).
 ///
-/// Mirrors `CreateSignedAuthorizationToken` in `pkg/common/auth.go:47-79
-/// @9ae6f10`. `now_unix` replaces Go's `time.Now()` so callers control the
-/// clock; `exp` is 24 hours after `now_unix` and `nbf` is `now_unix`.
+/// Callers supply `now_unix` so they control the clock; `exp` is 24 hours
+/// after `now_unix` and `nbf` is `now_unix`.
 ///
 /// # Panics
 ///
@@ -85,10 +83,9 @@ pub fn create_signed_authorization_token(
 
 /// Validates an `Authorization: Bearer <token>` header and returns the run id.
 ///
-/// Mirrors `ValidateAuthorizationToken` in `pkg/common/auth.go:84-111
-/// @9ae6f10`: an empty key never validates, the scheme matches
-/// case-insensitively, only HS256 is accepted, the HMAC signature must match,
-/// and `nbf`/`exp` are checked against `now_unix`.
+/// An empty key never validates, the scheme matches case-insensitively, only
+/// HS256 is accepted, the HMAC signature must match, and `nbf`/`exp` are
+/// checked against `now_unix`.
 ///
 /// # Errors
 ///

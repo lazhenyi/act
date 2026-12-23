@@ -1,11 +1,8 @@
 //! Step execution, environment assembly, and log event production.
 //!
-//! Mirrors `pkg/runner/step.go`, `pkg/runner/step_run.go`,
-//! `HostEnvironment.Exec` in `pkg/container/host_environment.go`, and the
-//! container exec path in `pkg/container/docker_run.go @9ae6f10`. Runs `run:`
-//! steps by writing a script under the job's act path and executing the
-//! selected shell on the host or through `ContainerRuntime::exec`, with
-//! stdout and stderr merged through the workflow command handler.
+//! Runs `run:` steps by writing a script under the job's act path and
+//! executing the selected shell on the host or through `ContainerRuntime::exec`,
+//! with stdout and stderr merged through the workflow command handler.
 //! Action steps (`uses:`) are handled by `action.rs`, which shares the stage
 //! helpers in this module.
 
@@ -37,7 +34,7 @@ use crate::context::RunContext;
 use crate::error::RunnerError;
 use crate::log::RunLogger;
 
-/// Stage of a step execution, mirroring Go's `stepStage`.
+/// Stage of a step execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepStage {
     /// Pre action hook (`Pre`).
@@ -61,9 +58,6 @@ impl StepStage {
 }
 
 /// Merges maps into `target`, letting later maps overwrite earlier keys.
-///
-/// Mirrors `mergeIntoMapCaseSensitive` (`pkg/runner/step.go:361-367
-/// @9ae6f10`).
 pub fn merge_into_map_case_sensitive(
     target: &mut BTreeMap<String, String>,
     maps: &[&BTreeMap<String, String>],
@@ -77,9 +71,7 @@ pub fn merge_into_map_case_sensitive(
 
 /// Merges maps into `target` matching existing keys case-insensitively.
 ///
-/// Mirrors `mergeIntoMapCaseInsensitive` (`pkg/runner/step.go:369-387
-/// @9ae6f10`), including preserving the original key casing for existing
-/// entries.
+/// Preserves the original key casing for existing entries.
 pub fn merge_into_map_case_insensitive(
     target: &mut BTreeMap<String, String>,
     maps: &[&BTreeMap<String, String>],
@@ -136,14 +128,14 @@ fn merge_env(rc: &mut RunContext, step: &Step, env: &mut BTreeMap<String, String
 
 /// Builds the step environment before evaluation and execution.
 ///
-/// Mirrors `setupEnv` and `mergeEnv` (`pkg/runner/step.go:267-317
-/// @9ae6f10`): merges the workflow/job/config env, GitHub variables, and
-/// step env, then interpolates non-`INPUT_` values with the job evaluator
-/// and `INPUT_*` values with an evaluator built from the step env.
+/// Merges the workflow/job/config env, GitHub variables, and step env, then
+/// interpolates non-`INPUT_` values with the job evaluator and `INPUT_*`
+/// values with an evaluator built from the step env.
 ///
 /// # Errors
 ///
-/// Currently infallible; returns a result to mirror the Go signature.
+/// Currently infallible; the result type lets callers propagate errors
+/// uniformly.
 pub fn setup_env(
     rc: &mut RunContext,
     step: &Step,
@@ -184,8 +176,7 @@ pub fn setup_env(
 
 /// Evaluates whether a step should run for `stage`.
 ///
-/// Mirrors `isStepEnabled` (`pkg/runner/step.go:319-335 @9ae6f10`): post
-/// stages use `always()` as the default status check; main/pre stages use
+/// Post stages use `always()` as the default status check; main/pre stages use
 /// `success()`. Main steps receive job-level `inputs`, other stages do not.
 ///
 /// # Errors
@@ -214,8 +205,7 @@ pub fn is_step_enabled(
 
 /// Evaluates a step's raw `continue-on-error` value.
 ///
-/// Mirrors `isContinueOnError` (`pkg/runner/step.go:337-351 @9ae6f10`): an
-/// absent or whitespace-only value is false; otherwise the expression is
+/// An absent or whitespace-only value is false; otherwise the expression is
 /// evaluated with no default status check.
 ///
 /// # Errors
@@ -240,9 +230,8 @@ pub fn is_continue_on_error(
 
 /// Parses an interpolated `timeout-minutes` value.
 ///
-/// Mirrors `evaluateStepTimeout` (`pkg/runner/step.go:257-265 @9ae6f10`):
-/// non-integer or empty values produce no timeout; negative and zero values
-/// cancel immediately like a non-positive Go context deadline.
+/// Non-integer or empty values produce no timeout; negative and zero values
+/// cancel immediately.
 #[must_use]
 pub fn parse_timeout_minutes(interpolated: &str) -> Option<i64> {
     if interpolated.is_empty() {
@@ -251,7 +240,7 @@ pub fn parse_timeout_minutes(interpolated: &str) -> Option<i64> {
     interpolated.parse::<i64>().ok()
 }
 
-/// Formats a duration roughly like Go's `time.Duration.String`.
+/// Formats a duration in a compact human-readable form.
 #[must_use]
 pub fn format_go_duration(duration: Duration) -> String {
     let nanos = duration.as_nanos();
@@ -296,7 +285,7 @@ fn trim_decimal(value: f64, precision: usize) -> String {
     text
 }
 
-/// Splits a POSIX-style command line like Go's `shellquote.Split`.
+/// Splits a POSIX-style command line into words.
 ///
 /// Supports single and double quotes and backslash escapes without variable
 /// expansion or globbing.
@@ -487,16 +476,13 @@ pub(crate) fn write_step_result(
 
 /// Executes one step stage, emitting structured log events.
 ///
-/// Mirrors `runStepExecutor` for run steps (`pkg/runner/step.go:116-237
-/// @9ae6f10`) and `stepRun.main` (`pkg/runner/step_run.go:32-44 @9ae6f10`).
 /// Only the `Main` stage does work for `run:` steps; pre/post stages are
-/// no-ops like Go's `stepRun.pre`/`post`. Action/docker `uses:` steps return
-/// an explicit unsupported error.
+/// no-ops. Action/docker `uses:` steps return an explicit unsupported error.
 ///
 /// # Errors
 ///
 /// Returns expression errors (`if:`/`continue-on-error`), process errors, or
-/// file-command errors, matching the Go error strings where applicable.
+/// file-command errors.
 pub async fn run_step(
     rc: &mut RunContext,
     step: &mut Step,
@@ -508,8 +494,7 @@ pub async fn run_step(
         return Ok(());
     }
     // Refresh the evaluator so step display names and conditions see outputs
-    // and GITHUB_ENV updates from earlier steps, matching Go's live step
-    // result pointers in the expression environment.
+    // and GITHUB_ENV updates from earlier steps.
     rc.init_expression_evaluator();
     let step_display = rc
         .expr_eval
@@ -891,8 +876,7 @@ pub(crate) async fn prepare_step_files(
     if let Some(container) = rc.container_env.clone() {
         let act = container.act_path().to_owned();
         if !container.is_dry_run() {
-            // Mirrors pkg/runner/step.go:165-195 @9ae6f10: truncate the five
-            // runner file-command files before every step.
+            // Truncate the five runner file-command files before every step.
             let entries = vec![
                 FileEntry::new("workflow/outputcmd.txt", 0o666, Vec::new()),
                 FileEntry::new("workflow/statecmd.txt", 0o666, Vec::new()),
@@ -1023,8 +1007,6 @@ pub(crate) async fn execute_container_command(
     if_expression: &str,
     stage: StepStage,
 ) -> Result<(), RunnerError> {
-    // Mirrors containerReference.Exec pkg/container/docker_run.go:157-165 and
-    // RunContext.startJobContainer exec logging @9ae6f10.
     logger.info(format!(
         "  \u{1f433}  docker exec cmd=[{}] user= workdir={raw_workdir}",
         command.join(" ")
@@ -1371,9 +1353,8 @@ pub(crate) fn setup_shell(rc: &mut RunContext, step: &mut Step, env: &BTreeMap<S
                 step.shell = second.to_owned();
             }
         } else if !rc.container_image().is_empty() {
-            // Mirrors pkg/runner/step_run.go:197 @9ae6f10: only the job
-            // `container:` image selects sh by default; platform images keep
-            // GitHub's default bash shell.
+            // Only the job `container:` image selects sh by default; platform
+            // images keep GitHub's default bash shell.
             step.shell = "sh".to_owned();
         }
     } else {

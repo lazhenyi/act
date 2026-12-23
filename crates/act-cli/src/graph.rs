@@ -1,10 +1,9 @@
-//! `--graph` ASCII boxes mirroring `cmd/graph.go` and `pkg/common/draw.go`.
+//! `--graph` ASCII box rendering for workflow dependency stages.
 //!
-//! Mirrors `drawGraph` (`cmd/graph.go:10-38` @9ae6f10) and
-//! `Pen.DrawBoxes`/`DrawArrow`/`Drawing.Draw` (`pkg/common/draw.go @9ae6f10`):
-//! single-line boxes in SGR color 96, arrows in color 97, vertical bar
-//! background 49, and `CLICOLOR=0` replacing both colors with 0. Arrows and
-//! boxes are centered against the widest drawing across all stages.
+//! Stages use single-line boxes in SGR color 96 and arrows in color 97 with
+//! vertical bar background 49; disabling color replaces both colors with 0.
+//! Arrows and boxes are centered against the widest drawing across all
+//! stages.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -140,10 +139,11 @@ impl Drawing {
     }
 }
 
-/// Renders the dependency graph exactly as Go's `drawGraph` does.
+/// Renders the dependency graph as centered ASCII boxes with arrows between
+/// stages.
 ///
-/// `clicolor_disabled` corresponds to `os.Getenv("CLICOLOR") == "0"` at
-/// `NewPen` time; colors become `0;0` and arrows become `\x1b[0m`.
+/// When `clicolor_disabled` is true, colors become `0;0` and arrows become
+/// `\x1b[0m`.
 pub(crate) fn render_graph(plan: &Plan, clicolor_disabled: bool) -> String {
     let job_pen = Pen::new(&SINGLE_LINE, 96, clicolor_disabled);
     let arrow_pen = Pen::new(&NO_LINE, 97, clicolor_disabled);

@@ -1,8 +1,4 @@
 //! Path containment and lexical normalization helpers.
-//!
-//! Mirrors `pkg/runner/action_path.go`, `getContainerActionPaths`,
-//! `getOsSafeRelativePath`, and `symlinkJoin` from
-//! `pkg/runner/action.go`/`step.go` at `9ae6f10`.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -10,7 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::ActionPathError;
 use crate::remote::{is_local_action_path, is_local_path};
 
-/// Normalizes a slash-separated path like Go's `path.Clean`.
+/// Normalizes a slash-separated path by resolving `.` and `..` segments,
+/// collapsing repeated separators, and preserving a leading `/`.
 #[must_use]
 pub fn clean_path(path: &str) -> String {
     if path.is_empty() {
@@ -126,8 +123,6 @@ fn ensure_inside(root: &Path, target: &Path) -> Result<(), ActionPathError> {
 
 /// Joins `rel` onto `root`, keeping the result lexically inside `root`.
 ///
-/// Mirrors `joinUnder` (`pkg/runner/action_path.go:14-29 @9ae6f10`).
-///
 /// # Errors
 ///
 /// Returns [`ActionPathError::OutsideRoot`] when the joined path escapes.
@@ -157,9 +152,6 @@ pub fn join_under(root: &str, rel: &str) -> Result<PathBuf, ActionPathError> {
 
 /// Resolves a local action directory (`uses: ./...`) inside `workdir`.
 ///
-/// Mirrors `resolveLocalActionDir` (`pkg/runner/action_path.go:44-46
-/// @9ae6f10`).
-///
 /// # Errors
 ///
 /// Returns [`ActionPathError::OutsideRoot`] when the reference escapes.
@@ -170,8 +162,7 @@ pub fn resolve_local_action_dir(workdir: &str, uses: &str) -> Result<PathBuf, Ac
 
 /// Writes `data` to `filename` when it stays inside `root`.
 ///
-/// Mirrors `rootedWriter` (`pkg/runner/action_path.go:63-79 @9ae6f10`): the
-/// destination is checked lexically and through its existing ancestors so a
+/// The destination is checked lexically and through its existing ancestors so a
 /// symlink cannot redirect the write outside the root.
 ///
 /// # Errors
@@ -229,10 +220,9 @@ pub fn rooted_write(
 
 /// Splits `runs.image` into a build context directory and Dockerfile name.
 ///
-/// Mirrors `resolveDockerContext` (`pkg/runner/action_path.go:87-112
-/// @9ae6f10`). For local actions the returned directory is absolute and
-/// cleaned; for remote actions the returned directory keeps Go's trailing
-/// slash form and stays relative to the repository root.
+/// For local actions the returned directory is absolute and cleaned; for
+/// remote actions the returned directory keeps a trailing slash form and stays
+/// relative to the repository root.
 ///
 /// # Errors
 ///
@@ -287,8 +277,6 @@ pub fn resolve_docker_context(
 }
 
 /// Reports whether `target` is equal to or inside `root` (slash paths).
-///
-/// Mirrors `slashWithin` (`pkg/runner/action_path.go:114-124 @9ae6f10`).
 #[must_use]
 pub fn slash_within(root: &str, target: &str) -> bool {
     let root = clean_path(root);
@@ -305,8 +293,7 @@ pub fn slash_within(root: &str, target: &str) -> bool {
 /// Verifies a host docker build context stays inside `root`, following
 /// symlinks.
 ///
-/// Mirrors `rejectHostContextEscape` (`pkg/runner/action_path.go:129-154
-/// @9ae6f10`). A root that is not an existing host directory is ignored so
+/// A root that is not an existing host directory is ignored so
 /// container paths on another volume are left to the lexical check.
 ///
 /// # Errors
@@ -363,8 +350,6 @@ pub fn reject_host_context_escape(root: &str, full: &str) -> Result<(), ActionPa
 /// Resolves a symlink target relative to `filename` while staying under
 /// `parent`.
 ///
-/// Mirrors `symlinkJoin` (`pkg/runner/step.go:389-401 @9ae6f10`).
-///
 /// # Errors
 ///
 /// Returns [`ActionPathError::SymlinkEscape`] when the destination leaves
@@ -392,9 +377,6 @@ pub fn symlink_join(filename: &str, sym: &str, parent: &str) -> Result<String, A
 }
 
 /// Returns the relative action name used for container action paths.
-///
-/// Mirrors `getContainerActionPaths`'s relative name helper and
-/// `getOsSafeRelativePath` (`pkg/runner/action.go:483-512 @9ae6f10`).
 #[must_use]
 pub fn os_safe_relative_path(s: &str, prefix: &str) -> String {
     let trimmed = s.strip_prefix(prefix).unwrap_or(s);

@@ -2,8 +2,7 @@
 //!
 //! `saphyr-parser` emits YAML 1.2 events while leaving scalar type resolution
 //! to the consumer. Collecting those events into our arena mirror keeps
-//! anchors and aliases visible long enough to validate them like Go's
-//! `resolveAliases`.
+//! anchors and aliases visible long enough to validate them.
 
 use super::YamlError;
 use super::ast::{Ast, NodeId, NodeKind};
@@ -65,7 +64,7 @@ fn build_node(
     };
     *index += 1;
     // saphyr markers are one-based lines and zero-based character columns;
-    // Go yaml.v3 reports one-based columns, so add one.
+    // convert the column to one-based.
     let line = span.start.line();
     let column = span.start.col() + 1;
     let set_position = |ast: &mut Ast, node: NodeId| {

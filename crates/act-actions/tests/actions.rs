@@ -1,8 +1,8 @@
-//! Ports of Go runner action resolution/path/cache tests (`9ae6f10`).
+//! Action resolution, path, and cache tests.
 //!
-//! Mirrors `pkg/runner/step_action_remote_test.go` (`TestNewRemoteActionRejectsEscapingPaths`,
-//! `Test_safeFilename`), `action_path_test.go`, and exercises the `gix` action
-//! cache against a local bare repository without network access.
+//! Exercises remote/local action reference parsing and path validation, path
+//! containment helpers, and the `gix` action cache against a local bare
+//! repository without network access.
 
 use std::fs;
 use std::path::Path;

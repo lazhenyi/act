@@ -1,9 +1,8 @@
 //! Capability-rooted filesystem helpers shared by artifacts and cache storage.
 //!
-//! Mirrors the `os.Root` based `readWriteFSImpl` in `pkg/artifacts/server.go`
-//! and `Storage` in `pkg/artifactcache/storage.go` @9ae6f10: every operation
-//! opens the configured base directory as a capability root, so a symlink
-//! inside it cannot redirect a read, write, or removal outside the root.
+//! Every operation opens the configured base directory as a capability root,
+//! so a symlink inside it cannot redirect a read, write, or removal outside
+//! the root.
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -92,9 +91,8 @@ impl RootedDir {
 
     /// Recursively walks `rel`, returning files relative to `rel` in walk order.
     ///
-    /// Mirrors `fs.WalkDir` usage in `pkg/artifacts/server.go:351-375
-    /// @9ae6f10`: symlinks are reported as non-directory entries and never
-    /// followed, so walking cannot leave the capability root.
+    /// Symlinks are reported as non-directory entries and never followed, so
+    /// walking cannot leave the capability root.
     pub(crate) fn walk_files(&self, rel: &Path) -> io::Result<Vec<PathBuf>> {
         let dir = self.open()?;
         let metadata = dir.symlink_metadata(rel)?;
@@ -109,8 +107,8 @@ impl RootedDir {
 
     /// Lists regular file names below `rel` in sorted order.
     ///
-    /// Mirrors `tempNames` in `pkg/artifactcache/storage.go:164-177
-    /// @9ae6f10`, which only combines regular files (`Type().IsRegular()`).
+    /// Only regular files are included; subdirectories and symlinks are
+    /// skipped.
     pub(crate) fn read_dir_regular_files(&self, rel: &Path) -> io::Result<Vec<String>> {
         let dir = self.open()?;
         let mut names = Vec::new();
@@ -126,8 +124,8 @@ impl RootedDir {
 
     /// Removes `rel` and anything beneath it, ignoring a missing path.
     ///
-    /// Mirrors `os.Root.RemoveAll`: a symlink is unlinked itself rather than
-    /// its target, and a missing path is not an error.
+    /// A symlink is unlinked itself rather than its target, and a missing path
+    /// is not an error.
     pub(crate) fn remove_all(&self, rel: &Path) -> io::Result<()> {
         if rel.as_os_str().is_empty() {
             return Ok(());
@@ -207,10 +205,8 @@ fn walk_dir_recursive(
 
 /// Lexically cleans a relative path as if joined onto a filesystem root.
 ///
-/// Mirrors `safeResolve` (`pkg/artifacts/server.go:151-153 @9ae6f10`) by way
-/// of `filepath.Join("/", rel)` followed by `filepath.Clean`: leading
-/// separators, `.` segments, and `..` segments clamp at the root instead of
-/// escaping it. Returns components relative to the root.
+/// Leading separators, `.` segments, and `..` segments clamp at the root
+/// instead of escaping it. Returns components relative to the root.
 pub(crate) fn clean_relative(rel: &str) -> PathBuf {
     let mut parts: Vec<&str> = Vec::new();
     for component in Path::new(rel).components() {
@@ -231,7 +227,7 @@ pub(crate) fn clean_relative(rel: &str) -> PathBuf {
     out
 }
 
-/// Resolves `rel` below `root` after clamping it like `safeResolve`.
+/// Resolves `rel` below `root` after clamping it to the root.
 #[cfg(test)]
 pub(crate) fn safe_resolve(root: &Path, rel: &str) -> PathBuf {
     root.join(clean_relative(rel))
@@ -240,8 +236,7 @@ pub(crate) fn safe_resolve(root: &Path, rel: &str) -> PathBuf {
 /// Reports whether `p` contains a `..` segment after unescaping and slash
 /// normalization.
 ///
-/// Mirrors `hasPathTraversal` (`pkg/artifacts/server.go:164-175 @9ae6f10`):
-/// percent escapes are decoded when valid, backslashes are treated as
+/// Percent escapes are decoded when valid, backslashes are treated as
 /// separators, and any segment equal to `..` is rejected.
 pub(crate) fn has_path_traversal(p: &str) -> bool {
     let decoded = percent_decode(p).unwrap_or_else(|| p.to_owned());
@@ -279,8 +274,6 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 /// Rejects absolute paths and traversal segments, then clamps `rel` below
 /// `root`.
-///
-/// Mirrors `pathUnder` (`pkg/artifacts/server.go:177-191 @9ae6f10`).
 #[cfg(test)]
 pub(crate) fn path_under(root: &Path, rel: &str) -> Option<PathBuf> {
     if !rel.is_empty() && (looks_absolute(rel) || has_path_traversal(rel)) {
@@ -291,8 +284,8 @@ pub(crate) fn path_under(root: &Path, rel: &str) -> Option<PathBuf> {
 
 /// Computes a root-relative path below `root` for `rel`, rejecting escapes.
 ///
-/// Equivalent to `pathUnder` when both arguments are expressed relative to
-/// the artifact base directory.
+/// `root_rel` is the artifact base directory expressed relative to the
+/// capability root.
 pub(crate) fn relative_under(root_rel: &Path, rel: &str) -> Option<PathBuf> {
     if !rel.is_empty() && (looks_absolute(rel) || has_path_traversal(rel)) {
         None

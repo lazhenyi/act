@@ -1,9 +1,8 @@
 //! Pure image helpers: platform parsing, reference normalization, and docker
 //! auth config resolution.
 //!
-//! Ports the behavior of `docker_images.go`, `docker_pull.go`, and
-//! `docker_auth.go` without touching the daemon. Filesystem access for docker
-//! config is injected through an explicit config directory.
+//! These helpers never touch the daemon. Filesystem access for docker config is
+//! injected through an explicit config directory.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,9 +17,8 @@ use crate::types::{ImageInfo, Platform, RegistryAuth};
 
 /// Parses the `os/arch` platform string used by pulls and builds.
 ///
-/// Mirrors `platformSpec` in `pkg/container/docker_images.go @9ae6f10`: `""` and `"any"`
-/// mean no filter, and the architecture captures everything after the first
-/// slash.
+/// `""` and `"any"` mean no filter, and the architecture captures everything
+/// after the first slash.
 pub fn platform_spec(platform: &str) -> Option<Platform> {
     if platform.is_empty() || platform == "any" {
         return None;
@@ -37,18 +35,14 @@ pub fn platform_spec(platform: &str) -> Option<Platform> {
 
 /// Reports whether an image inspect error means the daemon predates API 1.49
 /// platform-scoped inspect.
-///
-/// Mirrors `isUnsupportedImageInspectPlatform` in
-/// `pkg/container/docker_images.go @9ae6f10`.
 pub fn is_unsupported_image_inspect_platform(message: &str) -> bool {
     message.contains("\"platform\"") && message.contains("requires API version")
 }
 
 /// Checks whether an inspected image matches the requested platform.
 ///
-/// Mirrors the comparison in `imageExistsLocally`
-/// (`pkg/container/docker_images.go @9ae6f10`): a missing filter matches everything,
-/// otherwise `os/arch` must match exactly.
+/// A missing filter matches everything, otherwise `os/arch` must match
+/// exactly.
 pub fn image_matches_platform(info: &ImageInfo, platform: Option<&Platform>) -> bool {
     match platform {
         None => true,
@@ -56,12 +50,10 @@ pub fn image_matches_platform(info: &ImageInfo, platform: Option<&Platform>) -> 
     }
 }
 
-/// Normalizes an image reference like Go's `cleanImage`.
+/// Normalizes an image reference.
 ///
-/// Mirrors `cleanImage` in `pkg/container/docker_pull.go @9ae6f10`: familiar names gain
-/// the `docker.io/library/` prefix, `index.docker.io` collapses to
-/// `docker.io`, and invalid references yield `""` because the Go version logs
-/// and returns the empty string.
+/// Familiar names gain the `docker.io/library/` prefix, `index.docker.io`
+/// collapses to `docker.io`, and invalid references yield `""`.
 pub fn clean_image(image: &str) -> String {
     normalize_image_reference(image).unwrap_or_default()
 }
@@ -221,8 +213,7 @@ fn first_and_rest(first: bool, rest: bool) -> bool {
 
 /// Encodes registry credentials into the base64 `X-Registry-Auth` payload.
 ///
-/// Mirrors `getImagePullOptions` in `pkg/container/docker_pull.go @9ae6f10`: the JSON
-/// payload is base64 URL-safe encoded and omits empty fields.
+/// The JSON payload is base64 URL-safe encoded and omits empty fields.
 ///
 /// # Errors
 ///
@@ -235,8 +226,6 @@ pub fn encode_registry_auth(auth: &RegistryAuth) -> Result<String, ContainerErro
 }
 
 /// Returns the registry host used to look up credentials for `image`.
-///
-/// Mirrors `LoadDockerAuthConfig` in `pkg/container/docker_auth.go @9ae6f10`.
 pub fn image_registry_host(image: &str) -> &str {
     if let Some((first, _)) = image.split_once('/')
         && (first.contains('.') || first.contains(':') || first == "localhost")
@@ -270,8 +259,8 @@ struct RawAuthEntry {
 /// Loads and resolves docker config credentials for `image`.
 ///
 /// Reads `config.json` from `config_dir`; a missing file yields empty
-/// credentials, matching `github.com/docker/cli/cli/config.Load`. Only the
-/// `auths` map is supported; credential helpers are deferred.
+/// credentials. Only the `auths` map is supported; credential helpers are
+/// deferred.
 ///
 /// # Errors
 ///
@@ -295,8 +284,6 @@ pub fn load_docker_auth_config(
 }
 
 /// Loads every credential in the docker config keyed by its registry address.
-///
-/// Mirrors `LoadDockerAuthConfigs` in `pkg/container/docker_auth.go @9ae6f10`.
 ///
 /// # Errors
 ///
@@ -356,7 +343,7 @@ fn load_docker_config(config_dir: &Path) -> Result<DockerConfig, ContainerError>
     Ok(DockerConfig { auths })
 }
 
-/// Strips scheme and path from a registry address, like `ConvertToHostname`.
+/// Strips scheme and path from a registry address.
 pub fn convert_to_hostname(address: &str) -> &str {
     let stripped = address
         .strip_prefix("https://")
@@ -370,9 +357,8 @@ pub fn convert_to_hostname(address: &str) -> &str {
 
 /// Resolves registry auth for a pull request.
 ///
-/// Mirrors `getImagePullOptions` in `pkg/container/docker_pull.go @9ae6f10`: explicit
-/// username and password win, otherwise `config.json` in `config_dir` is
-/// consulted and empty credentials mean no auth header.
+/// Explicit username and password win, otherwise `config.json` in `config_dir`
+/// is consulted and empty credentials mean no auth header.
 ///
 /// # Errors
 ///

@@ -1,11 +1,10 @@
-//! Root logger output matching logrus `TextFormatter` and `JSONFormatter`.
+//! Root logger output for non-job-scoped runner events and CLI diagnostics.
 //!
 //! The runner emits structured [`LogEvent`]s; job-scoped events render through
 //! the job formatter in [`crate::format`], while events without job context
-//! and CLI diagnostics use logrus's default formatter. This module mirrors the
-//! non-JSON text layout (`time=... level=... msg=...`) and logrus's colored
-//! terminal layout from `text_formatter.go` v1.9.4, plus the JSON layout used
-//! by `--json` (`cmd/root.go:389-391` @9ae6f10).
+//! and CLI diagnostics use this module's text or JSON formatters. The
+//! non-JSON text layout uses `time=... level=... msg=...` fields with optional
+//! colored terminal output, and `--json` selects the JSON layout.
 
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
@@ -15,7 +14,7 @@ use std::time::Instant;
 use act_core::logging::{LogEvent, LogLevel, Timestamp};
 use serde_json::Value;
 
-/// Formatting options for logrus's `TextFormatter`.
+/// Formatting options for the text log formatter.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TextLogOptions {
     /// `DisableTimestamp` omits the time key (notice logger).
@@ -40,10 +39,8 @@ pub(crate) struct RootLogger {
 impl RootLogger {
     /// Creates a logger configured from `--json` and `--verbose`.
     ///
-    /// Mirrors logrus's standard logger: output goes to stderr, debug is
-    /// enabled only by `--verbose`, and default text colors require a TTY on
-    /// a non-Windows host (`TextFormatter.isColored`,
-    /// `text_formatter.go:117-130` v1.9.4).
+    /// Output goes to stderr, debug is enabled only by `--verbose`, and default
+    /// text colors require a TTY on a non-Windows host.
     pub(crate) fn new(json: bool, verbose: bool) -> Self {
         let colored = std::io::stderr().is_terminal() && !cfg!(windows);
         Self::with_colored(json, verbose, colored)
@@ -63,7 +60,7 @@ impl RootLogger {
         self.base.elapsed().as_secs() as i64
     }
 
-    /// Returns the logrus timestamp string for the current local time.
+    /// Returns the timestamp string for the current local time.
     fn now_local() -> String {
         Timestamp::now().to_local_rfc3339()
     }
@@ -147,7 +144,7 @@ fn write_stderr(line: &str) {
     let _ = stderr.flush();
 }
 
-/// Renders one logrus root line (text or JSON).
+/// Renders one root log line (text or JSON).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_root_line(
     json: bool,
@@ -175,7 +172,7 @@ pub(crate) fn render_root_line(
     }
 }
 
-/// Renders one logrus `JSONFormatter` line including trailing newline.
+/// Renders one JSON log line including its trailing newline.
 pub(crate) fn render_json_line(
     timestamp: &str,
     level: LogLevel,
@@ -204,7 +201,7 @@ fn json_field_value(value: &Value) -> Value {
     }
 }
 
-/// Renders one logrus `TextFormatter` line including trailing newline.
+/// Renders one text log line including its trailing newline.
 pub(crate) fn render_text_line(
     level: LogLevel,
     message: &str,
@@ -333,7 +330,8 @@ fn format_logfmt_value(value: &str, disable_quote: bool) -> String {
     }
 }
 
-// Mirrors logrus TextFormatter.needsQuoting (text_formatter.go:298-318).
+// Returns whether a logfmt value must be quoted because it contains characters
+// outside the safe set.
 fn needs_quoting(text: &str) -> bool {
     text.chars().any(|ch| {
         !((ch.is_ascii_lowercase())
@@ -349,8 +347,9 @@ fn needs_quoting(text: &str) -> bool {
     })
 }
 
-// Mirrors Go's fmt %q for a string: printable characters stay literal, control
-// characters and the quote/backslash are escaped.
+// Wraps a string in double quotes and escapes quotes, backslashes, common
+// control characters, and other control characters as `\x`, `\u`, or `\U`
+// escapes; printable characters stay literal.
 pub(crate) fn go_quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -378,11 +377,10 @@ pub(crate) fn go_quote(text: &str) -> String {
     out
 }
 
-/// Formats the notice banner lines using Go's notice logger settings.
+/// Formats one notice banner line.
 ///
-/// Mirrors `displayNotices` (`cmd/notices.go:22-53` @9ae6f10): a JSON notice
-/// logger when `--json` is active, otherwise a text logger with timestamps
-/// and quoting disabled and level text padded.
+/// Uses a JSON notice line when `--json` is active, otherwise a text line with
+/// timestamps and quoting disabled and level text padded.
 pub(crate) fn render_notice(
     json: bool,
     colored: bool,

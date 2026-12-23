@@ -8,9 +8,8 @@ use crate::workflow::parse_helpers::{decode_string_map, scalar_to_string};
 use crate::yaml::{RawValue, parse_ast, resolve_aliases, value_from_ast};
 use std::collections::BTreeMap;
 
-// Mirrors pkg/model/action.go:102-117 @9ae6f10: validate `action-root` before
-// decoding (aliases stay unresolved during schema validation in Go), then
-// fill pre-if/post-if with "always()" when absent.
+// Validate `action-root` before decoding (aliases stay unresolved during schema
+// validation), then fill pre-if/post-if with "always()" when absent.
 pub(crate) fn parse_action_impl(input: &str) -> Result<Action, ActionError> {
     let (ast, root) = parse_ast(input)?;
     let schema = Schema::action()?;

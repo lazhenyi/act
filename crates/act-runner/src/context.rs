@@ -1,10 +1,8 @@
 //! Runner context, environment, and pure helper calculations.
 //!
-//! Mirrors the context-related parts of `RunContext` in
-//! `pkg/runner/run_context.go @9ae6f10`: GitHub context assembly, `env`
-//! merging, runtime-action variables, job/step contexts, platform detection,
-//! and job enablement checks. Container creation, mounts, and service
-//! containers live in [`crate::container`].
+//! Covers GitHub context assembly, `env` merging, runtime-action variables,
+//! job/step contexts, platform detection, and job enablement checks. Container
+//! creation, mounts, and service containers live in [`crate::container`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,9 +24,8 @@ pub use act_workflow::model::nested_map_lookup;
 
 /// Runner configuration subset used by context and expression evaluation.
 ///
-/// Mirrors the context-relevant fields of `Config` in
-/// `pkg/runner/runner.go:33-83 @9ae6f10`. Container, caching, and execution
-/// options are added by the container/step steps.
+/// Container, caching, and execution options are added by the container/step
+/// steps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     /// The user that triggered the event (`Actor`).
@@ -147,10 +144,9 @@ pub struct Config {
     pub local_repositories: BTreeMap<String, String>,
 }
 
-/// Process-level overrides read by `set_action_runtime_vars`.
+/// Process-level runtime overrides read by `set_action_runtime_vars`.
 ///
-/// Go reads `ACTIONS_RUNTIME_URL`, `ACTIONS_RUNTIME_TOKEN`, and the clock
-/// through package/process globals. Passing this value explicitly keeps
+/// Passing these values explicitly instead of reading process globals keeps
 /// tests deterministic; use [`RuntimeEnvironment::from_process`] at the
 /// composition boundary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -166,9 +162,8 @@ pub struct RuntimeEnvironment {
 impl RuntimeEnvironment {
     /// Reads the runtime environment variables from the current process.
     ///
-    /// Empty values are mapped to `None`, matching Go's `os.Getenv(...) == ""`
-    /// fallback checks. `now_unix` is supplied by the caller so the clock
-    /// remains injectable.
+    /// Empty values are mapped to `None`. `now_unix` is supplied by the caller
+    /// so the clock remains injectable.
     #[must_use]
     pub fn from_process(now_unix: i64) -> Self {
         let read = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
@@ -180,7 +175,7 @@ impl RuntimeEnvironment {
     }
 }
 
-/// State for one job execution (`RunContext` in `pkg/runner/run_context.go`).
+/// State for one job execution.
 ///
 /// Host scratch files live in [`RunContext::host_env`] and container job state
 /// in [`RunContext::container_env`]; expression contexts and runner file
@@ -231,8 +226,7 @@ pub struct RunContext {
     pub host_env: Option<HostEnvironment>,
     /// Container-mode job/services environment for the current job.
     pub container_env: Option<ContainerEnvironment>,
-    /// Cached full path of the `node` executable for JavaScript actions
-    /// (`nodeToolFullPath` in Go).
+    /// Cached full path of the `node` executable for JavaScript actions.
     pub node_tool_full_path: String,
     /// Step-id chain of enclosing composite actions, outermost first.
     pub composite_ancestors: Vec<String>,
@@ -248,16 +242,12 @@ pub struct RunContext {
     /// detect cycles and nesting depth.
     pub reusable_sources: Vec<String>,
     /// Error swallowed by a composite post step so the job result still fails.
-    ///
-    /// Mirrors `newCompositeStepLogExecutor` calling `common.SetJobError`
-    /// (`pkg/runner/action_composite.go:222-236 @9ae6f10`).
     pub pending_job_error: Option<String>,
 }
 
 impl fmt::Display for RunContext {
-    // Mirrors RunContext.String (pkg/runner/run_context.go:70-78 @9ae6f10):
-    // "<workflow>/<name>", prefixed with the caller job name for reusable
-    // workflows.
+    // Formats as "<workflow>/<name>", prefixed with the caller job name for
+    // reusable workflows.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let workflow_name = self
             .run
@@ -276,11 +266,9 @@ impl fmt::Display for RunContext {
 impl RunContext {
     /// Builds a snapshot for a callee's `caller` field.
     ///
-    /// Go stores a pointer to the calling `RunContext` in each callee; Rust
-    /// cannot share the mutable context, so a detached copy is built for
+    /// The mutable context cannot be shared, so a detached copy is built for
     /// expression evaluation, display names, and container naming. The
-    /// expression evaluator is rebuilt from the copied state like Go's
-    /// `newRunContext` evaluator.
+    /// expression evaluator is rebuilt from the copied state.
     pub(crate) fn clone_for_caller(&self) -> Self {
         let mut snapshot = RunContext {
             name: self.name.clone(),
@@ -318,8 +306,8 @@ impl RunContext {
         snapshot
     }
 
-    /// Builds the script basename for `step_id`, applying Go's composite
-    /// `getScriptName` prefix chain (`pkg/runner/step_run.go:88-94 @9ae6f10`).
+    /// Builds the script basename for `step_id` by prefixing each enclosing
+    /// composite action in reverse order as `<ancestor>-composite-<name>`.
     #[must_use]
     pub fn composite_script_name(&self, step_id: &str) -> String {
         let mut name = step_id.to_owned();
@@ -349,10 +337,9 @@ impl RunContext {
 
     /// Returns the merged environment for the context.
     ///
-    /// Mirrors `GetEnv` in `pkg/runner/run_context.go:80-93 @9ae6f10`: when
-    /// `env` is `None`, it is initialized from workflow `env`, job `env`, and
-    /// `Config.Env` in that order (later maps win), then `ACT=true` is always
-    /// set.
+    /// When `env` is `None`, it is initialized from workflow `env`, job `env`,
+    /// and `Config.Env` in that order (later maps win), then `ACT=true` is
+    /// always set.
     pub fn get_env(&mut self) -> &mut BTreeMap<String, String> {
         if self.env.is_none() {
             let merged = if let Some(run) = &self.run
@@ -371,8 +358,6 @@ impl RunContext {
     }
 
     /// Returns the container name for the current job.
-    ///
-    /// Mirrors `jobContainerName` (`pkg/runner/run_context.go:95-97`).
     #[must_use]
     pub fn job_container_name(&self) -> String {
         create_container_name(&["act", &self.to_string()])
@@ -380,7 +365,6 @@ impl RunContext {
 
     /// Builds the `job` context from step results and cancellation state.
     ///
-    /// Mirrors `getJobContext` (`pkg/runner/run_context.go:929-944 @9ae6f10`):
     /// `cancelled` wins, any failed step conclusion yields `failure`, and
     /// everything else is `success`.
     #[must_use]
@@ -403,20 +387,18 @@ impl RunContext {
     }
 
     /// Returns a copy of the completed step results.
-    ///
-    /// Mirrors `getStepsContext` (`pkg/runner/run_context.go:946-948`).
     #[must_use]
     pub fn get_steps_context(&self) -> BTreeMap<String, StepResult> {
         self.step_results.clone()
     }
 
-    /// Returns the job matrix map (`matrix` in `pkg/runner/run_context.go:703`).
+    /// Returns the job matrix map.
     #[must_use]
     pub fn matrix(&self) -> &BTreeMap<String, Value> {
         &self.matrix
     }
 
-    /// Records the job result (`result` in `pkg/runner/run_context.go:707-709`).
+    /// Records the job result.
     pub fn result(&mut self, result: &str) {
         if let Some(run) = &mut self.run {
             let job_id = run.job_id.clone();
@@ -434,9 +416,8 @@ impl RunContext {
 
     /// Evaluates platform names from the job `runs-on` node.
     ///
-    /// Mirrors `runsOnPlatformNames` (`pkg/runner/run_context.go:769-782
-    /// @9ae6f10`): the raw node is evaluated through the expression evaluator
-    /// (so `${{ ... }}` can yield a scalar or sequence) and then decoded into
+    /// The raw node is evaluated through the expression evaluator (so
+    /// `${{ ... }}` can yield a scalar or sequence) and then decoded into
     /// labels. Evaluation errors yield an empty list.
     #[must_use]
     pub fn runs_on_platform_names(&self) -> Vec<String> {
@@ -456,8 +437,6 @@ impl RunContext {
     }
 
     /// Returns the interpolated job container image, or `""` when none is set.
-    ///
-    /// Mirrors `containerImage` (`pkg/runner/run_context.go:743-752`).
     #[must_use]
     pub fn container_image(&self) -> String {
         let Some(job) = self.job() else {
@@ -474,8 +453,7 @@ impl RunContext {
 
     /// Returns the configured image for the first matching `runs-on` label.
     ///
-    /// Mirrors `runsOnImage` (`pkg/runner/run_context.go:754-767`), including
-    /// lowercase platform lookup.
+    /// The `runs-on` label is lowercased before the platform map lookup.
     #[must_use]
     pub fn runs_on_image(&self) -> String {
         for platform_name in self.runs_on_platform_names() {
@@ -490,8 +468,6 @@ impl RunContext {
     }
 
     /// Returns the container image or the `runs-on` platform image.
-    ///
-    /// Mirrors `platformImage` (`pkg/runner/run_context.go:784-789`).
     #[must_use]
     pub fn platform_image(&self) -> String {
         let container_image = self.container_image();
@@ -504,9 +480,8 @@ impl RunContext {
 
     /// Reports whether this job should run on the host rather than a container.
     ///
-    /// Mirrors `IsHostEnv` (`pkg/runner/run_context.go:684-688`): no container
-    /// image may be set and the `runs-on` platform image must match the shared
-    /// host-platform check in `act-core`.
+    /// No container image may be set and the `runs-on` platform image must
+    /// match the shared host-platform check in `act-core`.
     #[must_use]
     pub fn is_host_env(&self) -> bool {
         let platform = self.runs_on_image();
@@ -516,7 +491,6 @@ impl RunContext {
 
     /// Evaluates the job `if` condition and platform availability.
     ///
-    /// Mirrors `isEnabled` (`pkg/runner/run_context.go:862-894 @9ae6f10`).
     /// When the condition is false the job result is recorded as `skipped`.
     ///
     /// # Errors
@@ -583,11 +557,10 @@ impl RunContext {
 
     /// Builds the `github` context using the supplied git lookup port.
     ///
-    /// Mirrors `getGithubContext` in `pkg/runner/run_context.go:950-1051
-    /// @9ae6f10`: config/`GITHUB_*` defaults, event JSON unmarshalling,
-    /// repository/ref/sha resolution, ref type/name, and server URL defaults.
-    /// Event-unmarshal and git failure logging is omitted here; fallbacks run
-    /// exactly as in Go. `github.event_path` and container-path workspace
+    /// Resolves config/`GITHUB_*` defaults, event JSON unmarshalling,
+    /// repository/ref/sha, ref type/name, and server URL defaults.
+    /// Event-unmarshal and git failure logging is omitted here; fallback
+    /// defaults still apply. `github.event_path` and container-path workspace
     /// rewriting require the job container and remain empty until the
     /// container step installs them.
     #[must_use]
@@ -691,8 +664,8 @@ impl RunContext {
             github.event_path = format!("{}/workflow/event.json", host.act_path_string());
             github.workspace = host.to_container_path(&self.config.workdir);
         } else if let Some(container) = &self.container_env {
-            // Mirrors pkg/runner/run_context.go:980-981 @9ae6f10: container jobs
-            // see the container act path and workspace path, not host paths.
+            // Container jobs see the container act path and workspace path,
+            // not host paths.
             github.event_path = format!("{}/workflow/event.json", container.act_path());
             github.workspace = container.workspace().to_owned();
         }
@@ -701,9 +674,8 @@ impl RunContext {
 
     /// Merges GitHub-derived variables into `env`.
     ///
-    /// Mirrors `withGithubEnv` (`pkg/runner/run_context.go:1096-1144
-    /// @9ae6f10`): fixed `GITHUB_*`/`CI` keys, optional runtime variables when
-    /// the artifact server path is configured, and `ImageOS` derived from the
+    /// Adds fixed `GITHUB_*`/`CI` keys, optional runtime variables when the
+    /// artifact server path is configured, and `ImageOS` derived from the
     /// evaluated `runs-on` labels.
     pub fn with_github_env(
         &self,
@@ -753,7 +725,6 @@ impl RunContext {
             let image_os = if platform_name == "ubuntu-latest" {
                 "ubuntu20".to_owned()
             } else {
-                // Mirrors strings.SplitN(strings.Replace(platformName, "-", "", 1), ".", 2)[0].
                 platform_name
                     .replacen('-', "", 1)
                     .split('.')
@@ -767,8 +738,6 @@ impl RunContext {
 }
 
 /// Merges string maps left to right, with later maps winning.
-///
-/// Mirrors `mergeMaps` (`pkg/runner/run_context.go:896-904 @9ae6f10`).
 #[must_use]
 pub fn merge_maps(maps: &[&BTreeMap<String, String>]) -> BTreeMap<String, String> {
     let mut merged = BTreeMap::new();
@@ -782,11 +751,10 @@ pub fn merge_maps(maps: &[&BTreeMap<String, String>]) -> BTreeMap<String, String
 
 /// Builds a deterministic Docker-style container name from `parts`.
 ///
-/// Mirrors `createContainerName` (`pkg/runner/run_context.go:906-917
-/// @9ae6f10`): parts joined with `-`, non-alphanumeric characters replaced
-/// with `-`, runs collapsed once like Go `strings.ReplaceAll("--", "-")`,
-/// trimmed to 63 bytes, trimmed of `-`, then suffixed with the full SHA-256
-/// hex digest of the sanitized name.
+/// Parts are joined with `-`, non-alphanumeric characters are replaced with
+/// `-`, each `--` is collapsed to `-`, the result is trimmed to 63 bytes and
+/// trimmed of `-`, then suffixed with the full SHA-256 hex digest of the
+/// sanitized name.
 #[must_use]
 pub fn create_container_name(parts: &[&str]) -> String {
     let joined = parts.join("-");
@@ -802,8 +770,7 @@ pub fn create_container_name(parts: &[&str]) -> String {
 
 /// Returns the prefix of `s` capped at `limit` bytes.
 ///
-/// Mirrors `trimToLen` (`pkg/runner/run_context.go:919-927 @9ae6f10`), except
-/// that a limit landing inside a multi-byte character backs up to the previous
+/// A limit landing inside a multi-byte character backs up to the previous
 /// character boundary instead of panicking.
 #[must_use]
 pub fn trim_to_len(s: &str, limit: i64) -> &str {
@@ -820,11 +787,10 @@ pub fn trim_to_len(s: &str, limit: i64) -> &str {
 
 /// Writes action runtime URL/token variables into `env`.
 ///
-/// Mirrors `setActionRuntimeVars` (`pkg/runner/run_context.go:1146-1167
-/// @9ae6f10`): process-provided URL/token win, otherwise the artifact server
-/// address builds `http://<addr>:<port>/` and an HS256 token is signed with
-/// the run id from `Config.Env["GITHUB_RUN_ID"]` (default `1`, invalid numbers
-/// parse as `0` like Go's ignored `strconv.ParseInt` error).
+/// Process-provided URL/token win, otherwise the artifact server address
+/// builds `http://<addr>:<port>/` and an HS256 token is signed with the run id
+/// from `Config.Env["GITHUB_RUN_ID"]` (default `1`; invalid numbers parse as
+/// `0`).
 pub fn set_action_runtime_vars(
     rc: &RunContext,
     env: &mut BTreeMap<String, String>,

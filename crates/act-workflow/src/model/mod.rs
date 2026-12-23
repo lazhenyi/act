@@ -1,4 +1,4 @@
-//! Runner-facing model contexts mirroring `pkg/model` at `9ae6f10`.
+//! Runner-facing model contexts for GitHub Actions expressions.
 //!
 //! `GithubContext`, `JobContext`, and `StepResult` are the pure data shapes
 //! the expression engine sees through JSON tags. Git lookups used by
@@ -17,9 +17,7 @@ use crate::workflow::Workflow;
 
 /// Result of resolving the checked-out git revision.
 ///
-/// Mirrors the return values of `FindGitRevision` in
-/// `pkg/common/git/git.go:58 @9ae6f10`: a seven-character short SHA and the
-/// full SHA.
+/// A seven-character short SHA and the full SHA.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitRevision {
     /// First seven characters of the revision hash.
@@ -30,9 +28,8 @@ pub struct GitRevision {
 
 /// Git lookups required to populate [`GithubContext`].
 ///
-/// The Go model package calls package-level helpers that read the repository
-/// through go-git. This port keeps the model crate pure and lets the runner
-/// inject the real implementation; tests inject deterministic stubs.
+/// The model crate stays pure by taking git reads through this port; the
+/// runner injects the real implementation and tests inject deterministic stubs.
 pub trait GitInfo {
     /// Returns the checked-out ref (for example `refs/heads/main`).
     ///
@@ -66,9 +63,9 @@ pub trait GitInfo {
 
 /// [`GitInfo`] implementation that always fails.
 ///
-/// Mirrors a checkout outside any resolvable git repository: `GithubContext`
-/// falls back to the `nektos/act` repository and the `/master` branch defaults
-/// just like Go when the git helpers return errors.
+/// Represents a checkout outside any resolvable git repository: `GithubContext`
+/// falls back to the default repository slug and `/master` branch defaults
+/// when the git helpers return errors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoGitInfo;
 
@@ -91,12 +88,12 @@ impl GitInfo for NoGitInfo {
     }
 }
 
-/// The `github` context (`model.GithubContext` in `pkg/model/github_context.go`).
+/// The `github` context.
 ///
-/// Field names match the Go struct's json tags. `event` holds the parsed
-/// webhook payload as JSON values; [`GithubContext::to_expr_context`] converts
-/// JSON numbers to Go `float64`-style [`act_expr::Value::Float`] values the
-/// way `encoding/json` decodes into `map[string]interface{}`.
+/// Field names match the JSON tags of the `github` expression context.
+/// `event` holds the parsed webhook payload as JSON values;
+/// [`GithubContext::to_expr_context`] converts JSON numbers to
+/// [`act_expr::Value::Float`] values.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GithubContext {
     /// `event`: parsed webhook payload.
@@ -120,7 +117,7 @@ pub struct GithubContext {
     pub event_name: String,
     /// `sha`.
     pub sha: String,
-    /// `ref` (Go field `Ref`).
+    /// `ref`.
     #[serde(rename = "ref")]
     pub git_ref: String,
     /// `ref_name`.
@@ -165,10 +162,8 @@ pub struct GithubContext {
 
 /// Looks up nested string keys in a parsed event map.
 ///
-/// Mirrors `nestedMapLookup` in `pkg/model/github_context.go:58-72` and
-/// `pkg/runner/run_context.go:1079-1094` @9ae6f10: every intermediate value
-/// must be an object; a missing key or non-object yields `None`. An empty key
-/// slice is degenerate and yields `None`.
+/// Every intermediate value must be an object; a missing key or non-object
+/// yields `None`. An empty key slice is degenerate and yields `None`.
 #[must_use]
 pub fn nested_map_lookup<'a>(
     map: &'a BTreeMap<String, serde_json::Value>,
@@ -197,7 +192,7 @@ fn format_pull_number(value: Option<&serde_json::Value>) -> String {
         Some(serde_json::Value::Number(number)) => {
             format!("{:.0}", number.as_f64().unwrap_or(0.0))
         }
-        // Go's `fmt.Sprintf("%.0f", nil)` renders `%!f(<nil>)`.
+        // A missing or null number yields the literal `%!f(<nil>)` placeholder.
         Some(serde_json::Value::String(text)) => text.clone(),
         None | Some(serde_json::Value::Null) => "%!f(<nil>)".to_owned(),
         _ => String::new(),
@@ -206,8 +201,8 @@ fn format_pull_number(value: Option<&serde_json::Value>) -> String {
 
 /// Converts a JSON value into the expression engine's value model.
 ///
-/// `encoding/json` decodes every JSON number into `float64` when the target is
-/// `interface{}`, so numbers become [`act_expr::Value::Float`] here.
+/// JSON numbers become [`act_expr::Value::Float`] so the expression engine
+/// sees a single numeric type.
 #[must_use]
 pub fn json_to_expr_value(value: &serde_json::Value) -> act_expr::Value {
     match value {
@@ -272,10 +267,9 @@ impl GithubContext {
     }
 
     fn with_default_branch(&mut self, branch: &str) {
-        // Mirrors withDefaultBranch (pkg/model/github_context.go:74-93
-        // @9ae6f10): a missing repository object is created; an existing
-        // non-object repository is left untouched; an existing default_branch
-        // always wins.
+        // A missing repository object is created; an existing non-object
+        // repository is left untouched; an existing `default_branch` always
+        // wins.
         let repository = self
             .event
             .entry("repository".to_owned())
@@ -290,9 +284,8 @@ impl GithubContext {
 
     /// Populates `ref` from event data, git, or the default branch.
     ///
-    /// Mirrors `SetRef` in `pkg/model/github_context.go:100-139 @9ae6f10`.
-    /// Logging of git failures is omitted because `act-workflow` is pure; the
-    /// same fallbacks run.
+    /// Git failures are ignored because `act-workflow` is pure; event and
+    /// default-branch fallbacks still run.
     pub fn set_ref(&mut self, default_branch: &str, repo_path: &str, git: &dyn GitInfo) {
         match self.event_name.as_str() {
             "pull_request_target" => {
@@ -346,7 +339,6 @@ impl GithubContext {
 
     /// Populates `sha` from event data or git.
     ///
-    /// Mirrors `SetSha` in `pkg/model/github_context.go:141-167 @9ae6f10`.
     /// Only non-deleted `push`/`create`/`workflow_dispatch` events take the
     /// payload `after` field; everything else falls back to the resolved
     /// revision.
@@ -377,10 +369,8 @@ impl GithubContext {
 
     /// Populates `repository` and `repository_owner`.
     ///
-    /// Mirrors `SetRepositoryAndOwner` in
-    /// `pkg/model/github_context.go:169-185 @9ae6f10`: resolution failure
-    /// falls back to the `nektos/act` repository so `act` can run as a default
-    /// action.
+    /// If git resolution fails, `repository` falls back to the default
+    /// repository slug so `act` can run as a default action.
     pub fn set_repository_and_owner(
         &mut self,
         github_instance: &str,
@@ -413,8 +403,6 @@ impl GithubContext {
 
     /// Derives `ref_type` and `ref_name` from `ref` when unset.
     ///
-    /// Mirrors `SetRefTypeAndName` in
-    /// `pkg/model/github_context.go:187-208 @9ae6f10`.
     pub fn set_ref_type_and_name(&mut self) {
         let mut ref_type = "";
         let mut ref_name = "";
@@ -438,8 +426,6 @@ impl GithubContext {
 
     /// Fills `base_ref` and `head_ref` from pull-request payloads.
     ///
-    /// Mirrors `SetBaseAndHeadRef` in
-    /// `pkg/model/github_context.go:210-217 @9ae6f10`.
     pub fn set_base_and_head_ref(&mut self) {
         if self.event_name == "pull_request" || self.event_name == "pull_request_target" {
             if self.base_ref.is_empty() {
@@ -464,7 +450,7 @@ impl From<&GithubContext> for act_expr::GithubContext {
     }
 }
 
-/// `job.container` sub-context (`model.JobContext` anonymous struct).
+/// `job.container` sub-context.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobContainer {
     /// Container id.
@@ -473,14 +459,14 @@ pub struct JobContainer {
     pub network: String,
 }
 
-/// One entry of `job.services` (`model.JobContext` anonymous map value).
+/// One entry of `job.services`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobService {
     /// Service container id.
     pub id: String,
 }
 
-/// The `job` context (`model.JobContext` in `pkg/model/job_context.go`).
+/// The `job` context.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobContext {
     /// Current job or step status (`status`).
@@ -517,11 +503,11 @@ impl From<&JobContext> for act_expr::JobContext {
     }
 }
 
-/// Completion state of a step (`stepStatus` in `pkg/model/step_result.go`).
+/// Completion state of a step.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StepStatus {
-    /// `success`; the zero value in Go.
+    /// `success`; the default value.
     #[default]
     Success,
     /// `failure`.
@@ -531,7 +517,7 @@ pub enum StepStatus {
 }
 
 impl StepStatus {
-    /// Text used by `MarshalText` and expressions.
+    /// Text used for serialization and expressions.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -548,7 +534,7 @@ impl fmt::Display for StepStatus {
     }
 }
 
-/// Error returned when a step status string is not one of the three Go names.
+/// Error returned when a step status string is not one of the three valid names.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid step status {value:?}")]
 pub struct StepStatusError {
@@ -559,7 +545,6 @@ pub struct StepStatusError {
 impl FromStr for StepStatus {
     type Err = StepStatusError;
 
-    // Mirrors UnmarshalText in pkg/model/step_result.go:23-32 @9ae6f10.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "success" => Ok(Self::Success),
@@ -592,7 +577,7 @@ impl From<act_expr::StepStatus> for StepStatus {
     }
 }
 
-/// Result of one step (`model.StepResult` in `pkg/model/step_result.go`).
+/// Result of one step.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepResult {
     /// Step outputs (`outputs`).
@@ -618,9 +603,8 @@ impl From<&StepResult> for act_expr::StepResult {
 
 /// One workflow run: job id plus its owning workflow.
 ///
-/// Mirrors Go `model.Run` (`pkg/model/planner.go:34 @9ae6f10`) without the
-/// planner's shared `Arc` wrapper, because the runner mutates per-run state
-/// such as job results.
+/// A run owns its workflow directly rather than through a shared `Arc`,
+/// because the runner mutates per-run state such as job results.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Run {
     /// Id of the job this run represents.

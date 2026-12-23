@@ -4,11 +4,9 @@ use std::net::{IpAddr, UdpSocket};
 
 /// Best-effort outbound IP address of this machine.
 ///
-/// Mirrors the primary strategy of `GetOutboundIP` in
-/// `pkg/common/outbound_ip.go:13-19` @9ae6f10: "connect" a UDP socket to a
-/// public address and read the local address chosen by the routing table.
-/// No packets are sent. The interface-enumeration fallback is not ported yet,
-/// so `None` is returned when no route is available.
+/// Connects a UDP socket to a public address and reads the local address
+/// chosen by the routing table. No packets are sent. Returns `None` when no
+/// route is available.
 pub fn outbound_ip() -> Option<IpAddr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;

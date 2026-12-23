@@ -2,8 +2,8 @@
 set -euo pipefail
 REPO=/mnt/c/Users/ZhenYi/Documents/Code/prepare/Action
 RS_BIN=/home/act-verify/target-action/workspace/debug/act
-GO_BIN=$REPO/.oracle/act-go-linux-amd64
-E2E=/mnt/c/Users/ZhenYi/Documents/Code/prepare/Action/docs/porting/fixtures/s13
+BASELINE_BIN=$REPO/.oracle/act-go-linux-amd64
+E2E=/mnt/c/Users/ZhenYi/Documents/Code/prepare/Action/docs/fixtures/s13
 WORK=$(mktemp -d /tmp/s13-boundary-XXXXXX)
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -27,4 +27,4 @@ run_case() {
 }
 
 run_case rust "$RS_BIN"
-run_case go "$GO_BIN"
+run_case baseline "$BASELINE_BIN"

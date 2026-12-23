@@ -4,7 +4,7 @@ W=$(mktemp -d /tmp/s13-c-XXXXXX)
 cleanup() { rm -rf "$W"; }
 trap cleanup EXIT
 mkdir -p "$W/.github/workflows" "$W/artifacts" "$W/cache"
-cp /mnt/c/Users/ZhenYi/Documents/Code/prepare/Action/docs/porting/fixtures/s13/container-workflow.yml "$W/.github/workflows/c.yml"
+cp /mnt/c/Users/ZhenYi/Documents/Code/prepare/Action/docs/fixtures/s13/container-workflow.yml "$W/.github/workflows/c.yml"
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 cd "$W"
 export HOME=/home/act-verify

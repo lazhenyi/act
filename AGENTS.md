@@ -5,27 +5,24 @@ changing code, scripts, fixtures, or documentation.
 
 ## Project overview
 
-- This repository is a Rust rewrite of [nektos/act](https://github.com/nektos/act),
-  a CLI that runs GitHub Actions workflows locally.
-- The Go reference repository lives at `C:\Users\ZhenYi\Documents\Code\act` at
-  commit `9ae6f10` (full hash `9ae6f10002ba61c3af7112d2a2df1458e22d872a`).
-  It is a **read-only behavior specification and oracle**: never edit it, never
-  commit to it, never change its working tree.
-- The version we are reproducing is `0.2.91` (the Go repository's `VERSION`
-  file at that commit). The workspace package version and the `act` binary's
-  `--version` output must agree with it.
-- Behavior questions are answered by reading the Go source, by running the
-  built Go oracle (`.oracle/act-go-windows-amd64.exe` on Windows,
-  `.oracle/act-go-linux-amd64` under WSL), and by the captured fixtures under
-  `tests/fixtures/go/`. When Go and a guess disagree, Go wins.
+- This repository is a Rust implementation of a local GitHub Actions runner, exposing
+  the `act` binary. It implements the `act` 0.2.91 CLI surface: 68 flags, the
+  `--list`/`--graph`/`--validate`/`--bug-report`/`--man-page`/`--watch` operations,
+  project-file configuration, host and container execution, actions, reusable
+  workflows, and artifact/cache services.
+- The workspace package version and `act --version` must both report `0.2.91`.
+  - The single source of truth is `[workspace.package] version` in the root
+    `Cargo.toml`; every crate uses `version.workspace = true`.
+  - `crates/act-cli/src/main.rs` defines `const VERSION: &str = env!("CARGO_PKG_VERSION")`
+    and prints `act version <VERSION>`.
+  - Update the version in the manifest (and any fixtures/assertions that pin the
+    printed version) together; never hard-code a second independent version string.
 
 ## Architecture
 
 ### Crates and dependency direction
 
-Dependencies flow in a single direction only, `act-core` ←
-`act-expr`/`act-workflow`/`act-container`/`act-actions`/`act-artifacts` ←
-`act-runner` ← `act-cli`, and must never form a cycle:
+Dependencies flow in a single direction and must never form a cycle:
 
 ```
 act-cli  ──>  act-runner
@@ -33,88 +30,92 @@ act-cli  ──>  act-runner
      ┌───────────┼───────────┬────────────┬─────────────┐
      v           v           v            v             v
  act-expr  act-workflow  act-container  act-actions  act-artifacts
-     │           │           │            │             │
-     └───────────┴───────────┴────────────┴─────────────┘
-                             v
-                         act-core
+     ^           │                                        │
+     └───────────┘                                        v
+                                                       act-core
 ```
 
-| Crate | Kind | Responsibility | Allowed internal dependencies |
+| Crate | Kind | Responsibility | Internal dependencies |
 | --- | --- | --- | --- |
-| `act-core` | lib | Error types, configuration model, structured log events and `EventSink`, path helpers, masking, tool discovery | none |
-| `act-expr` | lib | Pure `${{ }}` expression engine (no I/O) | `act-core` |
-| `act-workflow` | lib | Workflow/action models, schema validation, planner, `workflowpattern` | `act-core` |
-| `act-container` | lib | `ContainerRuntime` port, `bollard` adapter, host execution environment | `act-core` |
-| `act-actions` | lib | Local/remote action resolution, `gix` fetching, action cache | `act-core` |
-| `act-runner` | lib | Execution engine: contexts, jobs, steps, workflow commands, post steps | `act-core`, `act-expr`, `act-workflow`, `act-container`, `act-actions`, `act-artifacts` |
-| `act-artifacts` | lib | Artifact/cache service protocol, `axum` server, persistence | `act-core` |
-| `act-cli` | bin | Composition root (`clap`, `.actrc`/env, prompts, log formatting) | any library crate |
+| `act-core` | lib | Error types, configuration model, structured log events and `EventSink`, path helpers, masking, terminal sanitization, tool discovery | none |
+| `act-expr` | lib | Pure `${{ }}` expression engine (no I/O) | none |
+| `act-workflow` | lib | Workflow/action models, YAML parsing, schema validation, planner, `workflow_pattern` | `act-expr` |
+| `act-container` | lib | `ContainerRuntime` port, `bollard` adapter, socket discovery, options parsing/policy, image/auth helpers, archive utilities, domain types | none |
+| `act-actions` | lib | Local/remote action resolution, git fetching, action cache, local repository overrides | none |
+| `act-artifacts` | lib | Artifact (v3/v4) and cache service protocol, `axum` server, persistence, token signing | `act-core` |
+| `act-runner` | lib | Execution engine: contexts, expressions, jobs, steps, workflow commands, post steps, host/container environments, services, reusable workflows | `act-core`, `act-expr`, `act-workflow`, `act-container`, `act-actions`, `act-artifacts` |
+| `act-cli` | bin | Composition root (`clap`, `.actrc`/env, project files, prompts, operations, log formatting) | `act-core`, `act-workflow`, `act-container`, `act-artifacts`, `act-runner` |
 
 Rules:
 
-- Pure logic (expression evaluation, workflow parsing and planning) is separate
-  from I/O. `act-expr` and `act-workflow` perform no filesystem, network,
-  process, or clock access; inputs are passed in explicitly.
-- Do not port the Go `Executor` chain. Concurrency in `act-runner` is expressed
-  with async/await, `tokio::task::JoinSet`, and `CancellationToken`.
-- Use a trait only at a real seam where implementations are swapped (for
-  example `ContainerRuntime`, `EventSink`, `Clock`). Closed sets of
+- Pure logic (expression evaluation, workflow parsing and planning) is separate from
+  I/O. `act-expr` and `act-workflow` perform no filesystem, network, process, or clock
+  access and must not depend on `tokio`; inputs are passed in explicitly.
+- Do not build a chain of nested executor objects. Concurrency in `act-runner` is
+  expressed with async/await, `tokio::task::JoinSet`, `Semaphore`, and
+  `CancellationToken`.
+- Use a trait only at a real seam where implementations are swapped (for example
+  `ContainerRuntime`, `EventSink`, `ConfigFs`, `HashFilesSource`). Closed sets of
   alternatives are enums, not traits.
-- Express invariants with newtypes rather than comments or runtime
-  re-validation (`Expression`, `Platform`, `Shell`, `MaskedString`, `ActionRef`,
-  and similar).
+- Express invariants with newtypes rather than comments or runtime re-validation
+  (`Expression`, `Platform`, `Shell`, `MaskedString`, `ActionRef`, and similar).
 - Library crates define their own error enums with `thiserror` and implement
   `std::error::Error`. `anyhow` is allowed only in `act-cli` and in tests.
-- The runner emits structured `LogEvent`s through an `EventSink`; it never
-  formats user-facing text. `act-cli` is the only place that renders text or
-  `--json` output.
-- Configuration is immutable once assembled (`Arc<Config>`). No global mutable
-  state, no `lazy_static`/`OnceLock` singletons.
-- Keep public APIs minimal: expose only what another crate actually needs;
-  default to private and `pub(crate)`.
-- The workspace forbids undocumented `unsafe` (`clippy::undocumented_unsafe_blocks
-  = "deny"`). Prefer safe code; any `unsafe` block needs a `// SAFETY:` comment
-  proving its preconditions.
+- The runner emits structured `LogEvent`s through an `EventSink`; it never formats
+  user-facing text. `act-cli` is the only place that renders text or JSON output.
+- Configuration is immutable once assembled (`Arc<Config>`). No global mutable state,
+  no `lazy_static`/`OnceLock` singletons.
+- Keep public APIs minimal: expose only what another crate actually needs; default to
+  private and `pub(crate)`.
+- The workspace forbids undocumented `unsafe` (`clippy::undocumented_unsafe_blocks =
+  "deny"`). Prefer safe code; any `unsafe` block needs a `// SAFETY:` comment proving
+  its preconditions.
 
 ## Quality gates
 
-Run all three gates from the repository root before every commit; all must
-pass with zero warnings:
+Run all gates from the repository root before every commit; all must pass with zero
+warnings:
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
+cargo doc --workspace --no-deps
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\compare-cli-surface.ps1
 ```
 
-Additional checks used by verification:
-
-```powershell
-cargo build -p act-cli
-.\target\debug\act.exe --version
-powershell -File .\scripts\sync-fixtures.ps1        # pwsh -File ... where PowerShell 7 is installed
-powershell -File .\scripts\build-oracle.ps1
-```
-
+- Use `pwsh -File` instead of `powershell.exe -File` where PowerShell 7 is installed.
 - `rust-toolchain.toml` pins Rust `1.100.1` with `rustfmt` and `clippy`.
 - Commit `Cargo.lock`; this workspace contains a binary.
 - Workspace lints (root `Cargo.toml`): `rust.missing_docs = "warn"`,
-  `rustdoc.broken_intra_doc_links = "deny"`, `clippy.missing_errors_doc =
-  "warn"`, `clippy.missing_panics_doc = "warn"`,
+  `rustdoc.broken_intra_doc_links = "deny"`, `clippy.missing_errors_doc = "warn"`,
+  `clippy.missing_panics_doc = "warn"`,
   `clippy.undocumented_unsafe_blocks = "deny"`.
+
+Additional verification helpers under `scripts/`:
+
+- `scripts/compare-cli-surface.ps1` checks `--version`, the 68-entry
+  `--list-options` schema, `--help`, and invalid-flag exit codes against a locally
+  prepared compatibility baseline binary and captured version baseline (local
+  baseline files are ignored by git).
+- `scripts/sync-fixtures.ps1` refreshes the read-only compatibility fixtures under
+  `tests/fixtures/`.
+- `scripts/fixture-differential.sh` / `scripts/fixture_differential.py` and
+  `scripts/fixture-differential-windows.ps1` run the fixture differential harness.
+- `scripts/package-release.ps1` / `scripts/package-release.sh` build release archives
+  and verify the packaged binary's CLI surface.
 
 ## Commenting standards
 
-These rules apply to every Rust file in the workspace and are checked during
-review.
+These rules apply to every Rust file in the workspace and are checked during review.
 
 ### Language and purpose
 
 - Comments are written in English.
 - Code says **How**; comments say **Why**. A comment states something the code
   cannot: intent, contract, invariant, hazard, or provenance.
-- A comment is a contract, not narration. If a comment only restates what the
-  next line does, delete it and improve the code instead.
+- A comment is a contract, not narration. If a comment only restates what the next
+  line does, delete it and improve the code instead.
 - A stale comment is worse than no comment. When a change alters behavior,
   signatures, or error conditions, update every affected comment in the same
   commit.
@@ -123,59 +124,44 @@ review.
 
 - Every `pub` item has rustdoc (`///`), enforced by `missing_docs`.
 - The first sentence is a standalone summary sentence ending with a period.
-- Include `# Errors` when the function returns `Result`; include `# Panics`
-  when it can panic (and on trait methods that may panic); include `# Safety`
-  on every `unsafe fn`, stating exactly what the caller must uphold.
-- `# Examples` only for error-prone or non-obvious APIs, and always as a
-  minimal compilable example.
-- Do not repeat information the type system already expresses (constraints
-  already encoded in types or lifetimes).
+- Include `# Errors` when the function returns `Result`; include `# Panics` when it
+  can panic (and on trait methods that may panic); include `# Safety` on every
+  `unsafe fn`, stating exactly what the caller must uphold.
+- `# Examples` only for error-prone or non-obvious APIs, and always as a minimal
+  compilable example.
+- Do not repeat information the type system already expresses (constraints already
+  encoded in types or lifetimes).
 - Module and crate headers use `//!` to state responsibility boundaries, usage
-  constraints, and architectural position in the workspace. No author, date,
-  or change history.
+  constraints, and architectural position in the workspace. No author, date, or
+  change history.
 
 ### Five high-value comment categories
 
 Use comments for these, and expect them in review:
 
-1. **Intent** — non-obvious trade-offs and rejected alternatives; why this
-   design and not the obvious one.
-2. **Contract** — what callers may rely on, preconditions, postconditions,
-   ordering, and side effects that types do not capture.
-3. **Constraints and invariants** — what must stay true across the module or
-   data structure, and what breaks if it does not.
-4. **Hazards** — `// SAFETY:` is used only on `unsafe` blocks and states why
-   every safety precondition holds. External hazards and environment
-   assumptions use `WARNING:` or `NOTE:`.
-5. **Provenance** — magic numbers, regexes, and GitHub Actions rules cite
-   their source (a specification link or a Go reference location).
-
-### Porting provenance
-
-- At every key semantic port, annotate the upstream source with the format:
-
-  ```rust
-  // Mirrors pkg/runner/run_context.go:123 @9ae6f10: <reason or key point>
-  ```
-
-  `Ported from ...` is acceptable when a single line does not fit.
-- The Go-to-Rust mapping table lives at `docs/porting/mapping.md` (created in a
-  later step). Code comments use short references to that table and to the Go
-  source; do not duplicate the table in comments.
-- Do not translate Go comments mechanically. Write a fresh comment that states
-  the why for the Rust code, and cite the Go line for behavior.
+1. **Intent** — non-obvious trade-offs and rejected alternatives; why this design and
+   not the obvious one.
+2. **Contract** — what callers may rely on, preconditions, postconditions, ordering,
+   and side effects that types do not capture.
+3. **Constraints and invariants** — what must stay true across the module or data
+   structure, and what breaks if it does not.
+4. **Hazards** — `// SAFETY:` is used only on `unsafe` blocks and states why every
+   safety precondition holds. External hazards and environment assumptions use
+   `WARNING:` or `NOTE:`.
+5. **Provenance** — magic numbers, regexes, and GitHub Actions rules cite their
+   source (a specification link or the relevant GitHub Actions documentation).
 
 ### Prefer code over comments
 
 Before writing a comment, try code: rename a confusing identifier, extract a
 well-named function, introduce a newtype or enum to make illegal states
-unrepresentable, use `debug_assert!` for internal invariants, or add a test to
-pin behavior. If the structure can express it, do not write a comment.
+unrepresentable, use `debug_assert!` for internal invariants, or add a test to pin
+behavior. If the structure can express it, do not write a comment.
 
 ### Marker comments
 
-- `TODO(owner, #issue): what to do + why it is not done now` — owner and issue
-  are mandatory. Ownerless `TODO`s are forbidden.
+- `TODO(owner, #issue): what to do + why it is not done now` — owner and issue are
+  mandatory. Ownerless `TODO`s are forbidden.
 - `FIXME: ...` marks a known defect; link the issue when one exists.
 - `HACK: ...` marks a temporary workaround and states when to remove it.
 - Never leave commented-out code, disabled tests, or dead branches behind.
@@ -204,36 +190,38 @@ For every comment you add or touch, confirm:
 
 1. Does it say something the code does not already say?
 2. Is it still true of the current code?
-3. Does every public API item have documentation, with `# Errors` /
-   `# Panics` / `# Safety` where applicable?
-4. Are non-obvious trade-offs, magic numbers, regexes, and algorithms
-   explained with intent or provenance?
+3. Does every public API item have documentation, with `# Errors` / `# Panics` /
+   `# Safety` where applicable?
+4. Are non-obvious trade-offs, magic numbers, regexes, and algorithms explained with
+   intent or provenance?
 5. Are invariants and hazards explicit (`// SAFETY:` only on `unsafe` blocks)?
 6. Could this comment be replaced by better code or a test?
 7. Is there commented-out code, a stale banner, or a stale journal comment to
    remove?
 8. Does every `TODO` have an owner and an issue?
-9. Are language, tone, and punctuation consistent (English, declarative,
-   complete sentences)?
+9. Are language, tone, and punctuation consistent (English, declarative, complete
+   sentences)?
 
 ## Testing and fixtures
 
-- Go testdata snapshots live under `tests/fixtures/go/<path>` and mirror the
-  Go repository's relative paths (for example
-  `tests/fixtures/go/pkg/runner/testdata`). They are read-only snapshots:
-  refresh them with `scripts/sync-fixtures.ps1`, never edit them by hand.
-- `tests/fixtures/README.md` records the source repository, commit, version,
-  sync script, and exclusion rules.
-- The oracle is built by `scripts/build-oracle.ps1` into `.oracle/` (ignored by
-  git). `.oracle/baseline/` holds captured `--version` and `--help` output
-  from the Go binaries and is the reference for CLI compatibility.
-- WSL container verification uses the existing Linux user `act-verify`
-  (uid 1001, home `/home/act-verify`) through
-  `wsl -u root -- runuser -l act-verify -c "..."`. Do not modify WSL users,
-  system configuration, or passwords. The workspace is visible in WSL at
-  `/mnt/c/Users/ZhenYi/Documents/Code/prepare/Action`.
-- Never write secrets, tokens, passwords, or credentials into the repository,
-  fixtures, scripts, or oracle files. Test fixtures must stay synthetic.
 - Unit tests belong beside the code (`#[cfg(test)]`); integration tests live in
-  `crates/<crate>/tests/`. Golden tests compare against fixtures or oracle
+  `crates/<crate>/tests/`.
+- `tests/fixtures/` contains read-only compatibility snapshots. Refresh them with
+  `scripts/sync-fixtures.ps1`; never edit them by hand.
+- `tests/fixtures/README.md` records the snapshot layout, sync script, and exclusion
+  rules.
+- Test fixtures must stay synthetic. Never write secrets, tokens, passwords, or
+  credentials into the repository, fixtures, scripts, or logs.
+- Tests must not depend on a real user home, the network, fixed ports, or the host
+  timezone; use temporary directories, ephemeral ports, and injected clocks or
+  environments.
+- Do not add `#[ignore]` to hide failing or environment-dependent tests. Make tests
+  deterministic or document the prerequisite explicitly.
+- Golden tests compare against checked-in fixtures or locally produced compatibility
   baselines rather than hard-coded guesses.
+- End-to-end scripts under `crates/act-runner/tests/fixtures/` and
+  `docs/fixtures/s13/` require a Linux/WSL environment with a Podman socket and
+  cached images; they clean temporary homes and test resources on exit.
+- Release packaging verification uses `scripts/package-release.ps1` (Windows) and
+  `scripts/package-release.sh` (Linux/macOS); both verify `--version`, `--help`, and
+  `--list-options` before creating archives and checksums.

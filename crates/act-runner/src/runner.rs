@@ -1,12 +1,11 @@
 //! Plan-level orchestration of jobs in host and container mode.
 //!
-//! Mirrors `pkg/runner/runner.go` (`New`, `NewPlanExecutor`,
-//! `selectMatrixes`, `handleFailure`) and `pkg/runner/job_executor.go`
-//! (`newJobExecutor`, `setJobResult`, `setJobOutputs`) @9ae6f10 using
-//! async/await, `JoinSet`, and `Semaphore` instead of Go's executor chain.
-//! Container jobs and service containers are wired through
-//! [`crate::container`]; action steps through `action.rs` and `act-actions`;
-//! reusable workflow calls through the `reusable` module.
+//! Stages run sequentially, runs within a stage run concurrently using
+//! async/await, `JoinSet`, and `Semaphore`, and matrix members run
+//! concurrently up to the resolved `max-parallel`. Container jobs and service
+//! containers are wired through [`crate::container`]; action steps through
+//! `action.rs` and `act-actions`; reusable workflow calls through the
+//! `reusable` module.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -45,8 +44,8 @@ pub(crate) struct JobExecution {
 struct RunGroupOutcome {
     run_index: usize,
     results: Vec<(usize, JobExecution)>,
-    /// Final shared job outputs after in-place interpolation, matching Go's
-    /// shared `Job.Outputs` map.
+    /// Final shared job outputs after in-place interpolation across matrix
+    /// members.
     outputs: BTreeMap<String, String>,
 }
 
@@ -96,9 +95,6 @@ impl fmt::Debug for Runner {
 impl Runner {
     /// Creates a runner, loading event JSON from `Config::event_path` or
     /// synthesizing `{"inputs": ...}` from `Config::inputs`.
-    ///
-    /// Mirrors `runnerImpl.configure` (`pkg/runner/runner.go:102-122
-    /// @9ae6f10`).
     ///
     /// # Errors
     ///
@@ -162,11 +158,10 @@ impl Runner {
     /// Executes every stage in `plan`, writing job results and outputs back
     /// into the plan's workflow jobs.
     ///
-    /// Mirrors `runnerImpl.NewPlanExecutor` (`pkg/runner/runner.go:125-235
-    /// @9ae6f10`): stages run sequentially, runs within a stage run
-    /// concurrently up to `Config::get_concurrent_jobs`, and matrix members
-    /// run concurrently up to the resolved `max-parallel`. After all stages a
-    /// failed job produces `Job '<run>' failed`.
+    /// Stages run sequentially, runs within a stage run concurrently up to
+    /// `Config::get_concurrent_jobs`, and matrix members run concurrently up
+    /// to the resolved `max-parallel`. After all stages a failed job produces
+    /// `Job '<run>' failed`.
     ///
     /// # Errors
     ///
@@ -212,11 +207,9 @@ impl Runner {
 
     /// Runs `plan` with an optional calling context for reusable workflows.
     ///
-    /// Go's `NewReusableWorkflowRunner` creates a runner sharing the caller's
-    /// config/event JSON with `caller` set, so every callee `RunContext` sees
-    /// the caller job through `rc.caller`. The nested plan keeps its own
-    /// `maxJobNameLen` and logs through a fresh root logger, matching each
-    /// `NewPlanExecutor` call.
+    /// Every callee `RunContext` sees the caller job through `rc.caller`. The
+    /// nested plan keeps its own `max_job_name_len` and logs through a fresh
+    /// root logger.
     pub(crate) async fn run_plan_inner(
         &self,
         plan: &mut Plan,
@@ -231,9 +224,9 @@ impl Runner {
         let mut max_job_name_len = 0usize;
 
         for stage_index in 0..plan.stages.len() {
-            // Mirrors pkg/runner/runner.go:131-218 @9ae6f10: matrices and
-            // names are evaluated when the stage executor runs, then the
-            // running maximum job-name width is applied to this stage's jobs.
+            // Matrices and names are evaluated when the stage executor runs,
+            // then the running maximum job-name width is applied to this
+            // stage's jobs.
             let stage_prepared = self.prepare_stage(
                 &plan.stages[stage_index].runs,
                 &base_logger,
@@ -248,9 +241,8 @@ impl Runner {
                 }
             }
 
-            // Mirrors common.NewParallelExecutor (pkg/common/executor.go):
-            // executors start in planner order and up to `concurrent_jobs`
-            // run at a time; max-parallel 1 therefore stays strictly ordered.
+            // Executors start in planner order and up to `concurrent_jobs` run
+            // at a time; max-parallel 1 therefore stays strictly ordered.
             let mut stage_tasks: JoinSet<StageOutcome> = JoinSet::new();
             let mut next_run = 0usize;
             let mut stage_results: Vec<Option<RunGroupOutcome>> =
@@ -569,9 +561,8 @@ async fn execute_run_group(
 impl Config {
     /// Returns the maximum number of concurrent jobs.
     ///
-    /// Mirrors `Config.GetConcurrentJobs` (`pkg/runner/runner.go:70-81
-    /// @9ae6f10`): explicit values `>= 1` win; otherwise the CPU count is
-    /// used with a floor of 1.
+    /// Explicit values `>= 1` win; otherwise the CPU count is used with a
+    /// floor of 1.
     #[must_use]
     pub fn get_concurrent_jobs(&self) -> usize {
         if self.concurrent_jobs >= 1 {
@@ -612,9 +603,8 @@ fn build_run_context(
 }
 
 // Writes a job's result and outputs into every planner `Run` that shares the
-// same workflow object. Go stores a single `*model.Run` pointer so mutations
-// from one stage are visible to later stages; Rust's `Arc<Workflow>` clones
-// would otherwise diverge.
+// same workflow object, keeping mutations from one stage visible to later
+// stages; `Arc<Workflow>` clones would otherwise diverge.
 fn apply_run_outcome(
     plan: &mut Plan,
     stage_index: usize,
@@ -723,10 +713,9 @@ fn format_matrix_map(matrix: &BTreeMap<String, Value>) -> String {
 
 /// Filters matrix combinations by user matrix inclusions.
 ///
-/// Mirrors `selectMatrixes` (`pkg/runner/runner.go:237-254 @9ae6f10`):
-/// for every dimension present in `target_matrix_values`, the original
-/// combination's value formatted with Go `%v` must be present in the allowed
-/// set; combinations with another value are dropped.
+/// For every dimension present in `target_matrix_values`, the original
+/// combination's formatted value must be present in the allowed set;
+/// combinations with another value are dropped.
 #[must_use]
 pub fn select_matrixes(
     original_matrixes: &[BTreeMap<String, RawValue>],
@@ -1017,11 +1006,10 @@ async fn execute_job(
                 .await;
         }
     }
-    // Mirrors RunContext.interpolateOutputs (pkg/runner/run_context.go:660-668
-    // @9ae6f10): Go mutates the shared Job.Outputs map in place, so with
-    // max-parallel 1 the first matrix member replaces each expression and
-    // later members see the already-interpolated value. A mutex reproduces
-    // that read-modify-write order without a data race.
+    // Mutates the shared outputs map in place, so with max-parallel 1 the
+    // first matrix member replaces each expression and later members see the
+    // already-interpolated value. A mutex reproduces that read-modify-write
+    // order without a data race.
     if let Ok(mut guard) = shared_outputs.lock() {
         let entries: Vec<(String, String)> = guard
             .iter()
@@ -1065,17 +1053,14 @@ async fn execute_job(
     let extra = BTreeMap::from([("jobResult".to_owned(), json!(job_result))]);
     logger.emit_with_extra(LogLevel::Info, message, extra);
     if pre_failed {
-        // Mirrors `job_executor.go` pre-step `.ThenError(setJobError)`:
-        // pre-stage failures abort remaining steps and propagate the original
+        // Pre-stage failures abort remaining steps and propagate the original
         // error to the CLI instead of the generic `Job '<id>' failed`.
         if let Some(error) = job_error {
             return Err(error);
         }
     }
     if let Some(error) = post_error {
-        // Mirrors `common.Executor.Finally` (`pkg/common/executor.go:226-235
-        // @9ae6f10`) wrapping a post-stage error when the main pipeline
-        // returned nil.
+        // Wraps a post-stage error when the main pipeline returned nil.
         return Err(RunnerError::Message {
             message: format!("Error occurred running finally: {error} (original error: <nil>)"),
         });

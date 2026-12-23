@@ -1,12 +1,10 @@
-//! Trigger path and branch pattern matching mirroring
-//! `pkg/workflowpattern @9ae6f10`.
+//! Trigger path and branch pattern matching.
 //!
 //! Compiles GitHub Actions glob-like patterns into anchored regular
 //! expressions and answers `Skip`/`Filter` decisions for `paths`,
 //! `paths-ignore`, `branches`, and `branches-ignore`. It performs no I/O and
-//! never writes to stdout: diagnostics and trace lines go through
-//! [`TraceWriter`], and Go's `StdOutTraceWriter` is left to the composition
-//! root.
+//! never writes to stdout: diagnostics and trace lines are routed through
+//! [`TraceWriter`], and output formatting is left to the composition root.
 
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -45,8 +43,6 @@ pub enum PatternError {
 /// Returns [`PatternError::InvalidPattern`] when [`pattern_to_regex`] rejects
 /// the pattern, or [`PatternError::Regex`] when the regex engine rejects the
 /// translated expression.
-// Mirrors pkg/workflowpattern/workflow_pattern.go:15 @9ae6f10:
-// CompilePattern.
 pub fn compile_pattern(raw_pattern: &str) -> Result<WorkflowPattern, PatternError> {
     let (pattern, negative) = match raw_pattern.strip_prefix('!') {
         Some(rest) => (rest, true),
@@ -66,8 +62,6 @@ pub fn compile_pattern(raw_pattern: &str) -> Result<WorkflowPattern, PatternErro
 /// # Errors
 ///
 /// Stops at the first pattern that fails to compile and returns its error.
-// Mirrors pkg/workflowpattern/workflow_pattern.go:138 @9ae6f10:
-// CompilePatterns.
 pub fn compile_patterns<I, S>(patterns: I) -> Result<Vec<WorkflowPattern>, PatternError>
 where
     I: IntoIterator<Item = S>,
@@ -84,7 +78,7 @@ where
 ///
 /// Supported constructs: `*` (`[^/]*`), `**/` (`(.+/)?`), `**` (`.*`), `+`
 /// and `?` kept as quantifiers after the first character, `[...]` character
-/// classes and ranges, `\` escapes, and Go-compatible `QuoteMeta` for
+/// classes and ranges, `\` escapes, and regex-meta escaping for
 /// literal characters.
 ///
 /// # Errors
@@ -92,15 +86,13 @@ where
 /// Returns [`PatternError::InvalidPattern`] with every recorded error sorted
 /// by byte position when the pattern has bracket, range, or escape syntax
 /// errors.
-// Mirrors pkg/workflowpattern/workflow_pattern.go:38 @9ae6f10:
-// PatternToRegex, including Go's error positions and messages.
 pub fn pattern_to_regex(pattern: &str) -> Result<String, PatternError> {
     let bytes = pattern.as_bytes();
     let mut rpattern: Vec<u8> = Vec::with_capacity(bytes.len() + 2);
     rpattern.push(b'^');
     let mut pos = 0usize;
-    // Go stores errors in a map keyed by byte position and joins them in map
-    // order; sorting by position makes the message deterministic.
+    // Errors are keyed by byte position and sorted before joining so the
+    // message is deterministic.
     let mut errors: BTreeMap<usize, &'static str> = BTreeMap::new();
 
     while pos < bytes.len() {
@@ -222,7 +214,6 @@ pub fn pattern_to_regex(pattern: &str) -> Result<String, PatternError> {
 /// are applied in order; a positive match includes the path and a negative
 /// match excludes it again. The workflow is skipped only when no input path
 /// ends up included.
-// Mirrors pkg/workflowpattern/workflow_pattern.go:151 @9ae6f10: Skip.
 pub fn skip(sequence: &[WorkflowPattern], input: &[String], trace: &dyn TraceWriter) -> bool {
     if sequence.is_empty() {
         return false;
@@ -254,7 +245,6 @@ pub fn skip(sequence: &[WorkflowPattern], input: &[String], trace: &dyn TraceWri
 /// some pattern: a positive pattern must match, while a negative pattern
 /// matches when it does not match the path; the first ignoring pattern breaks
 /// out of the scan.
-// Mirrors pkg/workflowpattern/workflow_pattern.go:177 @9ae6f10: Filter.
 pub fn filter(sequence: &[WorkflowPattern], input: &[String], trace: &dyn TraceWriter) -> bool {
     if sequence.is_empty() {
         return false;
@@ -277,8 +267,8 @@ pub fn filter(sequence: &[WorkflowPattern], input: &[String], trace: &dyn TraceW
 
 /// Sink for pattern matching trace lines.
 ///
-/// Go's `TraceWriter.Info` takes a printf format and arguments; this port
-/// accepts the already formatted line so writers never parse format strings.
+/// Implementations receive the already formatted line so writers never parse
+/// format strings.
 pub trait TraceWriter {
     /// Records one trace line.
     fn info(&self, message: &str);
@@ -296,9 +286,9 @@ fn valid_char(low: u8, high: u8, test: u8) -> bool {
     test >= low && test <= high
 }
 
-// Go `regexp.QuoteMeta` escapes exactly these ASCII characters; Rust's
-// `regex::escape` also escapes characters such as `-`, `#`, and `~`, which
-// would change the generated regex text asserted by parity tests.
+// Escapes exactly these ASCII characters; `regex::escape` also escapes
+// characters such as `-`, `#`, and `~`, which would change the generated
+// regex text.
 fn push_quoted(output: &mut Vec<u8>, byte: u8) {
     if is_regex_meta(byte) {
         output.push(b'\\');

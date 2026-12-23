@@ -1,11 +1,10 @@
 //! Artifact and cache service lifecycle around a plan execution.
 //!
-//! Mirrors the service wiring in `cmd/root.go:682-710 @9ae6f10`: the artifact
-//! server starts when `ArtifactServerPath` is non-empty, the cache server
-//! starts unless `NoCacheServer` is set or `ACTIONS_CACHE_URL` is already
-//! provided, and both stop when the plan finishes (success, failure, or
-//! cancellation). Empty cache flags are passed through so the cache server
-//! resolves Go's defaults (`<home>/.cache/actcache` and the outbound IP).
+//! The artifact server starts when `ArtifactServerPath` is non-empty, the
+//! cache server starts unless `NoCacheServer` is set or `ACTIONS_CACHE_URL` is
+//! already provided, and both stop when the plan finishes (success, failure,
+//! or cancellation). Empty cache flags are passed through so the cache server
+//! resolves its defaults (`<home>/.cache/actcache` and the outbound IP).
 //! Dry runs start neither service. When the cache server starts, its
 //! `<external URL>/` is injected as `ACTIONS_CACHE_URL` for jobs.
 
@@ -71,8 +70,7 @@ impl RunningServices {
         Ok((services, None))
     }
 
-    /// Stops every running service, ignoring shutdown errors like Go's plan
-    /// finalizer.
+    /// Stops every running service, ignoring shutdown errors.
     pub(crate) async fn shutdown(mut self) {
         if let Some(mut cache) = self.cache.take() {
             let _ = cache.close().await;
@@ -163,8 +161,7 @@ mod tests {
         assert!(cache_url.is_none());
         services.shutdown().await;
 
-        // An empty ACTIONS_CACHE_URL is treated as unset, like Go
-        // cmd/root.go:686 `envs[cacheURLKey] == ""`.
+        // An empty ACTIONS_CACHE_URL is treated as unset.
         let dir = tempfile::tempdir().expect("tempdir");
         let config = Config {
             env: std::collections::BTreeMap::from([(

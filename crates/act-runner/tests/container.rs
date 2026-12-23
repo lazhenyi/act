@@ -1,10 +1,9 @@
 //! Container configuration and runner-path tests for S10.
 //!
-//! Pure helpers mirror Go `pkg/runner/run_context_test.go`
-//! (`TestRunContext_GetBindsAndMounts`, volume mount cases, network naming)
-//! and `pkg/runner/run_context.go` port/credential behavior at `9ae6f10`.
-//! Runner tests use a hand-written fake `ContainerRuntime` through the public
-//! `Runner::with_container_runtime` seam so no daemon is required.
+//! Pure helpers cover bind and volume mount resolution, network naming, and
+//! port/credential behavior. Runner tests use a hand-written fake
+//! `ContainerRuntime` through the public `Runner::with_container_runtime` seam
+//! so no daemon is required.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -80,8 +79,7 @@ fn job_with_container(volumes: &[&str]) -> act_workflow::workflow::Job {
     }
 }
 
-// Mirrors TestRunContext_GetBindsAndMounts (pkg/runner/run_context_test.go:234
-// @9ae6f10), plus the Linux bind/mount split.
+// Bind and mount resolution, including the Linux bind/mount split.
 #[test]
 fn go_test_get_binds_and_mounts() {
     let config = Config {
@@ -147,8 +145,7 @@ fn to_container_path_matches_platform_rules() {
     }
 }
 
-// Mirrors ContainerVolumeMountTest in
-// pkg/runner/run_context_test.go:295-337 @9ae6f10.
+// Container volume mount cases.
 #[test]
 fn go_test_container_volume_mounts() {
     let config = Config {
@@ -221,8 +218,7 @@ fn go_test_service_binds_and_mounts_and_socket_paths() {
     );
 }
 
-// Mirrors RunContext.networkName and jobContainerNetwork
-// (pkg/runner/run_context.go:101-109,392-398 @9ae6f10).
+// Network name selection and job container network mode.
 #[test]
 fn go_test_network_name_and_job_container_network_mode() {
     assert_eq!(

@@ -8,16 +8,16 @@ pub const HOST_PLATFORM_IMAGE: &str = "-self-hosted";
 /// Surrounding Unicode whitespace is ignored and the comparison matches
 /// Unicode simple case folding. The leading hyphen is part of the token.
 ///
-/// Mirrors `pkg/common/host_platform.go:14` @9ae6f10. The allowlist check for
-/// an untrusted project `.actrc` and the runner both call this so a spelling
-/// the runner treats as host mode cannot pass the allowlist.
+/// The allowlist check for an untrusted project `.actrc` and the runner both
+/// call this so a spelling the runner treats as host mode cannot pass the
+/// allowlist.
 pub fn is_host_platform(image: &str) -> bool {
     let trimmed = image.trim();
     let mut folded = String::with_capacity(trimmed.len());
     for ch in trimmed.chars() {
         match ch {
             // U+017F LATIN SMALL LETTER LONG S folds to ASCII 's' in Unicode
-            // simple case folding, matching Go's strings.EqualFold.
+            // simple case folding.
             '\u{017f}' => folded.push('s'),
             _ => folded.extend(ch.to_lowercase()),
         }

@@ -61,8 +61,7 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Reports whether the image exists locally for the requested platform.
     ///
-    /// Mirrors `ImageExistsLocally` in `pkg/container/docker_images.go @9ae6f10`: a
-    /// `None` platform matches any architecture, otherwise `os/arch` must match.
+    /// A `None` platform matches any architecture, otherwise `os/arch` must match.
     ///
     /// # Errors
     ///
@@ -80,8 +79,7 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Pulls an image, normalizing the reference and applying platform/auth.
     ///
-    /// Mirrors `NewDockerPullExecutor` in `pkg/container/docker_pull.go @9ae6f10`:
-    /// pulls with credentials, retries once without them on an `unauthorized`
+    /// Pulls with credentials, retries once without them on an `unauthorized`
     /// error, and reports stream errors from the daemon.
     ///
     /// # Errors
@@ -92,7 +90,7 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Ensures an image is present locally, pulling when needed.
     ///
-    /// Mirrors the `ForcePull` decision in `NewDockerPullExecutor`.
+    /// Pulls when `force` is set or the image is not present locally.
     ///
     /// # Errors
     ///
@@ -115,8 +113,7 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Removes an image from the local store.
     ///
-    /// Mirrors `RemoveImage` in `pkg/container/docker_images.go @9ae6f10`: a missing
-    /// image returns `Ok(false)` instead of an error.
+    /// A missing image returns `Ok(false)` instead of an error.
     ///
     /// # Errors
     ///
@@ -130,9 +127,7 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Builds an image from a tar build context.
     ///
-    /// Mirrors `NewDockerBuildExecutor` in `pkg/container/docker_build.go
-    /// @9ae6f10`. Runtimes without build support return an
-    /// [`ContainerError::InvalidArgument`].
+    /// Runtimes without build support return an [`ContainerError::InvalidArgument`].
     ///
     /// # Errors
     ///
@@ -171,8 +166,7 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Waits for a container to stop and returns its exit code.
     ///
-    /// Mirrors `wait` in `pkg/container/docker_run.go @9ae6f10` (condition
-    /// `not-running`). Cancelling `cancel` returns
+    /// Waits with condition `not-running`. Cancelling `cancel` returns
     /// [`ContainerError::Cancelled`].
     ///
     /// # Errors
@@ -226,9 +220,8 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Creates the destination directory then extracts `archive` into it.
     ///
-    /// Mirrors `CopyTarStream` in `pkg/container/docker_run.go @9ae6f10`: a directory
-    /// entry tar is uploaded to `/` before the content archive is uploaded to
-    /// `destination`.
+    /// A directory entry tar is uploaded to `/` before the content archive is
+    /// uploaded to `destination`.
     ///
     /// # Errors
     ///
@@ -247,8 +240,6 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Builds a tar archive from entries and uploads it to `destination`.
     ///
-    /// Mirrors `Copy`/`copyContent` in `pkg/container/docker_run.go @9ae6f10`.
-    ///
     /// # Errors
     ///
     /// Propagates archive construction and upload errors.
@@ -264,9 +255,9 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Runs a command inside a running container and streams its output.
     ///
-    /// Mirrors `exec` in `pkg/container/docker_run.go @9ae6f10`: create the exec,
-    /// attach stdout/stderr, wait for the stream to close, inspect the exit
-    /// code. Cancelling `cancel` returns [`ContainerError::Cancelled`].
+    /// Creates the exec, attaches stdout/stderr, waits for the stream to close,
+    /// and inspects the exit code. Cancelling `cancel` returns
+    /// [`ContainerError::Cancelled`].
     ///
     /// # Errors
     ///
@@ -300,8 +291,8 @@ pub trait ContainerRuntime: Send + Sync {
     /// Returns [`ContainerError::Daemon`] for daemon failures.
     async fn list_containers(&self, all: bool) -> Result<Vec<ContainerSummary>, ContainerError>;
 
-    /// Finds a container by name, mirroring `find` in
-    /// `pkg/container/docker_run.go @9ae6f10` (all containers, leading `/` stripped).
+    /// Finds a container by name across all containers, stripping a leading `/`
+    /// from listed names.
     ///
     /// # Errors
     ///
@@ -320,8 +311,7 @@ pub trait ContainerRuntime: Send + Sync {
         Ok(None)
     }
 
-    /// Ensures a bridge network exists, mirroring
-    /// `NewDockerNetworkCreateExecutor` in `pkg/container/docker_network.go @9ae6f10`.
+    /// Ensures a bridge network exists.
     ///
     /// # Errors
     ///
@@ -330,16 +320,12 @@ pub trait ContainerRuntime: Send + Sync {
 
     /// Removes networks with `name` that have no active endpoints.
     ///
-    /// Mirrors `NewDockerNetworkRemoveExecutor` in
-    /// `pkg/container/docker_network.go @9ae6f10`.
-    ///
     /// # Errors
     ///
     /// Returns [`ContainerError::Daemon`] for daemon failures.
     async fn remove_network(&self, name: &NetworkName) -> Result<(), ContainerError>;
 
-    /// Removes a volume if it exists, mirroring
-    /// `NewDockerVolumeRemoveExecutor` in `pkg/container/docker_volume.go @9ae6f10`.
+    /// Removes a volume if it exists.
     ///
     /// # Errors
     ///

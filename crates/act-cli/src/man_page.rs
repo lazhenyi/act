@@ -1,11 +1,9 @@
-//! `--man-page` generator mirroring cobra's `doc.GenMan` output.
+//! Roff man-page generator for the fixed `act` command.
 //!
-//! Cobra builds a small Markdown document from the command metadata and flag
-//! set and renders it with `go-md2man`. This module reproduces the rendered
-//! roff bytes for the fixed `act` command (`cmd/root.go:252-262` @9ae6f10):
-//! `.nh`/`.TH` header, NAME/SYNOPSIS/DESCRIPTION/OPTIONS/HISTORY sections,
-//! bold flag names, Go `%q` defaults with roff escaping, and `SOURCE_DATE_EPOCH`
-//! support from `cobra/doc/man_docs.go:fillHeader`.
+//! The generated page contains an `.nh`/`.TH` header, NAME, SYNOPSIS,
+//! DESCRIPTION, OPTIONS, and HISTORY sections, bold flag names, quoted
+//! defaults with roff escaping, and a HISTORY date controlled by
+//! `SOURCE_DATE_EPOCH`.
 
 use chrono::{Datelike, Local, TimeZone};
 
@@ -59,7 +57,7 @@ fn month_name(month: u32) -> &'static str {
         .unwrap_or("Jan")
 }
 
-// Mirrors go-md2man's inline code rendering: backtick spans become bold.
+// Renders inline code in backticks as bold roff spans.
 fn roff_inline(text: &str) -> String {
     let mut out = String::new();
     let mut in_code = false;
@@ -79,8 +77,8 @@ fn roff_description(text: &str) -> String {
     text.replace('\\', "\\\\")
 }
 
-// Mirrors Go man output for string defaults: go-md2man escapes `\\.` by
-// inserting `\&` before the dot so roff never sees an escaped-dot sequence.
+// In string defaults, breaks up an escaped dot with `\&` so roff never treats
+// it as an escaped-dot sequence.
 fn roff_string_default(value: &str) -> String {
     let quoted = go_quote(value);
     quoted.replace("\\.", "\\\\&.")

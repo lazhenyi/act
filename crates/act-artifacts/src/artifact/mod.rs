@@ -1,11 +1,10 @@
 //! GitHub Actions artifact server: v3 upload/download routes and the v4
 //! Twirp-style JSON API.
 //!
-//! Mirrors `pkg/artifacts/server.go`, `artifacts_v4.go`, and `bind.go`
-//! @9ae6f10. Every route except the v4 signed upload/download URLs requires
-//! the runtime bearer token; the token's run id must match the run named by
-//! the URL or request body. Storage is rooted at the configured directory so
-//! a symlink cannot redirect a request outside it.
+//! Every route except the v4 signed upload/download URLs requires the runtime
+//! bearer token; the token's run id must match the run named by the URL or
+//! request body. Storage is rooted at the configured directory so a symlink
+//! cannot redirect a request outside it.
 
 pub(crate) mod query;
 mod v3;
@@ -38,9 +37,6 @@ pub(crate) use query::{
 };
 
 /// Base path of the v4 artifact service RPCs.
-///
-/// Mirrors `ArtifactV4RouteBase` (`pkg/artifacts/artifacts_v4.go:107
-/// @9ae6f10`).
 pub const V4_ROUTE_BASE: &str = "/twirp/github.actions.results.api.v1.ArtifactService";
 
 /// Content type stored for v4 artifact archives.
@@ -90,10 +86,8 @@ pub(crate) struct ArtifactState {
 }
 
 impl ArtifactState {
-    /// Builds a signature over the length-prefixed signed-URL fields.
-    ///
-    /// Mirrors `buildSignature` (`pkg/artifacts/artifacts_v4.go:227-236
-    /// @9ae6f10`).
+    /// Builds an HMAC-SHA256 signature over the length-prefixed signed-URL
+    /// fields.
     pub(crate) fn build_signature(
         &self,
         endpoint: &str,
@@ -211,8 +205,6 @@ impl Drop for ArtifactServer {
 
 /// Generates a random 32-byte artifact server auth key.
 ///
-/// Mirrors `NewAuthKey` (`pkg/artifacts/server.go:568-575 @9ae6f10`).
-///
 /// # Errors
 ///
 /// Returns [`ArtifactError::AuthKey`] when the OS random source fails.
@@ -230,7 +222,7 @@ fn new_signing_key() -> Result<Vec<u8>, ArtifactError> {
     Ok(key)
 }
 
-/// Returns the Go `runtime.GOOS` name for the current platform.
+/// Returns the current platform's OS name, mapping `macos` to `darwin`.
 #[must_use]
 pub fn current_goos() -> &'static str {
     match std::env::consts::OS {
@@ -241,11 +233,10 @@ pub fn current_goos() -> &'static str {
 
 /// Chooses the artifact server bind address.
 ///
-/// Mirrors `ListenAddress` (`pkg/artifacts/bind.go:13-24 @9ae6f10`): an
-/// explicitly requested address wins; otherwise Linux jobs sharing the host
+/// An explicitly requested address wins; otherwise Linux jobs sharing the host
 /// network namespace without service containers bind loopback, and every other
 /// setup binds the machine's outbound address so bridge-networked containers
-/// can reach it.
+/// can reach it, falling back to loopback when no outbound address resolves.
 #[must_use]
 pub fn listen_address(
     goos: &str,
@@ -349,8 +340,6 @@ pub(crate) fn reject_path() -> Response {
 }
 
 /// Reports whether `run_id` names a single directory below the artifact root.
-///
-/// Mirrors `isValidRunID` (`pkg/artifacts/server.go:155-158 @9ae6f10`).
 pub(crate) fn is_valid_run_id(run_id: &str) -> bool {
     !run_id.is_empty()
         && run_id != "."
@@ -359,14 +348,12 @@ pub(crate) fn is_valid_run_id(run_id: &str) -> bool {
         && !run_id.contains('\\')
 }
 
-/// Mirrors `validArtifactName` (`pkg/artifacts/server.go:160-162 @9ae6f10`).
+/// Reports whether `name` is a valid artifact name.
 pub(crate) fn valid_artifact_name(name: &str) -> bool {
     is_valid_run_id(name)
 }
 
 /// Extracts the run id named by a request URL path.
-///
-/// Mirrors `runIDFromURLPath` (`pkg/artifacts/server.go:450-471 @9ae6f10`).
 pub(crate) fn run_id_from_url_path(path: &str) -> Option<String> {
     if let Some(rest) = path.strip_prefix("/_apis/pipelines/workflows/") {
         let (id, _) = rest.split_once('/')?;
@@ -387,8 +374,6 @@ pub(crate) fn run_id_from_url_path(path: &str) -> Option<String> {
 }
 
 /// Reports whether `path` is a v4 RPC whose body carries a workflow run id.
-///
-/// Mirrors `isV4RPC` (`pkg/artifacts/server.go:438-448 @9ae6f10`).
 pub(crate) fn is_v4_rpc(path: &str) -> bool {
     let Some(rest) = path.strip_prefix(V4_ROUTE_BASE) else {
         return false;
@@ -408,10 +393,9 @@ pub(crate) fn is_v4_rpc(path: &str) -> bool {
 
 /// Extracts `workflowRunBackendId` from a JSON body.
 ///
-/// Mirrors `workflowRunIDFromBody` (`pkg/artifacts/server.go:477-497
-/// @9ae6f10`): invalid JSON or empty bodies are not an authorization failure
-/// here; the handler rejects them later. Both protobuf JSON names are
-/// accepted, in the same precedence order as Go.
+/// Invalid JSON or empty bodies are not an authorization failure here; the
+/// handler rejects them later. Both protobuf JSON names are accepted, with
+/// `workflowRunBackendId` checked before `workflow_run_backend_id`.
 pub(crate) fn workflow_run_id_from_body(body: &[u8]) -> Option<String> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return None;
@@ -503,7 +487,7 @@ pub(crate) fn append_suffix(path: &std::path::Path, suffix: &str) -> std::path::
     }
 }
 
-/// Encodes bytes with padded URL-safe base64, mirroring Go `base64.URLEncoding`.
+/// Encodes bytes with padded URL-safe base64.
 pub(crate) fn base64_url_encode(input: &[u8]) -> String {
     URL_SAFE.encode(input)
 }
@@ -513,10 +497,9 @@ pub(crate) fn base64_url_decode(input: &str) -> Option<Vec<u8>> {
     URL_SAFE.decode(input.as_bytes()).ok()
 }
 
-/// Parses a `Host` header into a bare authority.
+/// Reports whether `host` is a valid bare authority for a signed URL.
 ///
-/// Mirrors `signedURLHost` (`pkg/artifacts/artifacts_v4.go:241-250 @9ae6f10`)
-/// by validating the authority with the same rules the HTTP URI parser uses.
+/// Validates the authority with the same rules the HTTP URI parser uses.
 pub(crate) fn valid_signed_url_host(host: &str) -> bool {
     if host.is_empty() {
         return false;

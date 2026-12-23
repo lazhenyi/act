@@ -1,4 +1,4 @@
-//! Workflow parser integration tests ported from pkg/model/workflow_test.go.
+//! Workflow parser integration tests.
 
 use act_workflow::RawValue;
 use act_workflow::workflow::{JobType, Permissions, Step, StepType, parse_workflow};
@@ -12,7 +12,6 @@ fn fixture(relative: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
 }
 
-// Mirrors pkg/model/workflow_test.go:12 @9ae6f10 TestReadWorkflow_StringEvent
 #[test]
 fn read_workflow_string_event() {
     let yaml = r"
@@ -31,7 +30,6 @@ jobs:
     assert!(events.contains(&"push".to_owned()));
 }
 
-// Mirrors pkg/model/workflow_test.go:31 @9ae6f10 TestReadWorkflow_ListEvent
 #[test]
 fn read_workflow_list_event() {
     let yaml = r"
@@ -51,7 +49,6 @@ jobs:
     assert!(events.contains(&"pull_request".to_owned()));
 }
 
-// Mirrors pkg/model/workflow_test.go:51 @9ae6f10 TestReadWorkflow_MapEvent
 #[test]
 fn read_workflow_map_event() {
     let yaml = r"
@@ -77,7 +74,6 @@ jobs:
     assert!(events.contains(&"pull_request".to_owned()));
 }
 
-// Mirrors pkg/model/workflow_test.go:76 @9ae6f10 TestReadWorkflow_RunsOnLabels
 #[test]
 fn read_workflow_runs_on_labels() {
     let yaml = r"
@@ -97,7 +93,6 @@ jobs:
     );
 }
 
-// Mirrors pkg/model/workflow_test.go:93 @9ae6f10 TestReadWorkflow_RunsOnLabelsWithGroup
 #[test]
 fn read_workflow_runs_on_labels_with_group() {
     let yaml = r"
@@ -118,7 +113,6 @@ jobs:
     );
 }
 
-// Mirrors pkg/model/workflow_test.go:111 @9ae6f10 TestReadWorkflow_StringContainer
 #[test]
 fn read_workflow_string_container() {
     let yaml = r"
@@ -148,7 +142,6 @@ jobs:
     assert!(second.env["foo"].contains("bar"));
 }
 
-// Mirrors pkg/model/workflow_test.go:139 @9ae6f10 TestReadWorkflow_ObjectContainer
 #[test]
 fn read_workflow_object_container() {
     let yaml = r"
@@ -193,7 +186,6 @@ jobs:
     assert_eq!(actual, expected);
 }
 
-// Mirrors pkg/model/workflow_test.go:178 @9ae6f10 TestReadWorkflow_JobTypes
 #[test]
 fn read_workflow_job_types() {
     let yaml = r"
@@ -243,7 +235,6 @@ jobs:
     );
 }
 
-// Mirrors pkg/model/workflow_test.go:228 @9ae6f10 TestReadWorkflow_JobTypes_InvalidPath
 #[test]
 fn read_workflow_job_types_invalid_path() {
     let yaml = r"
@@ -279,7 +270,6 @@ jobs:
     }
 }
 
-// Mirrors pkg/model/workflow_test.go:264 @9ae6f10 TestReadWorkflow_StepsTypes
 #[test]
 fn read_workflow_steps_types() {
     let yaml = r"
@@ -304,7 +294,6 @@ jobs:
     assert!(parse_workflow(yaml, false).is_err());
 }
 
-// Mirrors pkg/model/workflow_test.go:290 @9ae6f10 TestReadWorkflow_JobOutputs
 #[test]
 fn read_workflow_job_outputs() {
     let yaml = r#"
@@ -348,7 +337,6 @@ jobs:
     );
 }
 
-// Mirrors pkg/model/workflow_test.go:331 @9ae6f10 TestReadWorkflow_Strategy
 #[test]
 fn read_workflow_strategy() {
     let yaml = fixture("strategy/push.yml");
@@ -443,7 +431,6 @@ fn scalar(entry: &BTreeMap<String, RawValue>, key: &str) -> String {
     }
 }
 
-// Mirrors pkg/model/workflow_test.go:398 @9ae6f10 TestMatrixOnlyIncludes
 #[test]
 fn matrix_only_includes() {
     let yaml = r"
@@ -474,7 +461,6 @@ jobs:
     assert_eq!(matrixes[1]["b"], RawValue::String("4".into()));
 }
 
-// Mirrors pkg/model/workflow_test.go:424 @9ae6f10 TestStep_ShellCommand
 #[test]
 fn step_shell_command() {
     let tests = [
@@ -494,7 +480,6 @@ fn step_shell_command() {
     }
 }
 
-// Mirrors pkg/model/workflow_test.go:444 @9ae6f10 TestReadWorkflow_WorkflowDispatchConfig
 #[test]
 fn read_workflow_workflow_dispatch_config() {
     let yaml = "name: local-action-docker-url";
@@ -558,7 +543,6 @@ fn read_workflow_workflow_dispatch_config() {
     assert_eq!(input.input_type, "choice");
 }
 
-// Mirrors pkg/model/workflow_test.go:548 @9ae6f10 TestReadWorkflow_InvalidStringEvent
 #[test]
 fn read_workflow_invalid_string_event() {
     let yaml = r"
@@ -575,7 +559,6 @@ jobs:
     assert!(parse_workflow(yaml, false).is_ok());
 }
 
-// Mirrors pkg/model/workflow_test.go:564 @9ae6f10 TestReadWorkflow_AnchorStrict
 #[test]
 fn read_workflow_anchor_strict() {
     let yaml = r"
@@ -598,7 +581,6 @@ jobs:
     }
 }
 
-// Mirrors pkg/model/workflow_test.go:588 @9ae6f10 TestReadWorkflow_Anchor
 #[test]
 fn read_workflow_anchor() {
     let yaml = r"
@@ -683,9 +665,8 @@ jobs:
     }
 }
 
-// Mirrors the layering of pkg/model/planner_test.go:17 @9ae6f10 TestPlanner:
-// ReadWorkflow parses these fixtures, and the planner-facing
-// Workflow::validate_job_names reproduces validateJobName's errors.
+// The parser accepts these fixtures, and the planner-facing
+// `Workflow::validate_job_names` enforces job-name validation.
 #[test]
 fn fixture_job_id_validation_is_planner_facing() {
     let invalid_one = fixture("invalid-job-name/invalid-1.yml");
@@ -721,9 +702,8 @@ fn fixture_job_id_validation_is_planner_facing() {
     }
 }
 
-// Mirrors pkg/model/workflow.go:726 @9ae6f10 GetJob: explicit `if: null` has
-// yaml.Node.Value "null" and must not receive the missing-if `success()`
-// default, while the Rust RawValue stays `Null`.
+// Explicit `if: null` has YAML text "null" and must not receive the
+// missing-if `success()` default, while the `RawValue` stays `Null`.
 #[test]
 fn job_if_presence_distinguishes_missing_and_explicit_null() {
     let missing_yaml =
@@ -1020,8 +1000,8 @@ jobs:
       TOKEN: ${{ secrets.SOURCE_TOKEN }}
 "#;
     let workflow = parse_workflow(yaml, true).expect("workflow_call secrets validate");
-    // Go's model does not decode workflow_call.secrets; schema validation is
-    // the only consumer, matching WorkflowCall in pkg/model/workflow.go.
+    // `workflow_call.secrets` is not decoded into the model; schema validation
+    // is the only consumer.
     assert!(workflow.workflow_call_config().inputs.is_empty());
     assert!(workflow.workflow_call_config().outputs.is_empty());
     let call = &workflow.jobs["call"];

@@ -1,8 +1,7 @@
-//! Regression tests for empty cache-server CLI flags: Go `StartHandler`
-//! resolves an empty path to `<home>/.cache/actcache` and an empty bind
-//! address to the outbound IP, and `cmd/root.go:686-692` starts the server and
-//! injects `ACTIONS_CACHE_URL` unless `--no-cache-server` or the variable is
-//! already set.
+//! Regression tests for empty cache-server CLI flags: an empty path resolves
+//! to `<home>/.cache/actcache` and an empty bind address to the outbound IP,
+//! and the server is started with `ACTIONS_CACHE_URL` injected unless
+//! `--no-cache-server` is set or the variable is already present.
 
 use std::path::Path;
 use std::process::Command;
@@ -88,7 +87,7 @@ fn empty_cache_flags_start_server_with_go_defaults_and_inject_url() {
     assert_eq!(token.len(), 32, "url={url}");
     assert!(token.chars().all(|ch| ch.is_ascii_hexdigit()), "url={url}");
 
-    // Empty --cache-server-path uses Go's <home>/.cache/actcache default.
+    // Empty --cache-server-path uses the <home>/.cache/actcache default.
     assert!(
         home.join(".cache").join("actcache").join("cache").is_dir(),
         "default cache directory missing under {home:?}"

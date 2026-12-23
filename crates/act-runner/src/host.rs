@@ -1,10 +1,9 @@
 //! Host execution environment scratch directories and file layout.
 //!
-//! Mirrors the host branch of `RunContext.startContainer`
-//! (`startHostEnvironment` in `pkg/runner/run_context.go:189-245 @9ae6f10`)
-//! and the filesystem operations of `HostEnvironment`
-//! (`pkg/container/host_environment.go @9ae6f10`). Container management is
-//! intentionally absent: S08 executes steps directly on the host.
+//! Creates a per-job scratch directory tree and provides the filesystem
+//! operations used when running steps directly on the host. Container
+//! management is intentionally absent: S08 executes steps directly on the
+//! host.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -42,9 +41,9 @@ pub struct StepFiles {
 
 /// Host-mode scratch environment for one job execution.
 ///
-/// Layout mirrors Go's `HostEnvironment` created by `startHostEnvironment`:
-/// a random run directory containing `act/` (runner files), `hostexecutor/`
-/// (command working directory), and `tmp/`, plus a shared `tool_cache`.
+/// Creates a random run directory containing `act/` (runner files),
+/// `hostexecutor/` (command working directory), and `tmp/`, plus a shared
+/// `tool_cache`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostEnvironment {
     /// Run directory removed on cleanup.
@@ -73,8 +72,7 @@ impl HostEnvironment {
         } else {
             PathBuf::from(cache_dir)
         };
-        // Mirrors startHostEnvironment (pkg/runner/run_context.go:205-215
-        // @9ae6f10): every scratch directory is created with MkdirAll, so a
+        // Every scratch directory is created with `create_dir_all`, so a
         // missing --action-cache-path parent must be created here.
         fs::create_dir_all(&base)?;
         let nanos = SystemTime::now()
@@ -84,9 +82,7 @@ impl HostEnvironment {
         let sequence = NEXT_RUN_ID.fetch_add(1, Ordering::Relaxed);
         let mut attempt = 0u64;
         let root = loop {
-            // Mirrors `startHostEnvironment`
-            // (pkg/runner/run_context.go:201-204 @9ae6f10): 8 random bytes
-            // rendered as 16 lowercase hex characters under the action cache.
+            // Rendered as 16 lowercase hex characters under the action cache.
             let mut state = nanos
                 ^ (u64::from(std::process::id()) << 32)
                 ^ sequence
@@ -124,9 +120,6 @@ impl HostEnvironment {
     }
 
     /// Returns the act path with Windows separators normalized to `/`.
-    ///
-    /// Mirrors `HostEnvironment.GetActPath`
-    /// (`pkg/container/host_environment.go:412-418 @9ae6f10`).
     #[must_use]
     pub fn act_path_string(&self) -> String {
         let text = self.act_path.to_string_lossy().into_owned();
@@ -139,10 +132,8 @@ impl HostEnvironment {
 
     /// Maps a configured path to its container-equivalent host path.
     ///
-    /// Mirrors `HostEnvironment.ToContainerPath`
-    /// (`pkg/container/host_environment.go:404-411 @9ae6f10`): the configured
-    /// workdir maps to the hostexecutor scratch directory; any other path is
-    /// returned unchanged.
+    /// The configured workdir maps to the hostexecutor scratch directory; any
+    /// other path is returned unchanged.
     #[must_use]
     pub fn to_container_path(&self, path: &str) -> String {
         if clean_lexical(&self.workdir) == clean_lexical(path) {
@@ -152,11 +143,8 @@ impl HostEnvironment {
         }
     }
 
-    /// Returns the `runner` context values for a host job.
-    ///
-    /// Mirrors `HostEnvironment.GetRunnerContext`
-    /// (`pkg/container/host_environment.go:465-472 @9ae6f10`) plus the Go
-    /// OS/architecture display mappings.
+    /// Returns the `runner` context values for a host job, including OS and
+    /// architecture display mappings.
     #[must_use]
     pub fn runner_context(&self) -> BTreeMap<String, String> {
         let os = match std::env::consts::OS {
@@ -188,9 +176,6 @@ impl HostEnvironment {
     /// Creates the job-level runner files (`workflow/event.json`,
     /// `workflow/envs.txt`).
     ///
-    /// Mirrors the `Copy` call in `startHostEnvironment`
-    /// (`pkg/runner/run_context.go:237-244 @9ae6f10`).
-    ///
     /// # Errors
     ///
     /// Returns the underlying I/O error when the files cannot be written.
@@ -203,9 +188,6 @@ impl HostEnvironment {
     }
 
     /// Creates (truncating) the five per-step runner command files.
-    ///
-    /// Mirrors the file entries copied before every step in `step.go:165-195
-    /// @9ae6f10`.
     ///
     /// # Errors
     ///
@@ -269,9 +251,6 @@ impl HostEnvironment {
 
     /// Extracts a tar archive into `dest`, replacing any existing entry.
     ///
-    /// Mirrors `HostEnvironment.CopyTarStream`
-    /// (`pkg/container/host_environment.go:78-103 @9ae6f10`).
-    ///
     /// # Errors
     ///
     /// Returns the underlying I/O or archive error.
@@ -286,7 +265,7 @@ impl HostEnvironment {
     }
 
     /// Builds a tar archive rooted at `src` without a top-level directory
-    /// entry, like Go's `HostEnvironment.GetContainerArchive`.
+    /// entry.
     ///
     /// # Errors
     ///
@@ -323,11 +302,6 @@ impl HostEnvironment {
 
 /// Builds a tar archive of `src` with entries relative to `src` and no
 /// top-level directory entry.
-///
-/// Mirrors the archive layout produced by `containerReference.CopyDir`
-/// (`pkg/container/docker_run.go:755-800 @9ae6f10`) and `HostEnvironment`
-/// `GetContainerArchive` (`pkg/container/host_environment.go:122-170
-/// @9ae6f10`).
 ///
 /// # Errors
 ///
@@ -407,8 +381,7 @@ mod tests {
     use super::{HostEnvironment, archive_directory};
     use std::fs;
 
-    // Mirrors startHostEnvironment's MkdirAll behavior
-    // (pkg/runner/run_context.go:205-215 @9ae6f10).
+    // Missing --action-cache-path parent directories are created.
     #[test]
     fn creates_missing_action_cache_parent_directory() {
         let dir = tempfile::tempdir().expect("tempdir");

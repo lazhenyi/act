@@ -1,4 +1,4 @@
-//! Parity tests for the pure planner port of `pkg/model/planner.go`.
+//! Tests for the pure workflow planner.
 
 use act_workflow::planner::{Plan, PlannerError, Run, Stage, WorkflowPlanner, create_stages};
 use act_workflow::{Job, RawValue, Workflow, parse_workflow};
@@ -64,8 +64,7 @@ fn run(workflow: &Arc<Workflow>, job_id: &str) -> Run {
     }
 }
 
-// Mirrors pkg/model/planner_test.go:43 @9ae6f10 TestWorkflow: a valid job id
-// yields stages without error.
+// A valid job id yields stages without error.
 #[test]
 fn go_test_workflow_create_stages_valid_job() {
     let mut workflow = Workflow::default();
@@ -363,8 +362,8 @@ fn get_events_preserves_go_overlap_quirk_and_sorts() {
     add_job(&mut third, "c", job("c", &[]));
     let planner = WorkflowPlanner::new(vec![first, second, third]);
 
-    // Go's GetEvents appends a workflow's events only when none already
-    // exist; `workflow_dispatch` is therefore omitted from the list.
+    // A workflow's events are appended only when none already exist;
+    // `workflow_dispatch` is therefore omitted from the list.
     assert_eq!(
         planner.get_events(),
         vec![
@@ -443,9 +442,8 @@ fn yaml_with_job_if(if_line: Option<&str>) -> String {
     )
 }
 
-// Captured from a Go oracle probe of Workflow.GetJob and Run.Job().If:
-// accepted forms keep their yaml.Node.Value, while only a missing `if`
-// (Value "") receives the `success()` default.
+// Accepted `if` forms keep their YAML text, while only a missing `if`
+// (empty text) receives the `success()` default.
 struct IfCase {
     label: &'static str,
     if_line: Option<&'static str>,

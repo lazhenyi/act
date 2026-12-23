@@ -1,7 +1,6 @@
-//! Port of `pkg/model/github_context_test.go` at `9ae6f10`.
+//! Tests for `GithubContext` population.
 //!
-//! Git lookups are injected through `GitInfo`, mirroring the package-level
-//! `findGitRef`/`findGitRevision` stubs in the Go test.
+//! Git lookups are injected through `GitInfo`; tests supply deterministic stubs.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -124,8 +123,8 @@ fn go_test_set_ref_table_cases() {
         );
     }
 
-    // Even when git provides the ref, Go still records the default branch in
-    // the event payload (`withDefaultBranch` runs inside the empty-ref branch).
+    // Even when git provides the ref, the default branch is still recorded in
+    // the event payload (inside the empty-ref branch).
     let mut ghc = GithubContext {
         event_name: "no-event".to_owned(),
         base_ref: "master".to_owned(),

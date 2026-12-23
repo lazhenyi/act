@@ -1,5 +1,4 @@
-//! Go `pkg/runner/command_test.go` and `env_file_command_test.go` port plus
-//! runner file-command parsing tests.
+//! Workflow command parsing and runner file-command tests.
 
 #![allow(clippy::field_reassign_with_default)]
 
@@ -42,7 +41,6 @@ fn logger_with(sink: &Arc<RecordingSink>, job: &str) -> RunLogger {
     RunLogger::new(Some(sink.clone())).with_job(job.to_owned(), job.to_owned(), None, false)
 }
 
-// Mirrors TestSetEnv (pkg/runner/command_test.go:17-26 @9ae6f10).
 #[test]
 fn go_test_set_env() {
     let mut rc = RunContext::default();
@@ -59,7 +57,6 @@ fn go_test_set_env() {
     );
 }
 
-// Mirrors TestSetEnvBlocked (pkg/runner/command_test.go:28-36 @9ae6f10).
 #[test]
 fn go_test_set_env_blocked() {
     let mut rc = RunContext::default();
@@ -75,7 +72,6 @@ fn go_test_set_env_blocked() {
     assert_eq!(value, "");
 }
 
-// Mirrors TestSetOutput (pkg/runner/command_test.go:38-66 @9ae6f10).
 #[test]
 fn go_test_set_output() {
     let mut rc = RunContext::default();
@@ -123,7 +119,6 @@ fn go_test_set_output() {
     );
 }
 
-// Mirrors TestAddpath (pkg/runner/command_test.go:68-80 @9ae6f10).
 #[test]
 fn go_test_addpath() {
     let mut rc = RunContext::default();
@@ -139,7 +134,6 @@ fn go_test_addpath() {
     assert_eq!(rc.extra_path[0], "/boo");
 }
 
-// Mirrors TestAddPathBlocked (pkg/runner/command_test.go:82-90 @9ae6f10).
 #[test]
 fn go_test_add_path_blocked() {
     let mut rc = RunContext::default();
@@ -149,7 +143,6 @@ fn go_test_add_path_blocked() {
     assert!(rc.extra_path.is_empty());
 }
 
-// Mirrors TestStopCommands (pkg/runner/command_test.go:92-116 @9ae6f10).
 #[test]
 fn go_test_stop_commands() {
     let sink = Arc::new(RecordingSink::default());
@@ -174,7 +167,6 @@ fn go_test_stop_commands() {
     );
 }
 
-// Mirrors TestAddpathADO (pkg/runner/command_test.go:118-130 @9ae6f10).
 #[test]
 fn go_test_addpath_ado() {
     let mut rc = RunContext::default();
@@ -190,7 +182,6 @@ fn go_test_addpath_ado() {
     assert_eq!(rc.extra_path[0], "/boo");
 }
 
-// Mirrors TestAddmask (pkg/runner/command_test.go:132-145 @9ae6f10).
 #[test]
 fn go_test_addmask() {
     let sink = Arc::new(RecordingSink::default());
@@ -204,7 +195,6 @@ fn go_test_addmask() {
     assert_eq!(rc.masks.snapshot(), vec!["my-secret-value".to_owned()]);
 }
 
-// Mirrors TestAddmaskUsemask (pkg/runner/command_test.go:174-199 @9ae6f10).
 #[test]
 fn go_test_addmask_use_mask() {
     let sink = Arc::new(RecordingSink::default());
@@ -234,7 +224,6 @@ fn go_test_addmask_use_mask() {
     );
 }
 
-// Mirrors TestSaveState (pkg/runner/command_test.go:201-213 @9ae6f10).
 #[test]
 fn go_test_save_state() {
     let mut rc = RunContext::default();
@@ -249,8 +238,6 @@ fn go_test_save_state() {
     assert_eq!(rc.intra_action_state["step"]["state-name"], "state-value");
 }
 
-// Mirrors TestGithubEnvFileRejectsNodeOptions
-// (pkg/runner/env_file_command_test.go:14-32 @9ae6f10).
 #[test]
 fn go_test_github_env_file_rejects_node_options() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -280,8 +267,6 @@ fn go_test_github_env_file_rejects_node_options() {
     assert!(!env.contains_key("node_options"));
 }
 
-// Mirrors TestSetEnvCommandRejectsNodeOptions
-// (pkg/runner/env_file_command_test.go:34-42 @9ae6f10).
 #[test]
 fn go_test_set_env_command_rejects_node_options() {
     let mut rc = RunContext::default();

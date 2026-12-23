@@ -53,10 +53,8 @@ where
 
 /// Returns the base directory for user configuration files.
 ///
-/// Mirrors `adrg/xdg` base directory selection (`paths_windows.go`,
-/// `paths_unix.go`, `paths_darwin.go`) used by `xdg.ConfigFile("act/actrc")`
-/// in `cmd/root.go:148` @9ae6f10. An absolute `XDG_CONFIG_HOME` wins on every
-/// platform; relative values are ignored as required by the XDG spec.
+/// An absolute `XDG_CONFIG_HOME` wins on every platform; relative values are
+/// ignored as required by the XDG spec.
 pub fn config_home_dir<F>(os: PlatformOs, home: &Path, lookup: &F) -> PathBuf
 where
     F: Fn(&str) -> Option<String> + ?Sized,
@@ -79,8 +77,8 @@ where
 
 /// Returns the base cache directory used by `act` defaults.
 ///
-/// Mirrors `cmd/dir.go:22-26` @9ae6f10: `XDG_CACHE_HOME` when non-empty,
-/// otherwise `~/.cache`, including on Windows.
+/// Uses `XDG_CACHE_HOME` when non-empty, otherwise `~/.cache`, including on
+/// Windows.
 pub fn cache_home_dir<F>(home: &Path, lookup: &F) -> PathBuf
 where
     F: Fn(&str) -> Option<String> + ?Sized,
@@ -93,10 +91,9 @@ where
 
 /// Returns configuration file locations in load order.
 ///
-/// The order matches `cmd/root.go:140-155` @9ae6f10: XDG config file, the
-/// `.actrc` in the home directory, and the `.actrc` in the invocation
-/// directory. When no platform config home can be resolved, the XDG slot
-/// falls back to the home file.
+/// The order is the XDG config file, the `.actrc` in the home directory, and
+/// the `.actrc` in the invocation directory. When no platform config home can
+/// be resolved, the XDG slot falls back to the home file.
 pub fn config_locations(home: &Path, config_home: Option<&Path>) -> [PathBuf; 3] {
     let home_file = home.join(".actrc");
     let spec_file = match config_home {

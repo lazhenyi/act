@@ -1,10 +1,8 @@
-//! Port of the go-git v5 gitignore pattern matcher used by `hashFiles`.
+//! Gitignore pattern matcher used by `hashFiles`.
 //!
-//! Mirrors `plumbing/format/gitignore/{pattern.go,matcher.go}` from
-//! `github.com/go-git/go-git/v5@v5.19.2`, which `pkg/exprparser/functions.go`
-//! uses. Only what `hashFiles` needs is kept: domains are always empty,
-//! patterns come from expression arguments rather than `.gitignore` files, and
-//! path elements are already split on `/`.
+//! Only what `hashFiles` needs is kept: patterns come from expression
+//! arguments rather than `.gitignore` files, and path elements are already
+//! split on `/`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MatchResult {
@@ -23,7 +21,7 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
-    /// Mirrors `gitignore.ParsePattern(pattern, nil)`.
+    /// Parses one gitignore pattern.
     pub(crate) fn parse(raw: &str) -> Self {
         let mut text = raw;
         let mut inclusion = false;
@@ -32,7 +30,7 @@ impl Pattern {
             text = rest;
         }
 
-        // Go: if !strings.HasSuffix(p, "\\ ") { p = strings.TrimRight(p, " ") }
+        // Keep a trailing escaped space; otherwise trim trailing spaces.
         let mut cleaned = if text.ends_with("\\ ") {
             text.to_string()
         } else {
@@ -146,8 +144,8 @@ impl Pattern {
     }
 }
 
-/// Multi-pattern matcher with the same precedence as
-/// `gitignore.NewMatcher`: later patterns win, evaluated from last to first.
+/// Multi-pattern matcher where later patterns win, evaluated from last to
+/// first.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Matcher {
     patterns: Vec<Pattern>,
@@ -158,9 +156,9 @@ impl Matcher {
         Self { patterns }
     }
 
-    /// Mirrors `matcher.Match(path, isDir)` in go-git, which returns `true`
-    /// when the highest-priority matching pattern is a non-negated pattern
-    /// (gitignore "Exclude", which means the file is selected by `hashFiles`).
+    /// Returns `true` when the highest-priority matching pattern is a
+    /// non-negated pattern (gitignore "Exclude", which means the file is
+    /// selected by `hashFiles`).
     pub(crate) fn matches(&self, path: &[&str], is_dir: bool) -> bool {
         for pattern in self.patterns.iter().rev() {
             match pattern.match_parts(path, is_dir) {
@@ -172,10 +170,9 @@ impl Matcher {
     }
 }
 
-/// Shell-style glob match for a single path element, following Go's
-/// `path.Match` (`path/match.go`): `*` matches any run of characters, `?` one
-/// character, `[class]` a character class with optional `^` negation and
-/// ranges, and `\` escapes the next character.
+/// Shell-style glob match for a single path element: `*` matches any run of
+/// characters, `?` one character, `[class]` a character class with optional
+/// `^` negation and ranges, and `\` escapes the next character.
 fn path_match(pattern: &str, name: &str) -> Result<bool, ()> {
     let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.chars().collect();

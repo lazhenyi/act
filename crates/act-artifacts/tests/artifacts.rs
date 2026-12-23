@@ -1,5 +1,4 @@
-//! Artifact server integration tests ported from `pkg/artifacts/*_test.go`
-//! @9ae6f10 plus v4 coverage.
+//! Artifact server integration tests covering the v3 routes and v4 API.
 
 mod support;
 
@@ -630,7 +629,7 @@ async fn v4_request_validation_errors() {
     assert_eq!(response.status, 500);
 
     // A non-numeric run id does not match the token run id: rejected by the
-    // authorization middleware with 403 like Go's sameRun string comparison.
+    // authorization middleware with 403.
     let response = request(
         addr,
         "POST",
@@ -825,7 +824,7 @@ async fn upload_content_range_appends() {
         "helloworld"
     );
 
-    // A range starting at byte 0 truncates like Go's OpenWritable branch.
+    // A range starting at byte 0 truncates the file and overwrites it.
     let response = request(
         addr,
         "PUT",

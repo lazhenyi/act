@@ -3,8 +3,8 @@
 //!
 //! The arena keeps nodes behind stable ids so anchors can point at nodes that
 //! are still being built (self-referential anchors) and alias cycles can be
-//! detected without copying the graph. Every node retains Go `yaml.v3`
-//! compatible one-based line and column positions for schema diagnostics.
+//! detected without copying the graph. Every node retains one-based line and
+//! column positions for schema diagnostics.
 
 use saphyr_parser::ScalarStyle;
 
@@ -53,9 +53,9 @@ pub(crate) struct Node {
     pub(crate) kind: NodeKind,
     /// Canonical tag string such as `!!str` or `!!merge`.
     pub(crate) tag: Option<String>,
-    /// One-based source line matching Go `yaml.Node.Line`.
+    /// One-based source line.
     pub(crate) line: usize,
-    /// One-based source column matching Go `yaml.Node.Column`.
+    /// One-based source column.
     pub(crate) column: usize,
 }
 

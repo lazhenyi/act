@@ -1,10 +1,8 @@
-//! Version notices mirroring `cmd/notices.go`.
+//! Version notice fetching, storage, and display.
 //!
-//! Mirrors `loadVersionNotices`, `getVersionNotices`, etag persistence, and
-//! `displayNotices` (`cmd/notices.go:22-144` @9ae6f10): the fetch runs on a
-//! background thread, `ACT_DISABLE_VERSION_CHECK=1` disables it, the display
-//! waits at most one second, and `--list-options` suppresses output so JSON
-//! consumers keep a single JSON document on stdout.
+//! The fetch runs on a background thread, `ACT_DISABLE_VERSION_CHECK=1`
+//! disables it, the display waits at most one second, and `--list-options`
+//! suppresses output so JSON consumers keep a single JSON document on stdout.
 
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
@@ -21,7 +19,7 @@ use crate::logging::{RootLogger, render_notice};
 /// One notice returned by the notices service.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Notice {
-    /// Logrus level name; unknown names fall back to `info`.
+    /// Notice level name; unknown names fall back to `info`.
     #[serde(default)]
     pub(crate) level: String,
     /// Notice message.
@@ -37,8 +35,6 @@ pub(crate) struct NoticeLoader {
 
 impl NoticeLoader {
     /// Starts the background fetch when version checks are enabled.
-    ///
-    /// Mirrors `loadVersionNotices` (`cmd/notices.go:57-61` @9ae6f10).
     pub(crate) fn start() -> Self {
         let receiver = if std::env::var("ACT_DISABLE_VERSION_CHECK").is_ok_and(|value| value == "1")
         {
@@ -61,9 +57,8 @@ impl NoticeLoader {
 
     /// Displays notices after a successful command run.
     ///
-    /// Mirrors `displayNotices` (`cmd/notices.go:22-53` @9ae6f10). Returns
-    /// without output when `list_options` is true, when no notices arrive
-    /// within one second, or when the service returns none.
+    /// Returns without output when `list_options` is true, when no notices
+    /// arrive within one second, or when the service returns none.
     pub(crate) fn display(&self, list_options: bool, json: bool, logger: &RootLogger) {
         if list_options {
             return;
@@ -146,8 +141,8 @@ fn save_notices_etag(path: &PathBuf, etag: &str, logger: &RootLogger) {
     }
 }
 
-/// Fetches notices from `api.nektosact.com`, returning an empty list on any
-/// failure (only debug logs are produced, matching Go).
+/// Fetches notices from the remote notices endpoint, returning an empty list
+/// on any failure after logging at debug level.
 fn get_version_notices(version: &str) -> Vec<Notice> {
     let lookup = |key: &str| std::env::var(key).ok();
     if lookup("ACT_DISABLE_VERSION_CHECK").is_some_and(|value| value == "1") {

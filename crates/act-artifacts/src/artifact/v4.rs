@@ -1,9 +1,8 @@
 //! Artifact v4 JSON API (Twirp-style RPC and signed upload/download URLs).
 //!
-//! Mirrors `pkg/artifacts/artifacts_v4.go` and the protobuf JSON wire shape of
-//! `pkg/artifacts/artifact.pb.go` @9ae6f10. Requests accept both the
-//! lowerCamelCase protobuf JSON names and the original snake_case field names,
-//! reject unknown fields, and treat `null` as the field default. Responses use
+//! Requests accept both the lowerCamelCase protobuf JSON names and the
+//! original snake_case field names, reject unknown fields, and treat `null` as
+//! the field default. Responses use
 //! lowerCamelCase names, encode 64-bit integers as decimal strings, omit
 //! default values, and emit timestamps as RFC 3339 UTC.
 
@@ -326,9 +325,6 @@ fn validate_run_id_v4(raw: &str) -> Option<i64> {
 }
 
 /// FNV-1a 32-bit hash of an artifact name, exposed as `i64`.
-///
-/// Mirrors `artifactNameToID` (`pkg/artifacts/artifacts_v4.go:139-143
-/// @9ae6f10`).
 pub(crate) fn artifact_name_to_id(name: &str) -> i64 {
     let mut hash: u32 = 2_166_136_261;
     for byte in name.as_bytes() {

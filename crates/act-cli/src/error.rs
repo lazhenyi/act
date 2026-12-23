@@ -1,22 +1,23 @@
 //! Error boundary between the CLI run path and `main`.
 //!
-//! Mirrors the two exit paths in Go: errors returned to cobra print
-//! `Error: <message>` and exit 1, while `log.Fatal`/`os.Exit` diagnostics have
-//! already printed their own line and exit 1 without the prefix.
+//! The CLI has two failure exit paths: [`CliError::Message`] carries errors
+//! that `main` prints as `Error: <message>` before exiting 1, while
+//! [`CliError::Exit1`] signals that a fatal diagnostic has already been logged
+//! and the process should exit 1 silently.
 
 use std::fmt;
 
 /// Failure returned by a CLI operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CliError {
-    /// Returned to cobra: `main` prints `Error: {message}` and exits 1.
+    /// Error returned to `main`, which prints `Error: {message}` and exits 1.
     Message(String),
     /// A fatal diagnostic was already logged; exit 1 silently.
     Exit1,
 }
 
 impl CliError {
-    /// Creates a cobra-visible error message.
+    /// Creates an error that `main` reports with the `Error: ` prefix.
     pub(crate) fn message(message: impl Into<String>) -> Self {
         Self::Message(message.into())
     }

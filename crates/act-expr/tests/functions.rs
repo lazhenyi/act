@@ -1,8 +1,7 @@
-//! Ports of Go `pkg/exprparser/functions_test.go` @9ae6f10.
+//! Function behavior test tables.
 //!
-//! Every Go table case is reproduced. `hashFiles` runs against a test
-//! `HashFilesSource` adapter over `tests/fixtures/go/pkg/exprparser/testdata`,
-//! which contains the same fixture files as the Go testdata directory.
+//! `hashFiles` runs against a test `HashFilesSource` adapter over fixture
+//! files shared with the expression test suite.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

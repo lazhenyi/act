@@ -1,8 +1,6 @@
 //! Bare-repository action cache backed by `gix`.
 //!
-//! Mirrors `GoGitActionCache` and `GoGitActionCacheOfflineMode`
-//! (`pkg/runner/action_cache.go`, `action_cache_offline_mode.go @9ae6f10`):
-//! each `owner/repo` maps to `<cache>/<safe owner/repo>.git`, fetched refs are
+//! Each `owner/repo` maps to `<cache>/<safe owner/repo>.git`, fetched refs are
 //! resolved to a commit SHA, and `get_tar_archive` streams files at that
 //! commit filtered by an optional subpath prefix.
 
@@ -115,10 +113,10 @@ impl ActionCache for GoGitActionCache {
         fs::create_dir_all(&self.path)
             .map_err(|err| ActionCacheError::io("create cache dir", err))?;
         let git_path = self.git_path(cache_dir);
-        // Concurrent jobs can resolve the same remote action/reusable workflow.
-        // Go's cache relies on job scheduling, while gix can observe a bare repo
-        // while another thread is still initializing or fetching it; serialize
-        // per repository with an OS file lock shared by every cache instance.
+        // Concurrent jobs can resolve the same remote action or reusable
+        // workflow. `gix` can observe a bare repo while another thread is still
+        // initializing or fetching it; serialize per repository with an OS file
+        // lock shared by every cache instance.
         let lock_path = git_path.with_extension("git.lock");
         let lock_file = fs::OpenOptions::new()
             .create(true)
@@ -409,7 +407,7 @@ fn append_tar_entry(
         .map_err(|err| ActionCacheError::archive(err.to_string()))
 }
 
-/// Reads a stored offline ref created by [`GoGitActionCacheOfflineMode`].
+/// Returns the path used to store an offline ref.
 fn offline_ref_path(cache: &GoGitActionCache, cache_dir: &str, ref_: &str) -> PathBuf {
     cache
         .git_path(cache_dir)
@@ -437,10 +435,8 @@ fn write_offline_ref(path: &Path, sha: &str) -> Result<(), ActionCacheError> {
 
 /// Offline wrapper remembering the last successfully fetched SHA per ref.
 ///
-/// Mirrors `GoGitActionCacheOfflineMode.Fetch`
-/// (`pkg/runner/action_cache_offline_mode.go:17-43 @9ae6f10`): a successful
-/// fetch updates `refs/action-cache-offline/<ref>`, and a failed fetch falls
-/// back to the recorded SHA when present.
+/// A successful fetch updates `refs/action-cache-offline/<ref>`, and a failed
+/// fetch falls back to the recorded SHA when present.
 #[derive(Debug, Clone)]
 pub struct GoGitActionCacheOfflineMode {
     /// Underlying cache that performs actual fetches and archive reads.

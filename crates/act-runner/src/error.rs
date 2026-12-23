@@ -1,7 +1,7 @@
 //! Error types for runner context and expression evaluation.
 //!
-//! Messages that surface in job condition failures keep the Go wording from
-//! `pkg/runner/expression.go` and `pkg/runner/run_context.go`.
+//! Messages that surface in job condition failures use fixed, human-readable
+//! wording.
 
 use act_container::ContainerError;
 use act_expr::EvalError;
@@ -27,7 +27,7 @@ pub enum RunnerError {
     /// A `${{ insert }}` mapping directive received a non-mapping value.
     #[error("{message}")]
     YamlInsert {
-        /// Diagnostic mirroring the Go format string.
+        /// Diagnostic message.
         message: String,
     },
     /// A YAML node could not be represented or decoded.
@@ -64,7 +64,7 @@ pub enum RunnerError {
         /// Underlying error message.
         message: String,
     },
-    /// A step or plan execution error with Go-compatible message text.
+    /// A step or plan execution error carrying message text.
     #[error("{message}")]
     Message {
         /// Diagnostic text.

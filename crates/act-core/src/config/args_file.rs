@@ -1,10 +1,9 @@
 //! `.actrc` argument file loading and project-file trust rules.
 //!
-//! The loader mirrors `cmd/actrc.go` @9ae6f10: user config files and a trusted
-//! project `.actrc` are expanded with `os.ExpandEnv` and split at the first
-//! whitespace, while an untrusted project `.actrc` is parsed line by line, is
-//! never environment-expanded, and may only set allowlisted flags with
-//! values that do not reach host resources.
+//! User config files and a trusted project `.actrc` are environment-expanded
+//! and split at the first whitespace, while an untrusted project `.actrc` is
+//! parsed line by line, is never environment-expanded, and may only set
+//! allowlisted flags with values that do not reach host resources.
 //!
 //! All filesystem access goes through [`ConfigFs`], so tests inject temp
 //! directories and environments without touching the real user profile.
@@ -62,7 +61,7 @@ pub trait ConfigFs {
     /// Reports whether two paths refer to the same existing file.
     fn same_file(&self, a: &Path, b: &Path) -> bool;
 
-    /// Resolves symlinks for an existing path (`filepath.EvalSymlinks`).
+    /// Resolves symlinks for an existing path.
     fn canonicalize(&self, path: &Path) -> Option<PathBuf>;
 }
 
@@ -165,7 +164,7 @@ pub enum ProjectLineRejection {
     FlagNeedsValue,
     /// Extra tokens followed the flag on the same line.
     UnexpectedToken(String),
-    /// A boolean value that is not a valid Go boolean literal.
+    /// A boolean value that is not a valid boolean literal.
     BooleanValue,
     /// A shorthand cluster included a flag that takes a value.
     ClusteredValueFlag,
@@ -188,7 +187,8 @@ enum ProjectCheck {
     LocalPath,
 }
 
-// Mirrors projectActrcFlags in cmd/actrc.go:26-61 @9ae6f10.
+// Flags allowed in an untrusted project `.actrc` and the validation each
+// requires.
 const PROJECT_ACTRC_FLAGS: &[(&str, ProjectCheck)] = &[
     ("platform", ProjectCheck::Platform),
     ("env", ProjectCheck::Assignment),
@@ -228,10 +228,10 @@ const PROJECT_ACTRC_FLAGS: &[(&str, ProjectCheck)] = &[
 
 /// Reads a user config file or a trusted project file.
 ///
-/// Mirrors `readArgsFile` in `cmd/root.go:274-298` @9ae6f10: every line is
-/// trimmed (Unicode whitespace) and environment-expanded; when `split` is
-/// true, a line starting with `-` is split at its first ASCII whitespace into
-/// at most two arguments. When `split` is false every expanded line is kept.
+/// Every line is trimmed (Unicode whitespace) and environment-expanded; when
+/// `split` is true, a line starting with `-` is split at its first ASCII
+/// whitespace into at most two arguments. When `split` is false every expanded
+/// line is kept.
 pub fn read_args_file<F>(content: &str, split: bool, lookup: &F) -> Vec<String>
 where
     F: Fn(&str) -> Option<String> + ?Sized,
@@ -256,11 +256,10 @@ where
 
 /// Loads user config files followed by the project `.actrc` and CLI arguments.
 ///
-/// Mirrors `actrcArgs` in `cmd/actrc.go:106-119` @9ae6f10. A project file that
-/// is the same file as one of `user_files` is skipped because it was already
-/// loaded as user config. The project file is trusted only when
-/// `--trust-project-actrc` (possibly `=false`) in the already-loaded user
-/// arguments or `cli_args` evaluates to true.
+/// A project file that is the same file as one of `user_files` is skipped
+/// because it was already loaded as user config. The project file is trusted
+/// only when `--trust-project-actrc` (possibly `=false`) in the already-loaded
+/// user arguments or `cli_args` evaluates to true.
 pub fn actrc_args<F>(
     table: &FlagTable<'_>,
     fs: &dyn ConfigFs,
@@ -300,9 +299,8 @@ where
 
 /// Parses `--trust-project-actrc[=BOOL]` occurrences in order.
 ///
-/// Mirrors `trustProjectActrc` in `cmd/actrc.go:136-148` @9ae6f10: a bare
-/// flag sets trust to true, `=BOOL` assigns only when Go's `strconv.ParseBool`
-/// accepts the value, and the last effective occurrence wins.
+/// A bare flag sets trust to true, `=BOOL` assigns only when the boolean
+/// literal is accepted, and the last effective occurrence wins.
 pub fn trust_project_actrc(args: &[String]) -> bool {
     let mut trust = false;
     for arg in args {
@@ -317,7 +315,8 @@ pub fn trust_project_actrc(args: &[String]) -> bool {
     trust
 }
 
-/// Parses a Go `strconv.ParseBool` literal.
+/// Parses a boolean literal (`1`/`t`/`true` and `0`/`f`/`false`, with
+/// capitalized or uppercase variants accepted).
 fn parse_go_bool(value: &str) -> Option<bool> {
     match value {
         "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
@@ -332,9 +331,8 @@ fn is_user_config_file(fs: &dyn ConfigFs, file: &Path, user_files: &[PathBuf]) -
 
 /// Reads an untrusted project `.actrc` keeping only allowlisted lines.
 ///
-/// Mirrors `readProjectArgsFile` in `cmd/actrc.go:152-180` @9ae6f10. Lines
-/// that do not start with `-` (including comments and blanks) are skipped.
-/// Environment variables are never expanded.
+/// Lines that do not start with `-` (including comments and blanks) are
+/// skipped. Environment variables are never expanded.
 pub fn read_project_args_file(
     table: &FlagTable<'_>,
     fs: &dyn ConfigFs,
@@ -407,8 +405,8 @@ fn cut_actrc_field(line: &str) -> (&str, &str, bool) {
     }
 }
 
-/// Splits at the first ASCII whitespace byte, matching Go regexp `\s`
-/// (`[ \t\n\f\r]`). Returns `None` when no such byte exists.
+/// Splits at the first ASCII whitespace byte (` `, `\t`, `\n`, `\f`, or `\r`).
+/// Returns `None` when no such byte exists.
 fn split_first_space(input: &str) -> Option<(&str, &str)> {
     input
         .bytes()
@@ -670,10 +668,7 @@ fn check_local_path(fs: &dyn ConfigFs, value: &str) -> Result<(), ProjectLineRej
 }
 
 /// Reports whether `path` is lexically local: relative, non-empty, and not
-/// escaping upward (`filepath.IsLocal` semantics).
-///
-/// Mirrors Go `filepath.IsLocal` used by `checkLocalPath` in
-/// `cmd/actrc.go:93` @9ae6f10.
+/// escaping upward.
 pub fn is_local_path(path: &Path) -> bool {
     if path.as_os_str().is_empty() {
         return false;
@@ -730,8 +725,7 @@ fn is_windows_reserved_name(name: &str) -> bool {
 
 /// Reports whether `path` resolves through symlinks to outside `workdir`.
 ///
-/// Mirrors `escapesWorkdir` in `cmd/project_files.go:12-37` @9ae6f10: paths
-/// that are already outside lexically or do not exist return false; a
+/// Paths that are already outside lexically or do not exist return false; a
 /// nonexistent workdir after `path` resolved is treated as escaping.
 fn escapes_workdir(fs: &dyn ConfigFs, workdir: &Path, path: &Path) -> bool {
     if path.as_os_str().is_empty() {
@@ -791,8 +785,7 @@ fn lexical_clean(path: &Path) -> PathBuf {
             Component::CurDir => {}
             Component::ParentDir => {
                 if !out.pop() {
-                    // Above a root or prefix: stay at the root, like
-                    // Go filepath.Clean.
+                    // Above a root or prefix: stay at the root.
                 }
             }
             other => out.push(other.as_os_str()),

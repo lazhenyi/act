@@ -1,16 +1,14 @@
 //! Workflow file discovery and loading for the planner.
 //!
-//! `act-workflow` stays pure, so the filesystem half of Go's
-//! `NewWorkflowPlanner` (`pkg/model/planner.go:59-158 @9ae6f10`) lives in this
+//! `act-workflow` stays pure, so the filesystem work lives in this
 //! composition-root module: resolving the path, walking directories, reading
 //! `.yml`/`.yaml` files, wrapping parse errors, defaulting `file`/`name`, and
 //! validating job ids before constructing the planner.
 //!
 //! Directory traversal is deterministic: non-recursive directory scans sort
-//! entry names like Go's `os.ReadDir`; recursive scans follow `filepath.Walk`
-//! order (entry names sorted, directories visited depth-first as encountered).
-//! Go's debug/warn log lines in this function are deferred until the planner is
-//! wired into the CLI logging path.
+//! entry names; recursive scans visit entries in sorted order and descend into
+//! directories depth-first as encountered. Debug diagnostics are emitted while
+//! discovering and reading workflows when a logger is supplied.
 
 use act_workflow::{Workflow, WorkflowError, WorkflowPlanner, YamlError, parse_workflow};
 use std::ffi::{OsStr, OsString};
@@ -42,8 +40,8 @@ pub enum LoadError {
         #[source]
         source: WorkflowError,
     },
-    /// Job id validation failed after parsing; the error text already matches
-    /// Go `validateJobName` and is not wrapped again.
+    /// Job id validation failed after parsing; the validation error text is
+    /// not wrapped again.
     #[error(transparent)]
     Validation(#[from] WorkflowError),
 }
@@ -67,7 +65,6 @@ struct WorkflowFile {
 /// or file read failures; [`LoadError::EmptyWorkflow`] for an empty file;
 /// [`LoadError::InvalidWorkflow`] when parsing or schema validation fails;
 /// and [`LoadError::Validation`] when a job id is invalid.
-// Mirrors pkg/model/planner.go:59 @9ae6f10: NewWorkflowPlanner.
 #[cfg(test)]
 pub fn load_workflow_planner(
     path: impl AsRef<Path>,
@@ -79,8 +76,7 @@ pub fn load_workflow_planner(
 
 /// Loads workflows and emits the planner's debug diagnostics.
 ///
-/// Mirrors the `log.Debugf` statements in `NewWorkflowPlanner`
-/// (`pkg/model/planner.go:59-158` @9ae6f10) when a logger is supplied.
+/// Discovery and read diagnostics are logged when a logger is supplied.
 ///
 /// # Errors
 ///
@@ -204,9 +200,9 @@ fn collect_recursive(
     Ok(())
 }
 
-// Mirrors filepath.Ext on a single path element: the suffix from the last dot
-// is compared case-sensitively with `.yml`/`.yaml`, including dotfiles such as
-// `.yml` where Rust's `Path::extension` returns `None`.
+// Compares the suffix from the last dot in a single path element
+// case-sensitively with `.yml`/`.yaml`, including dotfiles such as `.yml`
+// where Rust's `Path::extension` returns `None`.
 fn has_workflow_extension(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
@@ -240,8 +236,7 @@ mod tests {
         .expect("write workflow");
     }
 
-    // Mirrors pkg/model/planner_test.go:17 @9ae6f10 TestPlanner: every table
-    // row loads the same fixture directory with the same expectations.
+    // Every table row loads a fixture directory with its expected outcome.
     #[test]
     fn go_test_planner_table_matches_go() {
         let invalid_one = "workflow is not valid. 'invalid-job-name-1': Job name 'invalid-JOB-Name-v1.2.3-docker_hub' is invalid. Names must start with a letter or '_' and contain only alphanumeric characters, '-', or '_'";
@@ -379,7 +374,7 @@ mod tests {
         assert_eq!(plan.stages[0].job_ids(), vec!["hello-world".to_owned()]);
     }
 
-    // Mirrors filepath.Walk order: entry names sorted, directories entered
+    // Recursive traversal order: entry names sorted, directories entered
     // depth-first as encountered (`a` before `a.yml`).
     #[test]
     fn recursive_traversal_order_matches_go_walk() {

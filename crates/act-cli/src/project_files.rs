@@ -1,10 +1,9 @@
 //! Project-file loading for `.env`, `.input`, `.secrets`, and `.vars`.
 //!
-//! Mirrors `readEnvsEx`/`readProjectEnvs` (`cmd/root.go:341-367`,
-//! `cmd/project_files.go:39-45` @9ae6f10): symlink escapes are rejected with
-//! a warning, YAML files (`.yml`/`.yaml`) decode as `map[string]string`,
-//! every other extension is parsed with godotenv, secrets uppercase keys, and
-//! existing CLI values always win because only missing keys are inserted.
+//! Symlink escapes are rejected with a warning, YAML files (`.yml`/`.yaml`)
+//! must decode as a string-to-string map, every other extension is parsed as
+//! dotenv, secrets use uppercase keys, and existing CLI values always win
+//! because only missing keys are inserted.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +15,7 @@ use act_workflow::yaml::parse_string_map_yaml;
 use crate::error::CliError;
 use crate::logging::RootLogger;
 
-/// Lexically cleans a path like Go's `filepath.Clean`.
+/// Lexically cleans a path without touching the filesystem.
 pub(crate) fn clean_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -41,9 +40,9 @@ pub(crate) fn clean_path(path: &Path) -> PathBuf {
 
 /// Resolves `--directory` into an absolute working directory.
 ///
-/// Mirrors `Input.resolve(".")` (`cmd/input.go:71-83,99-102` @9ae6f10): a
-/// relative directory resolves against the process working directory and is
-/// cleaned. Errors mirror Go's `log.Fatal` path via [`CliError::Exit1`].
+/// A relative directory resolves against the process working directory and is
+/// cleaned. When the working directory cannot be read, the error is logged as
+/// fatal and [`CliError::Exit1`] is returned.
 pub(crate) fn resolve_workdir(directory: &str, logger: &RootLogger) -> Result<PathBuf, CliError> {
     let path = if directory.is_empty() {
         Path::new(".")
@@ -64,9 +63,8 @@ pub(crate) fn resolve_workdir(directory: &str, logger: &RootLogger) -> Result<Pa
 
 /// Resolves an input file path against the working directory.
 ///
-/// Mirrors `Input.resolve` (`cmd/input.go:71-83` @9ae6f10): empty stays
-/// empty, absolute paths are kept as given, and relative paths join the
-/// absolute workdir and clean.
+/// Empty stays empty, absolute paths are kept as given, and relative paths
+/// join the workdir and are cleaned.
 pub(crate) fn resolve_input_path(workdir: &Path, value: &str) -> PathBuf {
     if value.is_empty() {
         return PathBuf::new();
@@ -79,7 +77,8 @@ pub(crate) fn resolve_input_path(workdir: &Path, value: &str) -> PathBuf {
     }
 }
 
-/// Returns Go's `filepath.Ext` for a path string (including the dot).
+/// Returns the extension from the last dot in the file name (including the dot),
+/// or an empty string.
 fn file_extension(path: &Path) -> String {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return String::new();
@@ -92,10 +91,9 @@ fn file_extension(path: &Path) -> String {
 
 /// Reads a project file into `envs`, preserving existing keys.
 ///
-/// Mirrors `readProjectEnvs` + `readEnvsEx` (`cmd/project_files.go:39-45`,
-/// `cmd/root.go:341-367` @9ae6f10). Returns `true` when the file exists and
-/// was read, `false` when it is missing or rejected for escaping the workdir.
-/// Parse/read failures log a fatal diagnostic and return [`CliError::Exit1`].
+/// Returns `true` when the file exists and was read, `false` when it is
+/// missing or rejected for escaping the workdir. Parse/read failures log a
+/// fatal diagnostic and return [`CliError::Exit1`].
 pub(crate) fn read_project_envs(
     workdir: &Path,
     path: &Path,

@@ -1,14 +1,12 @@
-//! Pure execution planner mirroring `pkg/model/planner.go @9ae6f10`.
+//! Pure execution planner for validated workflows.
 //!
 //! The planner turns validated [`Workflow`] models into [`Plan`] values: an
 //! ordered list of [`Stage`]s, each holding [`Run`]s that may execute in
 //! parallel. It performs no filesystem, network, clock, or process I/O;
 //! loading workflow files belongs to the composition root (`act-cli`).
 //!
-//! Determinism: Go iterates maps while collecting dependencies and building
-//! stages, so stage membership is stable but run order inside a stage is not.
-//! This port iterates jobs in sorted job-id order (via `BTreeMap`), keeping
-//! stage membership identical to Go while making run order reproducible.
+//! Determinism: jobs are iterated in sorted job-id order (via `BTreeMap`),
+//! making stage membership and run order within a stage reproducible.
 
 use crate::workflow::{Job, Workflow};
 use crate::yaml::RawValue;
@@ -41,20 +39,18 @@ pub struct Run {
 }
 
 impl Run {
-    /// Returns the job with Go `Workflow.GetJob` defaults applied.
+    /// Returns the job with workflow defaults applied.
     ///
-    /// Go mutates the workflow in place: an empty `name` becomes `job_id` and
-    /// an empty `if` becomes `success()`. The planner treats workflows as
-    /// immutable, so this returns a borrow when no default is needed and an
-    /// owned copy otherwise.
+    /// An empty `name` becomes `job_id` and an empty `if` becomes `success()`.
+    /// The planner treats workflows as immutable, so this returns a borrow when
+    /// no default is needed and an owned copy otherwise.
     #[must_use]
-    // Mirrors pkg/model/workflow.go:726 @9ae6f10: GetJob fallback side effects.
     pub fn job(&self) -> Option<Cow<'_, Job>> {
         let job = self.workflow.job(&self.job_id)?;
         defaulted_job(job, &self.job_id)
     }
 
-    /// Returns the run label Go's `Run.String` produces.
+    /// Returns the job name, falling back to the job id when the name is empty.
     #[must_use]
     pub fn name(&self) -> String {
         self.job()
@@ -64,8 +60,6 @@ impl Run {
 }
 
 impl fmt::Display for Run {
-    // Mirrors pkg/model/planner.go:40 @9ae6f10: Run.String returns the job
-    // name, falling back to the job id when the name is empty.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = self.name();
         let label = if name.is_empty() { &self.job_id } else { &name };
@@ -98,8 +92,6 @@ pub struct Plan {
 impl Plan {
     /// Returns the longest run label in bytes across all stages.
     #[must_use]
-    // Mirrors pkg/model/planner.go:304 @9ae6f10: MaxRunNameLen counts bytes of
-    // Run.String().
     pub fn max_run_name_len(&self) -> usize {
         let mut max_len = 0;
         for stage in &self.stages {
@@ -117,7 +109,6 @@ impl Plan {
     ///
     /// Existing runs come first, merged runs from `stages` are appended at the
     /// same index; missing stages on either side are kept unchanged.
-    // Mirrors pkg/model/planner.go:327 @9ae6f10: mergeStages index alignment.
     pub fn merge_stages(&mut self, stages: Vec<Stage>) {
         let old_stages = std::mem::take(&mut self.stages);
         let merged_len = old_stages.len().max(stages.len());
@@ -148,8 +139,7 @@ impl Plan {
 ///
 /// Returns [`PlannerError::DependencyGraph`] when no remaining job can be
 /// placed, either because of a cycle or because a `needs` target is absent.
-// Mirrors pkg/model/planner.go:343 @9ae6f10: dependency closure followed by
-// topological stage rounds.
+// Dependency closure followed by topological stage rounds.
 pub fn create_stages(
     workflow: &Arc<Workflow>,
     job_ids: &[String],
@@ -226,7 +216,6 @@ impl WorkflowPlanner {
     /// its error but does not prevent other workflows from being merged; the
     /// second return value is the last error encountered. With no workflows
     /// the plan is empty and no error is returned.
-    // Mirrors pkg/model/planner.go:201 @9ae6f10: PlanEvent.
     pub fn plan_event(&self, event_name: &str) -> (Plan, Option<PlannerError>) {
         let mut plan = Plan::default();
         if self.workflows.is_empty() {
@@ -252,9 +241,8 @@ impl WorkflowPlanner {
 
     /// Builds a plan for one job id across all workflows.
     ///
-    /// Unknown job ids produce no stages and no error, matching Go. Each
-    /// failing workflow records its error and the last one is returned.
-    // Mirrors pkg/model/planner.go:232 @9ae6f10: PlanJob.
+    /// Unknown job ids produce no stages and no error. Each failing workflow
+    /// records its error and the last one is returned.
     pub fn plan_job(&self, job_name: &str) -> (Plan, Option<PlannerError>) {
         let mut plan = Plan::default();
         let mut last_err = None;
@@ -275,7 +263,6 @@ impl WorkflowPlanner {
     /// The returned option holds the last [`PlannerError`] from workflows
     /// whose dependency graph could not be built; other workflows still
     /// contribute to the returned plan.
-    // Mirrors pkg/model/planner.go:252 @9ae6f10: PlanAll.
     pub fn plan_all(&self) -> (Plan, Option<PlannerError>) {
         let mut plan = Plan::default();
         if self.workflows.is_empty() {
@@ -294,9 +281,8 @@ impl WorkflowPlanner {
     /// Returns the sorted union of workflow events.
     ///
     /// A workflow's events are appended only when none of them already exist
-    /// in the collected list; this intentionally preserves Go's quirk where a
-    /// partially overlapping workflow contributes no new events.
-    // Mirrors pkg/model/planner.go:274 @9ae6f10: GetEvents.
+    /// in the collected list, so a partially overlapping workflow contributes
+    /// no new events.
     pub fn get_events(&self) -> Vec<String> {
         let mut events: Vec<String> = Vec::new();
         for workflow in &self.workflows {

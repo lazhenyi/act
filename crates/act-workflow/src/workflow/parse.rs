@@ -1,9 +1,7 @@
 //! Decoding of [`RawValue`] trees into workflow model types.
 //!
-//! Mirrors the decode helpers in `pkg/model/workflow.go @9ae6f10`
-//! (`nodeAsStringSlice`, `environment`, `Job.Container`, etc.). Schema
-//! validation runs first on the YAML AST, matching Go `Workflow.UnmarshalYAML`;
-//! the decode pass itself is lenient like Go's `yaml.Node.Decode`.
+//! Schema validation runs first on the YAML AST; the decode pass itself is
+//! lenient.
 
 use super::{
     Concurrency, ContainerSpec, Defaults, Environment, Job, Permissions, RunDefaults, Step,
@@ -14,8 +12,8 @@ use crate::schema::Schema;
 use crate::yaml::{RawValue, parse_ast, resolve_aliases, value_from_ast};
 use std::collections::BTreeMap;
 
-// Mirrors pkg/model/workflow.go:71-103 @9ae6f10: resolve aliases, validate
-// the schema (`workflow-root` / `workflow-root-strict`), then decode.
+// Resolve aliases, validate the schema (`workflow-root` /
+// `workflow-root-strict`), then decode.
 pub(crate) fn parse_workflow_impl(input: &str, strict: bool) -> Result<Workflow, WorkflowError> {
     let (ast, root) = parse_ast(input)?;
     resolve_aliases(&ast, root)?;
@@ -131,9 +129,9 @@ fn decode_job(value: &RawValue) -> Result<Job, WorkflowError> {
         None => None,
     };
 
-    // Go's `yaml.Node.Value` is `"null"` for an explicit `if: null` but empty
-    // for a missing `if`; presence is kept so defaulting only applies to the
-    // empty Value case (pkg/model/workflow.go:726 @9ae6f10).
+    // An explicit `if: null` yields text `"null"` while a missing `if` leaves
+    // empty text; presence is recorded so defaulting only applies to the
+    // missing case.
     let if_node = get(entries, "if");
     Ok(Job {
         name: opt_string(entries, "name", "job")?,
@@ -171,9 +169,8 @@ fn decode_steps(value: Option<&RawValue>) -> Result<Vec<Step>, WorkflowError> {
 pub(crate) fn decode_step(value: &RawValue) -> Result<Step, WorkflowError> {
     let entries = expect_mapping(value, "step")?;
 
-    // Mirrors pkg/model/workflow.go:691 @9ae6f10: Go decodes any step shape
-    // and only classifies run/uses exclusivity in `Step.Type`, so an empty
-    // step remains valid during parsing.
+    // Any step shape is decoded; run/uses exclusivity is classified later, so
+    // an empty step remains valid during parsing.
     let env = get(entries, "env").cloned().unwrap_or(RawValue::Null);
     if !env.is_null() {
         decode_string_map(&env, "env")?;

@@ -1,16 +1,14 @@
 //! Tar archive helpers and container env-file parsing.
 //!
-//! Ports the archive-building parts of `Copy`/`CopyTarStream` and
-//! `parse_env_file.go` from `pkg/container/` so the runtime port can move files
-//! and read container env files without leaking archive details to callers.
+//! Builds archives for moving files into containers and parses container env
+//! files without leaking archive details to callers.
 
 use std::io::Read;
 
 use crate::error::ContainerError;
 use crate::types::FileEntry;
 
-/// Builds a tar archive from file entries, mirroring `copyContent` in
-/// `pkg/container/docker_run.go @9ae6f10`.
+/// Builds a tar archive from file entries.
 ///
 /// # Errors
 ///
@@ -44,8 +42,7 @@ pub fn tar_archive_from_entries(
 }
 
 /// Builds the single-directory tar archive that creates `path` before content
-/// is copied, mirroring the mkdir step of `CopyTarStream` in
-/// `pkg/container/docker_run.go @9ae6f10`.
+/// is copied.
 ///
 /// # Errors
 ///
@@ -118,9 +115,8 @@ pub fn read_first_file_from_tar(archive: &[u8]) -> Result<String, ContainerError
 
 /// Parses a container env file's content into key/value pairs.
 ///
-/// Mirrors `parse_env_file.go` in `pkg/container/`: supports `KEY=VALUE` lines,
-/// PowerShell multi-line `KEY<<DELIMITER` blocks, and a UTF-8 BOM on the first
-/// line.
+/// Supports `KEY=VALUE` lines, PowerShell multi-line `KEY<<DELIMITER` blocks,
+/// and a UTF-8 BOM on the first line.
 ///
 /// # Errors
 ///
@@ -176,7 +172,7 @@ pub fn parse_env_file(content: &str) -> Result<Vec<(String, String)>, ContainerE
     Ok(pairs)
 }
 
-/// Applies parsed env pairs to a map, mirroring `parseEnvFile` mutation.
+/// Applies parsed env pairs to a map, overwriting existing keys.
 pub fn apply_env_pairs(
     env: &mut std::collections::BTreeMap<String, String>,
     pairs: impl IntoIterator<Item = (String, String)>,
@@ -188,8 +184,8 @@ pub fn apply_env_pairs(
 
 /// Reads an env file archive and applies its values to `env`.
 ///
-/// Mirrors `UpdateFromEnv`/`parseEnvFile`: a missing archive or malformed
-/// archive is reported by the runtime; only the first archive entry is read.
+/// Only the first archive entry is read; missing or malformed archives surface
+/// as errors.
 ///
 /// # Errors
 ///

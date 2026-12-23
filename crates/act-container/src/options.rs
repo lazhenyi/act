@@ -1,13 +1,11 @@
 //! Pure parsing of the `--container-options` string and its safety policy.
 //!
-//! Ports the option validation and restricted-option policy from
-//! `pkg/container/docker_options_policy.go @9ae6f10` plus the pure helpers in
-//! `pkg/container/docker_cli.go @9ae6f10` that the runner needs (`--device`,
-//! `--security-opt`, logging/storage options, publish-option conversion).
+//! Covers option validation and the restricted-option policy plus the pure
+//! helpers the runner needs (`--device`, `--security-opt`, logging/storage
+//! options, publish-option conversion).
 //!
 //! The full Docker CLI flag surface (health checks, ulimits, sysctls, etc.) is
-//! intentionally reduced to the flags act exposes and the policy covers; the
-//! unsupported remainder is recorded in `docs/porting/mapping.md`.
+//! intentionally reduced to the flags act exposes and the policy covers.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,16 +13,14 @@ use std::io;
 use crate::error::ContainerError;
 
 /// Hint appended to restricted-option errors.
-///
-/// Mirrors `UnsafeOptionsHint` in `pkg/container/container_types.go @9ae6f10`.
 pub const UNSAFE_OPTIONS_HINT: &str = "pass --container-options-policy=allow to permit it";
 
 // --- shell-like splitting ---
 
 /// Splits an option string into words with POSIX shell quoting rules.
 ///
-/// Mirrors `shellquote.Split` in `pkg/container/docker_run.go @9ae6f10` for the quoting
-/// forms act encounters: single quotes, double quotes, and backslash escapes.
+/// Handles the quoting forms act encounters: single quotes, double quotes, and
+/// backslash escapes.
 ///
 /// # Errors
 ///
@@ -148,8 +144,7 @@ pub enum ParsedDevice {
 
 /// Parses a `--device` value for the given daemon OS.
 ///
-/// Mirrors `parseDevice` in `pkg/container/docker_cli.go @9ae6f10`, extended with the
-/// CDI qualified-name form exercised by `TestParseDevice`.
+/// Supports the CDI qualified-name form (`vendor.com/class=name`).
 ///
 /// # Errors
 ///
@@ -181,8 +176,6 @@ pub fn is_cdi_qualified_name(device: &str) -> bool {
 }
 
 /// Parses a Linux device mapping string.
-///
-/// Mirrors `parseLinuxDevice` in `pkg/container/docker_cli.go @9ae6f10`.
 ///
 /// # Errors
 ///
@@ -247,12 +240,10 @@ pub fn valid_device_mode(mode: &str) -> bool {
 
 /// Validates a `--device` value for the given daemon OS.
 ///
-/// Mirrors `validateDevice` in `pkg/container/docker_cli.go @9ae6f10`.
-///
 /// # Errors
 ///
-/// Returns [`ContainerError::Options`] with Go-compatible messages for
-/// malformed Linux paths or unknown daemon OS values.
+/// Returns [`ContainerError::Options`] for malformed Linux paths or unknown
+/// daemon OS values.
 pub fn validate_device(val: &str, server_os: &str) -> Result<String, ContainerError> {
     match server_os {
         "linux" => validate_linux_path(val, valid_device_mode),
@@ -265,12 +256,11 @@ pub fn validate_device(val: &str, server_os: &str) -> Result<String, ContainerEr
 
 /// Validates a Linux `[host-dir:]container-path[:mode]` value.
 ///
-/// Mirrors `validateLinuxPath` in `pkg/container/docker_cli.go @9ae6f10`, including
-/// POSIX `path.Clean` behavior.
+/// Applies POSIX-style path normalization.
 ///
 /// # Errors
 ///
-/// Returns [`ContainerError::Options`] with the Go validation message.
+/// Returns [`ContainerError::Options`] describing the validation failure.
 pub fn validate_linux_path(
     val: &str,
     validator: impl Fn(&str) -> bool,
@@ -322,7 +312,7 @@ pub fn validate_linux_path(
     Ok(clean_val)
 }
 
-/// POSIX `path.Clean` used by Go's device validation.
+/// POSIX-style path cleaning used by device validation.
 fn posix_clean(path: &str) -> String {
     if path.is_empty() {
         return ".".to_owned();
@@ -362,9 +352,8 @@ fn posix_clean(path: &str) -> String {
 
 // --- option value helpers ---
 
-/// Converts `key=value` list entries into a map, mirroring Docker's
-/// `opts.ConvertKVStringsToMap`: entries without `=` map to an empty value and
-/// later duplicates override earlier ones.
+/// Converts `key=value` list entries into a map: entries without `=` map to an
+/// empty value and later duplicates override earlier ones.
 pub fn convert_kv_strings_to_map(values: &[String]) -> BTreeMap<String, String> {
     let mut result = BTreeMap::new();
     for value in values {
@@ -378,8 +367,6 @@ pub fn convert_kv_strings_to_map(values: &[String]) -> BTreeMap<String, String> 
 }
 
 /// Parses `--log-opt` values for a logging driver.
-///
-/// Mirrors `parseLoggingOpts` in `pkg/container/docker_cli.go @9ae6f10`.
 ///
 /// # Errors
 ///
@@ -400,8 +387,6 @@ pub fn parse_logging_opts(
 
 /// Validates and normalizes `--security-opt` values, reading seccomp profiles
 /// through `read_file`.
-///
-/// Mirrors `parseSecurityOpts` in `pkg/container/docker_cli.go @9ae6f10`.
 ///
 /// # Errors
 ///
@@ -468,8 +453,8 @@ pub fn parse_security_opts(security_opts: &[String]) -> Result<Vec<String>, Cont
 
 /// Separates `systempaths=unconfined` from the remaining security options.
 ///
-/// Mirrors `parseSystemPaths` in `pkg/container/docker_cli.go @9ae6f10`. `None` means
-/// the option was not present; `Some(vec![])` clears the daemon defaults.
+/// `None` means the option was not present; `Some(vec![])` clears the daemon
+/// defaults.
 pub fn parse_system_paths(
     security_opts: Vec<String>,
 ) -> (Vec<String>, Option<Vec<String>>, Option<Vec<String>>) {
@@ -489,8 +474,6 @@ pub fn parse_system_paths(
 
 /// Parses `--storage-opt` entries into a map.
 ///
-/// Mirrors `parseStorageOpts` in `pkg/container/docker_cli.go @9ae6f10`.
-///
 /// # Errors
 ///
 /// Returns [`ContainerError::Options`] when an entry has no `=`.
@@ -509,8 +492,6 @@ pub fn parse_storage_opts(
 
 /// Converts advanced publish syntax (`target=...,published=...`) to standard
 /// `published:target/protocol` notation.
-///
-/// Mirrors `convertToStandardNotation` in `pkg/container/docker_cli.go @9ae6f10`.
 ///
 /// # Errors
 ///
@@ -728,10 +709,9 @@ pub struct ContainerOptionMerge<'a> {
 
 /// Parses and merges a `--container-options` string into host config overrides.
 ///
-/// Mirrors `mergeContainerConfigs` in `pkg/container/docker_run.go @9ae6f10`: the
-/// network mode defaults to `base_network_mode`, the restricted policy checks
-/// raw file options before materialization and host config afterwards, base
-/// binds are preserved, and operator capability drops survive the merge.
+/// The network mode defaults to `base_network_mode`, the restricted policy
+/// checks raw file options before materialization and host config afterwards,
+/// base binds are preserved, and operator capability drops survive the merge.
 ///
 /// # Errors
 ///
@@ -1054,8 +1034,6 @@ fn materialize_options(
 
 /// Validates a `--device-cgroup-rule` value.
 ///
-/// Mirrors `validateDeviceCgroupRule` in `pkg/container/docker_cli.go @9ae6f10`.
-///
 /// # Errors
 ///
 /// Returns [`ContainerError::Options`] when the value is not of the form
@@ -1132,9 +1110,6 @@ pub fn parse_memory_bytes(value: &str) -> Result<u64, ContainerError> {
 
 /// Rejects options that would make act read host files while parsing.
 ///
-/// Mirrors `checkRestrictedFileOptions` in
-/// `pkg/container/docker_options_policy.go @9ae6f10`.
-///
 /// # Errors
 ///
 /// Returns [`ContainerError::Options`] listing every offending option.
@@ -1193,9 +1168,6 @@ pub fn is_no_new_privileges(opt: &str) -> bool {
 }
 
 /// Rejects host config overrides that reach host resources or weaken isolation.
-///
-/// Mirrors `checkRestrictedHostConfig` in
-/// `pkg/container/docker_options_policy.go @9ae6f10`.
 ///
 /// # Errors
 ///
@@ -1279,10 +1251,8 @@ pub fn check_restricted_host_config(
 
 /// Reports whether a volume specification string is a host bind mount.
 ///
-/// Mirrors `isHostBind` in `pkg/container/docker_options_policy.go @9ae6f10`, which
-/// delegates to Docker's compose volume parser: an anonymous volume
-/// (`/anonymous`) and a named volume (`data:/data`) are not host binds, while
-/// absolute or relative host paths are.
+/// An anonymous volume (`/anonymous`) and a named volume (`data:/data`) are not
+/// host binds, while absolute or relative host paths are.
 pub fn is_host_bind(spec: &str) -> bool {
     match parse_volume_spec(spec) {
         None => true,
@@ -1327,8 +1297,6 @@ fn is_windows_drive_path(source: &str) -> bool {
 }
 
 /// Keeps capability drops selected by the operator after merging options.
-///
-/// Mirrors `keepOperatorCapDrop` in `pkg/container/docker_options_policy.go @9ae6f10`.
 pub fn keep_operator_cap_drop(
     cap_add: &mut Vec<String>,
     cap_drop: &mut Vec<String>,
@@ -1354,8 +1322,6 @@ pub fn keep_operator_cap_drop(
 }
 
 /// Normalizes a capability name for case-insensitive comparison.
-///
-/// Mirrors `normalizeCap` in `pkg/container/docker_options_policy.go @9ae6f10`.
 pub fn normalize_cap(cap: &str) -> String {
     let upper = cap.to_ascii_uppercase();
     if upper == "ALL" {

@@ -147,8 +147,8 @@ jobs:
     for id in after {
         assert!(before.contains(&id), "container {id} was left behind");
     }
-    // Go's container cleanup keeps the shared act-toolcache named volume;
-    // remove it best-effort so the test leaves no daemon artifacts behind.
+    // Container cleanup keeps the shared act-toolcache named volume; remove it
+    // best-effort so the test leaves no daemon artifacts behind.
     if let Ok(volume) = VolumeName::new("act-toolcache".to_owned()) {
         let _ = runtime.remove_volume(&volume, false).await;
     }

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Differential runner for the Go runner testdata fixtures.
+"""Differential runner for the compatibility fixtures.
 
-For every fixture directory under tests/fixtures/go/pkg/runner/testdata the
-manifest (scripts/fixtures-manifest.json) describes the equivalent CLI
-invocations used to mirror pkg/runner/runner_test.go @9ae6f10.  Each run is
-executed with both the Go oracle and the Rust act binary against isolated
-copies of the testdata tree and isolated temporary HOME/XDG/cache directories.
-Exit codes and normalized stdout/stderr are compared while keeping line order.
+For every fixture directory under the fixtures tree, the manifest
+(scripts/fixtures-manifest.json) describes the equivalent CLI invocations.
+Each run is executed with both a compatibility baseline binary and the Rust
+act binary against isolated copies of the fixture tree and isolated temporary
+HOME/XDG/cache directories. Exit codes and normalized stdout/stderr are
+compared while keeping line order.
 
-Normalization is deliberately narrow: ANSI escapes, logrus timestamps,
-step duration brackets (including Go's split continuation line), Go-only
-git-discovery warnings (the temp workdir is not a git repository), and the
-per-run tool root/workdir paths.  No line sorting or fuzzy matching is done.
+Normalization is deliberately narrow: ANSI escapes, log timestamp prefixes,
+step duration brackets (including split continuation lines), baseline-only
+git-discovery warnings (the temporary workdir is not a git repository), and
+per-run tool root/workdir paths. No line sorting or fuzzy matching is done.
 """
 
 from __future__ import annotations
@@ -160,11 +160,11 @@ SET_OUTPUT_RE = re.compile(r"^\[[^\]]+\].*?::(?:set-output|set-env)::")
 def sort_env_output_runs(lines: list[str]) -> list[str]:
     """Sorts contiguous env-var dump and action-output lines.
 
-    `run: env` writes variables in process environment order; Go builds that
-    slice from map iteration (not even stable between two Go runs) while Rust
-    uses a sorted map.  Likewise Go emits composite/action outputs in map
-    order.  Only contiguous `[job]   | KEY=...` and `::set-output::` blocks are
-    sorted; all other output keeps its original order.
+    `run: env` writes variables in process environment order; a baseline run
+    may build that slice from unordered map iteration while the Rust runner
+    uses a sorted map. The same applies to composite/action outputs. Only
+    contiguous `[job]   | KEY=...` and `::set-output::` blocks are sorted; all
+    other output keeps its original order.
     """
     out: list[str] = []
     run: list[str] = []
@@ -199,10 +199,10 @@ def sort_env_output_runs(lines: list[str]) -> list[str]:
 def canonicalize_jobs(lines: list[str]) -> list[str]:
     """Groups lines by job prefix for workflows with independent jobs.
 
-    Go's planner executes dependency-free jobs in map order (verified by
-    running the Go oracle repeatedly on the same fixture: job order changes),
-    so cross-job interleaving is not behavior.  Each job stream keeps its exact
-    line order; only the order of independent job blocks is canonicalized.
+    Dependency-free jobs can execute in nondeterministic map order (repeated
+    baseline runs on the same fixture change job order), so cross-job
+    interleaving is not behavior. Each job stream keeps its exact line order;
+    only the order of independent job blocks is canonicalized.
     """
     groups: dict[str, list[str]] = {}
     others: list[str] = []
@@ -249,9 +249,9 @@ def normalize(text: str, root: Path, ws: Path, unordered_jobs: bool = False) -> 
             out[-1] = out[-1] + " [TIME]"
             continue
         out.append(line)
-    # Host scratch directories: Go names them cache\act\<hash> while Rust uses
-    # a tempfile act-<random>; normalize both (also when PowerShell wraps the
-    # path across two output lines at console width).
+    # Host scratch directories: the reference tool names them cache\act\<hash>
+    # while Rust uses a tempfile act-<random>; normalize both (also when
+    # PowerShell wraps the path across two output lines at console width).
     scratch_re = re.compile(r"(cache[/\\]+act[/\\]+)(?:act-)?[0-9a-f-]+")
     normalized: list[str] = []
     for line in out:

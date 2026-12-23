@@ -1,8 +1,7 @@
-//! Ports of `pkg/runner/expression_test.go` at `9ae6f10`.
+//! Expression evaluation tests.
 //!
-//! The Go test also writes `.github/workflows/test-expressions.yml` as an
-//! integration fixture side effect (`updateTestExpressionWorkflow`); that file
-//! write is intentionally not ported.
+//! These tests do not write `.github/workflows/test-expressions.yml` as an
+//! integration fixture side effect.
 
 use std::collections::BTreeMap;
 use std::path::Path;

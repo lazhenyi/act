@@ -1,0 +1,130 @@
+# Known limitations
+
+This page summarizes deliberate subsets, known differences, and deferred items.
+Fixture-level evidence is in [fixture-status.md](fixture-status.md).
+
+## Containers and workspaces
+
+- **Container options subset**: supported options include `--privileged`,
+  `--cap-add`/`--cap-drop`, `--userns`, `--network`, `-v`/`--volume`, `--mount`,
+  `--tmpfs`, `--entrypoint`, `-w`/`--working-dir`, `-u`/`--user`, `-h`/`--hostname`,
+  `-e`/`--env`, `-l`/`--label`, `-p`/`--publish`, `--expose`, and the
+  restricted-options policy. Unsupported options such as health-check flags
+  (`--health-*`, `--no-healthcheck`), `--pid`, `--ipc`, `--uts`, `--cgroupns`,
+  `--cgroup-parent`, devices/GPU options, `--volumes-from`, `--security-opt`,
+  storage/log/memory/CPU limits, `--domainname`, `--read-only`, and `--init` return
+  an explicit unsupported-option error rather than being silently dropped.
+  Health-check overrides, stop signals, and restart policies are deferred.
+- **Container workspace default**: job containers use a named-volume workspace with
+  no copy of the host workdir at job start. Use `--bind` to mount the host workdir
+  directly, or run a checkout step that copies files into the workspace. Host
+  workspace scratch directories use 16-character lowercase hex names under the
+  action cache.
+- **Path mapping**: container paths use absolute path conversion plus the Windows
+  `X:\...` to `/mnt/x/...` rule and the macOS `:delegated` mount modifier; SELinux
+  `:z` handling uses a `/sys/fs/selinux/enforce` probe heuristic.
+- **Service containers**: services are created and started sequentially in sorted
+  service-id order. Health waits run sequentially with 31 exponential-backoff
+  iterations (1s..10s, 5-minute cap).
+- **Reuse and cleanup**: `--reuse` is minimal (skips cleanup and reuses an existing
+  named container, starting it only if stopped); container removal treats a missing
+  container as success.
+- **Registry auth**: Docker config supports `auths` entries in `config.json` only;
+  credential helpers, `DOCKER_AUTH_CONFIG`, and `ssh://` daemon endpoints are not
+  resolved. Unix sockets, Windows named pipes, and TCP/HTTP endpoints are supported.
+  Dockerfile builds do not load registry auth from Docker config beyond explicit
+  secret-based username/password auth.
+- **Networking**: host-network service/artifact reachability is verified; bridge
+  network end-to-end coverage is not present. Containers reach host services through
+  the configured bind address/outbound IP; no extra `host.containers.internal`
+  injection is added.
+
+## Actions and reusable workflows
+
+- **Action cache layout**: only the current bare-repository cache layout is
+  implemented. `--use-new-action-cache` is accepted for CLI compatibility but has
+  no observable effect. `--local-repository` overrides work for remote actions and
+  remote reusable workflows, including offline-matched bypass of the parent cache.
+- **Action edge cases**: pre-stage action errors abort main and propagate the
+  original error; composite outputs/envs are recorded even when a child step fails;
+  composite post child errors are logged while the job still fails. Docker action
+  steps do not apply `--container-options` beyond image/container-name handling.
+- **Reusable workflows**: cycle detection on the active call chain and a nesting
+  depth limit of 10 are enforced with explicit errors. `on.workflow_call.secrets`
+  declarations are schema-validated but ignored at runtime; `with` inputs pass
+  evaluated YAML values without extra required/type rejection. Nested result/output
+  propagation updates only the direct caller (intermediate reusable jobs do not
+  update the outer caller's result/outputs).
+- **Job-level fields**: `timeout-minutes`, `continue-on-error`, and `permissions`
+  are parsed and validated but not enforced by the runner.
+
+## Artifact and cache services
+
+- Cache metadata is stored as JSON (`metadata.json`, atomic rename). Cache download
+  responses stream as `application/octet-stream` and support single-range requests;
+  content sniffing, multipart ranges, and conditional requests are not replicated.
+  Artifact v4 JSON responses use compact JSON with identical parsed semantics.
+- Signed URL `expires` fields use local-time formatting; the value is opaque and
+  self-verifying, with the same expiry window.
+- Artifact/cache server startup and shutdown are not emitted as structured log
+  events. Dry runs start neither service.
+- The cache server injects its URL into jobs as `ACTIONS_CACHE_URL`; the artifact
+  server binds loopback for Linux host-network jobs and the outbound address for
+  other container networks unless explicitly configured.
+
+## CLI, configuration, and logging
+
+- `--verbose` enables debug diagnostics for CLI, planner, socket, input, and matrix
+  handling, but the runner emits fewer internal debug events than an exhaustive
+  engine trace.
+- `--bug-report` prints Rust package/version/target/profile metadata for build
+  information. Docker connection errors are synthesized for missing Windows named
+  pipes, nonexistent Unix sockets, and generic connect failures.
+- When no platform configuration exists, the image-selection survey uses a
+  simplified line-based TTY prompt; non-TTY invocations fail with a clear error.
+- Notices are fetched in the background; tests set `ACT_DISABLE_VERSION_CHECK=1` to
+  avoid network access. JSON output escapes strings with standard JSON escaping
+  rather than HTML-escaping `<`, `>`, and `&`.
+- `--list`/`--graph` job ordering within a stage is deterministic and sorted, while
+  some baseline runs may exhibit unstable map iteration order for multi-workflow
+  plans.
+- Replace-GHE action URL/token switches are wired into remote action preparation
+  but are not network-tested against a live server.
+- `--watch` watches the current working directory (not `--directory`), polls every
+  2 seconds, respects `.gitignore`, and exits 0 on the first cancellation signal.
+
+## YAML and schema edge cases
+
+- Action metadata without `runs` or `runs.using` is rejected during action parsing,
+  while schema validation accepts it as a valid-but-incomplete action.
+- Explicit `!!binary` base64 validation errors and custom non-standard YAML tags are
+  approximated.
+- Document-marker-only YAML inputs (`---`) produce a schema mapping error; the
+  implicit empty scalar is reported at the document line.
+- `parse_action`/`parse_workflow` accept steps without `run` or `uses` as an
+  invalid step type; steps with both fail schema validation.
+
+## Compatibility fixture summary
+
+116 fixture directories: **92 PASS**, **12 DIFF**, **9 ENV_BLOCKED**, **3 SUPPORT**.
+
+- **12 DIFF**: `GITHUB_STATE` (one extra empty raw-output logging line, same
+  env/state values); `action-cache-v2-fetch-failure-is-job-error` (same failure
+  behavior, different fetch error wording); `job-container-invalid-credentials`
+  (generic job-failed message instead of including the credential error);
+  `local-action-via-composite-dockerfile` (missing `runs-on` diagnostic wording);
+  `matrix` (matrix job-name padding/order logging); `matrix-exitcode` (matrix job
+  failure result propagation differs); `mysql-service-container-with-health-check`
+  and `services` (`--health-*` container options unsupported); `node` (setup-node
+  cache/toolcache log and warning lines); `path-handling` (`GITHUB_PATH` entry lost
+  after a remote composite action); `uses-composite-with-pre-and-post-steps`
+  (container-archive missing-local-action error text); `uses-nested-composite`
+  (setup-node cache/toolcache timing).
+- **9 ENV_BLOCKED**: `issue-141` (Kubernetes/kind/Docker-in-Docker unavailable);
+  `networking` (rootless ping/hostname capability); `parallel` and
+  `uses-github-short-sha` (external GitHub fetch failures); `python` (external
+  setup-python download/tooling); `services-host-network` and
+  `services-with-container` (verification host port 8080 conflict); `windows-add-env`
+  and `windows-prepend-path` (host lacks `pwsh`).
+- **3 SUPPORT**: `.github`, `actions`, `localdockerimagetest_` (shared fixture
+  inputs, not standalone workflows).

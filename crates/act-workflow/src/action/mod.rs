@@ -1,7 +1,7 @@
 //! Action metadata YAML model and pure parser.
 //!
-//! Mirrors `pkg/model/action.go @9ae6f10`. The parser accepts an in-memory
-//! string and performs no filesystem, environment, clock, or network access.
+//! The parser accepts an in-memory string and performs no filesystem,
+//! environment, clock, or network access.
 
 mod parse;
 
@@ -46,8 +46,7 @@ pub enum ActionError {
 
 /// Parses an `action.yml`/`action.yaml` document into the model.
 ///
-/// Mirrors `ReadAction` from `pkg/model/action.go:133 @9ae6f10`, including the
-/// `pre-if`/`post-if` defaults of `always()`.
+/// Applies the `pre-if`/`post-if` defaults of `always()`.
 ///
 /// # Errors
 ///
@@ -76,7 +75,7 @@ pub enum ActionRunsUsing {
 }
 
 impl ActionRunsUsing {
-    /// Parses a `runs.using` value case-insensitively like Go `UnmarshalYAML`.
+    /// Parses a `runs.using` value case-insensitively.
     ///
     /// # Errors
     ///

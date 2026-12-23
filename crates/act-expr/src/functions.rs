@@ -1,9 +1,8 @@
 //! Built-in functions for GitHub Actions expressions.
 //!
-//! Mirrors `functions.go` and the dispatch tail of `evaluateFuncCall` in
-//! `interpreter.go:611-655` @9ae6f10: `contains`, `startsWith`, `endsWith`,
-//! `join`, `toJSON`, `fromJSON`, `format`, `hashFiles`, and the status
-//! functions `always`, `success`, `failure`, `cancelled`.
+//! Provides `contains`, `startsWith`, `endsWith`, `join`, `toJSON`,
+//! `fromJSON`, `format`, `hashFiles`, and the status functions `always`,
+//! `success`, `failure`, and `cancelled`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -17,8 +16,7 @@ use crate::sha256::Sha256;
 use crate::value::{Value, go_lower};
 
 impl Evaluator<'_> {
-    /// Mirrors `evaluateFuncCall` (`interpreter.go:611-655` @9ae6f10):
-    /// all arguments are evaluated first, then dispatch is case-insensitive.
+    /// All arguments are evaluated first, then dispatch is case-insensitive.
     pub(crate) fn evaluate_func_call(
         &self,
         callee: &str,
@@ -68,12 +66,12 @@ impl Evaluator<'_> {
             "success" => self.fn_success(),
             "failure" => self.fn_failure(),
             "cancelled" => Ok(Value::Bool(self.job_status_is("cancelled"))),
-            // Go reports the callee with its original spelling.
+            // Report the callee with its original spelling.
             _ => Err(EvalError::UnknownFunction(callee.to_string())),
         }
     }
 
-    // Mirrors contains (pkg/exprparser/functions.go:22-45 @9ae6f10).
+    // Contains matches substrings case-insensitively or array elements by equality.
     fn fn_contains(&self, search: &Value, item: &Value) -> Result<bool, EvalError> {
         match search {
             Value::String(_) | Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null => {
@@ -89,8 +87,7 @@ impl Evaluator<'_> {
                 }
                 Ok(false)
             }
-            // Go's switch has no case for maps, structs, or pointers and
-            // falls through to false.
+            // Maps, structs, and pointers never match.
             Value::Object(_) | Value::Struct { .. } | Value::Pointer { .. } => Ok(false),
         }
     }
@@ -101,9 +98,7 @@ impl Evaluator<'_> {
             let Value::String(raw) = arg else {
                 return Err(EvalError::HashFilesNonStringPath);
             };
-            // Mirrors the `./` and `!./` prefix cleanup in
-            // `hashFiles` (pkg/exprparser/functions.go:183-241 @9ae6f10,
-            // using `/` like Go on Unix).
+            // Strip a leading `./` or `!./` prefix from the pattern.
             let mut cleaned = raw.clone();
             if let Some(rest) = raw.strip_prefix("./") {
                 cleaned = rest.to_string();
@@ -169,8 +164,7 @@ impl Evaluator<'_> {
         Ok(Value::Bool(result))
     }
 
-    /// Go reads `impl.env.Job.Status` directly, which panics when `Job` is
-    /// nil; this port treats a missing job as a non-matching status.
+    /// Treats a missing job as a non-matching status.
     fn job_status_is(&self, expected: &str) -> bool {
         self.env()
             .job
@@ -190,7 +184,7 @@ fn require_args(callee: &str, args: &[Value], min: usize) -> Result<(), EvalErro
     Ok(())
 }
 
-// Mirrors startsWith/endsWith (pkg/exprparser/functions.go:47-59 @9ae6f10).
+// Case-insensitive string prefix/suffix test after coercion.
 fn fn_starts_with(search_string: &Value, search_value: &Value) -> bool {
     go_lower(&search_string.coerce_to_string())
         .starts_with(&go_lower(&search_value.coerce_to_string()))
@@ -201,7 +195,7 @@ fn fn_ends_with(search_string: &Value, search_value: &Value) -> bool {
         .ends_with(&go_lower(&search_value.coerce_to_string()))
 }
 
-// Mirrors join (pkg/exprparser/functions.go:140-153 @9ae6f10).
+// Joins array elements, coercing each to a string.
 fn fn_join(array: &Value, sep: &Value) -> Value {
     let separator = sep.coerce_to_string();
     match array {
@@ -213,13 +207,12 @@ fn fn_join(array: &Value, sep: &Value) -> Value {
                 .join(&separator);
             Value::String(joined)
         }
-        // Go wraps non-slice values in a single-element slice, so the
-        // separator never appears.
+        // Non-array values are coerced directly, so the separator never appears.
         other => Value::String(other.coerce_to_string()),
     }
 }
 
-// Mirrors toJSON/fromJSON (pkg/exprparser/functions.go:155-181 @9ae6f10).
+// JSON serialization and parsing helpers for toJSON/fromJSON.
 fn fn_to_json(value: &Value) -> Result<Value, EvalError> {
     if matches!(value, Value::Null) {
         return Ok(Value::String("null".to_string()));
@@ -243,8 +236,8 @@ enum FormatState {
     BracketClose,
 }
 
-/// Mirrors `format` (`functions.go:67-138` @9ae6f10): a small state machine
-/// over `{`, `}`, `{{`, `}}`, and `{N}` placeholders with an int32 index.
+/// Formats a template string with `{`, `}`, `{{`, `}}`, and `{N}`
+/// placeholders using an int32 index.
 fn fn_format(format_value: &Value, args: &[Value]) -> Result<Value, EvalError> {
     let input = format_value.coerce_to_string();
     let mut output = String::new();
@@ -270,8 +263,8 @@ fn fn_format(format_value: &Value, args: &[Value]) -> Result<Value, EvalError> {
                     };
                     replacement_index.clear();
                     if index < 0 {
-                        // Go indexes the slice with a negative number and
-                        // panics; return the closest structured error.
+                        // Negative indices are rejected with the
+                        // missing-arguments error.
                         return Err(EvalError::FormatMissingArguments(input.clone()));
                     }
                     let Some(value) = args.get(index as usize) else {
@@ -288,7 +281,7 @@ fn fn_format(format_value: &Value, args: &[Value]) -> Result<Value, EvalError> {
                     replacement_index.clear();
                     state = FormatState::PassThrough;
                 }
-                // Go panics with "Invalid format parser state" here.
+                // A stray `}` makes the format string invalid.
                 _ => return Err(EvalError::FormatInvalid(input.clone())),
             },
         }
@@ -301,8 +294,8 @@ fn fn_format(format_value: &Value, args: &[Value]) -> Result<Value, EvalError> {
     }
 }
 
-/// Parses a `{N}` index like Go `strconv.ParseInt(s, 10, 32)`: an optional
-/// sign followed by decimal digits, within the int32 range.
+/// Parses a `{N}` index: an optional sign followed by decimal digits, within
+/// the int32 range.
 fn parse_format_index(text: &str) -> Option<i64> {
     if text.is_empty() {
         return None;
@@ -343,9 +336,8 @@ fn job_failure(run: Option<&JobRunStatus>) -> Result<bool, EvalError> {
     Ok(false)
 }
 
-/// Expands `current_job_needs` transitively through `run.needs`, mirroring
-/// `getNeedsTransitive` in `functions.go:244-253` @9ae6f10 while guarding
-/// against cycles that would make Go recurse forever.
+/// Expands `current_job_needs` transitively through `run.needs`, guarding
+/// against cycles.
 fn transitive_needs(run: &JobRunStatus) -> Vec<String> {
     let mut needs = run.current_job_needs.clone();
     let mut seen: BTreeSet<String> = needs.iter().cloned().collect();

@@ -1,12 +1,10 @@
 //! Text and JSON rendering for structured log events.
 //!
 //! Formatters live only in `act-cli`; library crates emit [`LogEvent`] values
-//! and never format user-facing text. Behaviour mirrors the non-colored path
-//! of `jobLogFormatter` and logrus's `JSONFormatter` in
-//! `pkg/runner/logger.go` @9ae6f10, without ANSI colors. Text output masks
-//! first and then applies [`sanitize_terminal`] to the message and job prefix
-//! like `maskedFormatter` wrapping `jobLogFormatter`; JSON output is masked
-//! but not terminal-sanitized.
+//! and never format user-facing text. `TextFormatter` renders job-prefixed
+//! lines with optional ANSI colors; `JsonFormatter` renders flat JSON lines.
+//! Text output masks first and then applies [`sanitize_terminal`] to the
+//! message and job prefix; JSON output is masked but not terminal-sanitized.
 
 use act_core::logging::{LogEvent, LogLevel};
 use act_core::mask::mask_values;
@@ -45,8 +43,8 @@ fn mask_json(value: &Value, secrets: &[String], masks: &[String]) -> Value {
     }
 }
 
-/// Renders log events as single-line JSON compatible with logrus's
-/// `JSONFormatter` (keys flattened alongside `level`, `msg`, and `time`).
+/// Renders log events as single-line JSON with keys flattened alongside
+/// `level`, `msg`, and `time`.
 #[derive(Debug, Clone, Default)]
 pub struct JsonFormatter {
     secrets: Vec<String>,
@@ -67,8 +65,8 @@ impl JsonFormatter {
         self
     }
 
-    /// Formats timestamps in the local timezone with its RFC 3339 offset,
-    /// matching logrus's `time.RFC3339` formatting of a local `Entry.Time`.
+    /// Formats timestamps in the local timezone with its RFC 3339 offset when
+    /// enabled, otherwise in UTC.
     pub fn with_local_time(mut self, local_time: bool) -> Self {
         self.local_time = local_time;
         self
@@ -117,9 +115,8 @@ impl JsonFormatter {
             );
         }
         if !event.step_id.is_empty() {
-            // Mirrors pkg/runner/job_executor.go:133,148 @9ae6f10: setup and
-            // complete job pseudo steps carry the lowercase `stepid` key,
-            // while regular steps use `stepID` (logger.go:132,139).
+            // Setup and complete job pseudo steps carry the lowercase `stepid`
+            // key, while regular steps use `stepID`.
             let key = if event
                 .step_id
                 .iter()
@@ -192,9 +189,8 @@ impl TextFormatter {
 
     /// Enables ANSI colored output with the given SGR foreground code.
     ///
-    /// Mirrors `jobLogFormatter.printColored` in
-    /// `pkg/runner/logger.go:323-348` @9ae6f10; without a color the
-    /// non-colored `print` branch is used.
+    /// Without a color, formatting uses the non-colored path that embeds no
+    /// ANSI escape sequences.
     pub fn with_color(mut self, color: u8) -> Self {
         self.color = Some(color);
         self
@@ -202,11 +198,11 @@ impl TextFormatter {
 
     /// Formats one event as one text line terminated by `\n`.
     ///
-    /// Mirrors the non-colored branch of `jobLogFormatter` in
-    /// `pkg/runner/logger.go:350-375` @9ae6f10: masking runs first, trailing
-    /// newlines in the message are stripped, control sequences are removed
-    /// from the message and job prefix, debug events gain `[DEBUG] `, dryrun
-    /// events gain `*DRYRUN* `, and raw output uses the `| ` gutter.
+    /// Masking runs first, trailing newlines in the message are stripped,
+    /// control sequences are removed from the message and job prefix, debug
+    /// events gain `[DEBUG] `, dryrun events gain `*DRYRUN* `, and raw output
+    /// uses the `| ` gutter. Colored output adds ANSI escapes around the
+    /// prefix and markers.
     pub fn format(&self, event: &LogEvent) -> String {
         let secrets = &self.secrets;
         let masks = &self.masks;
@@ -419,9 +415,7 @@ mod tests {
         assert_eq!(TextFormatter::new(false).format(&event), "[] no job\n");
     }
 
-    // Mirrors TestJobLogFormatterStripsControlSequences
-    // (pkg/runner/log_sanitize_test.go:40-49 @9ae6f10) for the non-colored
-    // text formatter.
+    // Non-colored text output strips terminal control sequences after masking.
     #[test]
     fn text_formatter_strips_control_sequences_after_masking() {
         let mut event = LogEvent::new(

@@ -1,8 +1,8 @@
-//! Parsing of remote action references (`owner/repo[/path]@ref`).
+//! Parsing and validation of remote action references
+//! (`owner/repo[/path]@ref`).
 //!
-//! Mirrors `newRemoteAction`, `isRepoSegment`, `isLocalActionPath`,
-//! `validateRemoteActionPaths`, and `safeFilename` from
-//! `pkg/runner/step_action_remote.go @9ae6f10`.
+//! Rejects escaping repository paths and validates that action entrypoints
+//! resolve inside the action checkout.
 
 use std::path::Path;
 
@@ -27,8 +27,7 @@ pub struct RemoteAction {
 impl RemoteAction {
     /// Parses `uses: owner/repo[/path]@ref`.
     ///
-    /// Mirrors `newRemoteAction` (`pkg/runner/step_action_remote.go:298-319
-    /// @9ae6f10`): the ref is mandatory, repository segments may not be `.`,
+    /// The ref is mandatory, repository segments may not be `.`,
     /// `..`, or contain backslashes, and the subpath must stay inside the
     /// repository.
     #[must_use]
@@ -85,9 +84,6 @@ fn is_repo_segment(segment: &str) -> bool {
 }
 
 /// Returns `true` when `p`, a slash-separated path, stays inside a repository.
-///
-/// Mirrors `isLocalActionPath` (`pkg/runner/step_action_remote.go:327-329
-/// @9ae6f10`).
 #[must_use]
 pub fn is_local_action_path(p: &str) -> bool {
     if p.is_empty() {
@@ -96,8 +92,7 @@ pub fn is_local_action_path(p: &str) -> bool {
     is_local_path(&normalize_platform_path(p))
 }
 
-/// Mirrors `safeFilename` (`pkg/runner/step_action_remote.go:358-370
-/// @9ae6f10`): replaces Windows-reserved filename characters with `-`.
+/// Replaces Windows-reserved filename characters with `-`.
 #[must_use]
 pub fn safe_filename(s: &str) -> String {
     s.chars()
@@ -112,9 +107,6 @@ pub fn safe_filename(s: &str) -> String {
 }
 
 /// Validates that action entrypoint paths resolve inside the action checkout.
-///
-/// Mirrors `validateRemoteActionPaths` (`pkg/runner/step_action_remote.go:333-356
-/// @9ae6f10`).
 ///
 /// # Errors
 ///
@@ -154,7 +146,9 @@ pub fn validate_remote_action_paths(
     Ok(())
 }
 
-/// Mirrors Go's `filepath.IsLocal` on a slash-normalized path string.
+/// Reports whether `path`, a slash-normalized path string, is local: non-empty,
+/// relative, and not escaping its root after lexical normalization. On Windows,
+/// drive prefixes are also rejected.
 pub(crate) fn is_local_path(path: &str) -> bool {
     if path.is_empty() {
         return false;

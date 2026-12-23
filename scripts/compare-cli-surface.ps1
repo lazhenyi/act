@@ -1,5 +1,5 @@
-# Compares the Rust act CLI surface with the Go 0.2.91 oracle.
-# Checks --version (against .oracle/baseline), --list-options JSON fields,
+# Compares the Rust act CLI surface with the 0.2.91 reference outputs.
+# Checks --version (against the captured baseline), --list-options JSON fields,
 # flag-name set consistency, and help/exit-code smoke checks.
 # Windows PowerShell 5.1 compatible.
 [CmdletBinding()]

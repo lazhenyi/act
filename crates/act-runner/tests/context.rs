@@ -1,10 +1,7 @@
-//! Ports of the non-container tests in `pkg/runner/run_context_test.go` at
-//! `9ae6f10`.
+//! Non-container `RunContext` tests.
 //!
-//! `TestRunContext_GetBindsAndMounts` is deferred to the container/mount step
-//! (see `docs/porting/mapping.md`). The Go helpers `updateTestIfWorkflow`
-//! write `.github/workflows/test-if.yml` as a side effect; those file writes
-//! are intentionally not ported.
+//! Bind and mount coverage lives in the container tests. These tests do not
+//! write `.github/workflows/test-if.yml` as a side effect.
 
 use std::collections::BTreeMap;
 
@@ -291,9 +288,8 @@ fn go_test_run_context_is_enabled() {
         ]);
         let mut rc = create_if_test_run_context(jobs);
         rc.run.as_mut().unwrap().job_id = "job2".to_owned();
-        // Go's evaluator holds a pointer to the mutable `Run`; this port
-        // snapshots job results at build time, so rebuild after switching the
-        // active job id.
+        // The evaluator snapshots job results at build time, so rebuild after
+        // switching the active job id.
         rc.init_expression_evaluator();
         rc
     };
@@ -995,8 +991,8 @@ fn helper_functions_match_go_semantics() {
     assert_eq!(trim_to_len("abc", 10), "abc");
     assert_eq!(trim_to_len("abc", -1), "");
 
-    // Deterministic container name; mirrors Go createContainerName sanitization
-    // and 63-byte trim plus full SHA-256 suffix.
+    // Deterministic container name: sanitized characters, 63-byte trim, and
+    // full SHA-256 suffix.
     let name = create_container_name(&["act", "TestWorkflowName/TestRCName"]);
     assert!(name.starts_with("act-TestWorkflowName-TestRCName-"));
     let suffix = name.rsplit('-').next().unwrap();

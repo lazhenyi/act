@@ -1,9 +1,8 @@
-//! `--list` table output mirroring `cmd/list.go:printList`.
+//! `--list` table output.
 //!
-//! Mirrors `cmd/list.go:11-107` @9ae6f10: columns are left-aligned with
-//! two-space separators on all widths except `Events`, widths are computed
-//! from byte lengths exactly like Go's `len`, and duplicate job IDs print the
-//! Go warning line after the table.
+//! Columns are left-aligned with two-space separators on all widths except
+//! `Events`, widths are computed from byte lengths, and duplicate job IDs
+//! print a warning line after the table.
 
 use std::io::Write;
 
@@ -29,7 +28,7 @@ fn left(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(padding))
 }
 
-/// Renders the lib/plan table exactly as Go's `printList` does.
+/// Renders the workflow plan as a left-aligned table.
 pub(crate) fn render_list(plan: &Plan) -> String {
     let mut job_id_width = "Job ID".len();
     let mut job_name_width = "Job name".len();

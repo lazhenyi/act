@@ -1,4 +1,4 @@
-//! Parser, lexer, and AST API coverage beyond the ported Go tables.
+//! Parser, lexer, and AST API coverage.
 //!
 //! These tests pin operator precedence and associativity, string and number
 //! literal rules, `${{`/`}}` handling, syntax-error positions and messages,
@@ -67,7 +67,7 @@ fn literals_and_escapes() {
 
 #[test]
 fn keywords_are_case_sensitive() {
-    // actionlint only treats lowercase true/false/null as literals; other
+    // Only lowercase true/false/null are treated as literals; other
     // spellings are variable names, lowercased in the AST.
     assert_eq!(
         parse("TRUE"),
@@ -145,7 +145,7 @@ fn number_literal_formats() {
         parse_err("1e400").message(),
         "parsing invalid float literal \"1e400\": strconv.ParseFloat: parsing \"1e400\": value out of range"
     );
-    // actionlint rejects leading plus and exponent plus signs.
+    // Leading plus and exponent plus signs are rejected.
     assert!(
         parse_err("1e+2")
             .message()
@@ -321,7 +321,7 @@ fn dollar_brace_prefix_and_terminator() {
     assert_eq!(spaced.kind(), bare.kind());
     assert_eq!(spaced.variables()[0].name, "github");
 
-    // Text after the first `}}` is ignored, as in Go Evaluate.
+    // Text after the first `}}` is ignored.
     assert_eq!(parse("github.action }} trailing text"), bare);
 
     // A `}}` inside a string literal does not end the expression.
@@ -341,7 +341,7 @@ fn dollar_brace_prefix_and_terminator() {
     assert_eq!(consumed, 8);
     assert!(matches!(expr, Expr::ObjectDeref { .. }));
 
-    // Without a `}}` terminator the lexer hits EOF like actionlint.
+    // Without a `}}` terminator the lexer hits EOF.
     let err = parse_expression_prefix("true").unwrap_err();
     assert_eq!(err.message(), "unexpected EOF while lexing expression");
     assert_eq!(err.offset(), 4);
@@ -442,7 +442,7 @@ fn empty_and_malformed_inputs_report_structured_errors() {
         "got unexpected character ' ' while lexing == operator, expecting '='"
     );
 
-    // `Evaluate` appends `}}`, so a single brace followed by a space still
+    // Parsing appends `}}`, so a single brace followed by a space still
     // completes the terminator.
     assert_eq!(
         parse("true }"),
@@ -545,8 +545,7 @@ fn ast_query_helpers_for_schema_validation() {
 
 #[test]
 fn visit_order_matches_actionlint() {
-    // IndexAccess visits the index before the operand (actionlint comment:
-    // needed for UntrustedInputChecker).
+    // IndexAccess visits the index before the operand.
     let mut visiting = Vec::new();
     parse("a[b]").visit(&mut |node, entering| {
         if entering && let Expr::Variable { name, .. } = node {

@@ -1,16 +1,12 @@
 //! Terminal control-sequence filtering for user-visible log text.
 //!
-//! Mirrors `sanitizeTerminal` and its helpers in
-//! `pkg/runner/log_sanitize.go @9ae6f10`: step output and job names are
-//! sanitized before terminal rendering so OSC (titles, hyperlinks, clipboard
-//! writes), DCS, APC, PM, SOS, cursor/erase CSI sequences, and other C0/C1
-//! controls cannot drive the terminal. SGR color sequences, tab, newline, and
-//! carriage return are preserved.
+//! Step output and job names are sanitized before terminal rendering so OSC
+//! (titles, hyperlinks, clipboard writes), DCS, APC, PM, SOS, cursor/erase CSI
+//! sequences, and other C0/C1 controls cannot drive the terminal. SGR color
+//! sequences, tab, newline, and carriage return are preserved.
 
 /// Removes terminal control sequences while keeping SGR colors and tabs,
 /// newlines, and carriage returns.
-///
-/// Mirrors `sanitizeTerminal` (`pkg/runner/log_sanitize.go:12-46 @9ae6f10`).
 #[must_use]
 pub fn sanitize_terminal(input: &str) -> String {
     if !needs_sanitize(input) {
@@ -56,8 +52,7 @@ fn needs_sanitize(input: &str) -> bool {
 
 /// Decodes one UTF-8 scalar at `index`, returning the code point and width.
 ///
-/// Invalid or truncated sequences yield `(U+FFFD, 1)` like Go's
-/// `utf8.DecodeRuneInString`.
+/// Invalid or truncated UTF-8 sequences yield `(U+FFFD, 1)`.
 fn decode_rune(bytes: &[u8], index: usize) -> (u32, usize) {
     let first = bytes[index];
     if first < 0x80 {
@@ -161,8 +156,8 @@ fn skip_c1_string(bytes: &[u8], index: usize, csi: bool) -> usize {
 mod tests {
     use super::sanitize_terminal;
 
-    // Mirrors TestSanitizeTerminal (pkg/runner/log_sanitize_test.go:11-38
-    // @9ae6f10).
+    // Covers sanitized control sequences alongside preserved text and SGR
+    // colors.
     #[test]
     fn sanitizes_control_sequences_like_go() {
         let cases: &[(&str, &str)] = &[

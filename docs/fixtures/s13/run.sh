@@ -1,8 +1,8 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 set -euo pipefail
 REPO=/mnt/c/Users/ZhenYi/Documents/Code/prepare/Action
 RS_BIN=/home/act-verify/target-action/workspace/debug/act
-GO_BIN=$REPO/.oracle/act-go-linux-amd64
+BASELINE_BIN=$REPO/.oracle/act-go-linux-amd64
 E2E="$(cd "$(dirname "$0")" && pwd)"
 WORK=/tmp/s13-e2e-$$
 mkdir -p "$WORK"
@@ -61,7 +61,7 @@ PY
 }
 
 run_case rust "$RS_BIN"
-run_case go "$GO_BIN"
+run_case baseline "$BASELINE_BIN"
 
 python3 - "$WORK" <<'PY'
 import re, sys, pathlib
@@ -108,18 +108,18 @@ def norm_case(path):
     return normalized_keys, normalized_lines
 
 rust_keys, rust_lines = norm_case(work / "rust" / "raw.log")
-go_keys, go_lines = norm_case(work / "go" / "raw.log")
-if rust_keys != go_keys:
+baseline_keys, baseline_lines = norm_case(work / "baseline" / "raw.log")
+if rust_keys != baseline_keys:
     print("KEY DIFF")
-    for key in sorted(set(rust_keys) | set(go_keys)):
-        if rust_keys.get(key) != go_keys.get(key):
-            print(f"  {key}: rust={rust_keys.get(key)!r} go={go_keys.get(key)!r}")
+    for key in sorted(set(rust_keys) | set(baseline_keys)):
+        if rust_keys.get(key) != baseline_keys.get(key):
+            print(f"  {key}: rust={rust_keys.get(key)!r} baseline={baseline_keys.get(key)!r}")
     sys.exit(1)
 print(f"key_lines_compared={len(rust_keys)}")
-if rust_lines != go_lines:
+if rust_lines != baseline_lines:
     print("LOG DIFF")
     import difflib
-    for line in list(difflib.unified_diff(go_lines, rust_lines, "go", "rust", lineterm=""))[:40]:
+    for line in list(difflib.unified_diff(baseline_lines, rust_lines, "baseline", "rust", lineterm=""))[:40]:
         print(line)
     sys.exit(1)
 print(f"ordered_log_lines_compared={len(rust_lines)}")

@@ -1,14 +1,13 @@
 //! Reusable workflow job execution.
 //!
-//! Mirrors `pkg/runner/reusable_workflow.go @9ae6f10`: local
-//! (`./.github/workflows/...`) and remote
+//! Local (`./.github/workflows/...`) and remote
 //! (`owner/repo/.github/workflows/...@ref`) calls resolve their workflow,
 //! plan `workflow_call`, and run the callee jobs with a `caller` context that
 //! exposes `with` inputs, secret mappings or `secrets: inherit`, caller
 //! display prefixes, and `on.workflow_call.outputs` remapping into the caller
-//! job's outputs. Unlike Go's unbounded recursion, Rust tracks active sources
-//! on the caller chain and rejects cycles and excessive nesting with a clear
-//! error instead of overflowing the stack.
+//! job's outputs. Active sources are tracked on the caller chain, rejecting
+//! cycles and excessive nesting with a clear error instead of overflowing the
+//! stack.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -42,13 +41,6 @@ struct RemoteReusableWorkflow {
 }
 
 /// Runs one reusable-workflow job call and returns its caller-side result.
-///
-/// Mirrors `newLocalReusableWorkflowExecutor`,
-/// `newRemoteReusableWorkflowExecutor`, `newActionCacheReusableWorkflowExecutor`,
-/// and `newReusableWorkflowExecutor`
-/// (`pkg/runner/reusable_workflow.go:21-130 @9ae6f10`), plus the caller
-/// result/output mapping of `setJobResult`/`setJobOutputs`
-/// (`pkg/runner/job_executor.go:160-199 @9ae6f10`).
 ///
 /// # Errors
 ///
@@ -155,10 +147,9 @@ pub(crate) async fn execute_reusable_workflow(
             let Some(job) = run.job() else {
                 continue;
             };
-            // Mirrors Go: only default callee jobs run jobExecutor and call
-            // setJobResult/setJobOutputs on the caller. A callee job that is
-            // itself reusable updates its own caller (the intermediate job),
-            // not the outer caller.
+            // Only default (non-reusable) callee jobs update the caller's
+            // result and outputs. A callee job that is itself reusable updates
+            // its own caller (the intermediate job), not the outer caller.
             if !job.uses.is_empty() {
                 continue;
             }
@@ -246,8 +237,8 @@ fn check_reusable_chain(chain: &[String], source_key: &str, uses: &str) -> Resul
 }
 
 fn parse_remote_reusable_workflow(uses: &str) -> Option<RemoteReusableWorkflow> {
-    // Mirrors newRemoteReusableWorkflow (pkg/runner/reusable_workflow.go:157-172
-    // @9ae6f10), including the unescaped dot before `github`.
+    // The dot before `github` is intentionally unescaped, so it matches any
+    // character.
     let pattern = Regex::new(r"^([^/]+)/([^/]+)/.github/workflows/([^@]+)@(.*)$").ok()?;
     let captures = pattern.captures(uses)?;
     Some(RemoteReusableWorkflow {

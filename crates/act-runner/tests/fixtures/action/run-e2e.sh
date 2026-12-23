@@ -1,9 +1,8 @@
 #!/bin/sh
 # E2E differential runner for S11 action steps (WSL Podman).
 #
-# Runs scenarios with both the Go oracle and the Rust binary, normalizes only
-# durations and Go-only git warnings (keeping line order), and diffs the
-# normalized logs. Usage:
+# Runs scenarios with the configured binaries, normalizes only durations and
+# git warnings (keeping line order), and diffs the normalized logs. Usage:
 #   sh crates/act-runner/tests/fixtures/action/run-e2e.sh [scenario...]
 set -u
 

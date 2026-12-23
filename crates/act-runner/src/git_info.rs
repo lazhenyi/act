@@ -1,7 +1,7 @@
 //! Real [`GitInfo`] implementation backed by `gix`.
 //!
-//! Mirrors the git lookups in `pkg/common/git/git.go @9ae6f10` used to populate
-//! the `github` context (`ref`, `sha`, `repository`) from the local checkout.
+//! Populates the `github` context (`ref`, `sha`, `repository`) from the local
+//! checkout.
 //! Keeping this implementation in the runner preserves the pure-logic boundary
 //! of `act-workflow`.
 
@@ -93,9 +93,8 @@ impl GitInfo for RepositoryGitInfo {
 
 /// Extracts `owner/repo` from a remote URL, falling back to the raw URL.
 ///
-/// Mirrors `findGitSlug` (`pkg/common/git/git.go:223-254 @9ae6f10`): CodeCommit
-/// URLs return the path after `/v1/repos/`, GitHub URLs return `owner/repo`,
-/// and unrecognized URLs return the URL unchanged.
+/// CodeCommit URLs return the path after `/v1/repos/`, GitHub URLs return
+/// `owner/repo`, and unrecognized URLs return the URL unchanged.
 fn find_github_slug(url: &str, github_instance: &str) -> Result<String, String> {
     let strip_suffix = |value: &str| -> String {
         let trimmed = value.trim_end_matches('/');

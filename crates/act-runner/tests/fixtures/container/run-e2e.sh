@@ -2,15 +2,15 @@
 # E2E differential runner for S10 container jobs (WSL Podman).
 #
 # Runs scenario A (platform image -P), scenario B (container + service with
-# network alias) and scenario C (default workspace vs --bind) with both the Go
-# oracle and the Rust binary, normalizes only durations and Go-only git
-# warnings (keeping line order), and diffs the normalized logs.
+# network alias) and scenario C (default workspace vs --bind) with the
+# configured binaries, normalizes only durations and git warnings (keeping
+# line order), and diffs the normalized logs.
 #
 # Usage:
 #   sh crates/act-runner/tests/fixtures/container/run-e2e.sh
 #
 # Environment:
-#   ACT_GO_ORACLE  path to .oracle/act-go-linux-amd64 (default: repo root)
+#   Baseline binary path override (default: repo root)
 #   ACT_RUST_BIN   path to Rust act binary (default:
 #                  /home/act-verify/target-action/workspace/debug/act)
 #   DOCKER_HOST    Podman socket URI (default: unix:///run/user/1001/podman/podman.sock)

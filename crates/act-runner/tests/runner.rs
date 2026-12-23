@@ -41,7 +41,7 @@ fn raw_matrix(entries: &[(&str, RawValue)]) -> BTreeMap<String, RawValue> {
         .collect()
 }
 
-// Mirrors selectMatrixes (pkg/runner/runner.go:237-254 @9ae6f10).
+// Matrix inclusion filtering tests.
 #[test]
 fn select_matrixes_filters_with_go_printf_semantics() {
     let string = |value: &str| RawValue::String(value.to_owned());
@@ -78,8 +78,7 @@ fn select_matrixes_filters_with_go_printf_semantics() {
             .collect::<BTreeMap<String, BTreeMap<String, bool>>>()
     };
 
-    // Combinations without the filtered dimension are always kept, matching
-    // Go's loop over each original map's keys.
+    // Combinations without the filtered dimension are always kept.
     let filtered = select_matrixes(&original, &target(&[("os", &["ubuntu-latest"])]));
     assert_eq!(filtered.len(), 4);
     assert!(!filtered.contains(&original[2]));
@@ -104,7 +103,7 @@ fn select_matrixes_filters_with_go_printf_semantics() {
     let filtered = select_matrixes(&original, &target(&[("unknown", &["x"])]));
     assert_eq!(filtered.len(), original.len());
 
-    // Go fmt.Sprintf("%v", val) for bool and []interface{}.
+    // Matrix value formatting for bool and sequence values.
     let filtered = select_matrixes(&original, &target(&[("flag", &["true"])]));
     assert_eq!(filtered.len(), original.len());
     let filtered = select_matrixes(&original, &target(&[("flag", &["false"])]));
@@ -473,8 +472,8 @@ jobs:
         })
         .and_then(|event| event.job.clone())
         .expect("a event");
-    // Go oracle probe: stage 0 has no longer sibling, so `wf/a` is not padded
-    // by the longer names in the later stage (per-stage cumulative max).
+    // Stage 0 has no longer sibling, so `wf/a` is not padded by the longer
+    // names in the later stage (per-stage cumulative max).
     assert_eq!(a_job, "wf/a");
     let width = "wf/longername".len();
     let long_job = events

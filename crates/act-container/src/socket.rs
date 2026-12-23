@@ -1,14 +1,12 @@
-//! Docker/Podman socket discovery shared by the port and adapter.
+//! Docker/Podman socket discovery shared by the runtime and adapter.
 //!
-//! Pure translation of `pkg/container/docker_socket.go @9ae6f10`: environment access and
-//! filesystem probing are injected so the decision table is deterministic in
-//! tests and never touches the real host environment implicitly.
+//! Environment access and filesystem probing are injected so the decision
+//! table is deterministic in tests and never touches the real host environment
+//! implicitly.
 
 use crate::error::ContainerError;
 
 /// Default socket locations probed in order when `DOCKER_HOST` is unset.
-///
-/// Mirrors `CommonSocketLocations` in `pkg/container/docker_socket.go @9ae6f10`.
 pub const COMMON_SOCKET_LOCATIONS: &[&str] = &[
     "/var/run/docker.sock",
     "/run/podman/podman.sock",
@@ -28,11 +26,10 @@ pub struct SocketAndHost {
     pub host: String,
 }
 
-/// Expands `$VAR` and `${VAR}` placeholders like Go's `os.ExpandEnv`.
+/// Expands `$VAR` and `${VAR}` placeholders.
 ///
 /// Undefined variables expand to the empty string. A lone `$` or malformed
-/// `${...` sequence is copied literally, matching Go's `os.Expand` behavior
-/// for the subset act uses.
+/// `${...` sequence is copied literally.
 pub fn expand_env(template: &str, lookup: &impl Fn(&str) -> Option<String>) -> String {
     let bytes = template.as_bytes();
     let mut out = String::with_capacity(template.len());
@@ -81,9 +78,7 @@ pub fn expand_env(template: &str, lookup: &impl Fn(&str) -> Option<String>) -> S
 
 /// Reports whether `daemon_path` has a valid `scheme://` prefix.
 ///
-/// Mirrors `isDockerHostURI` in `pkg/container/docker_socket.go @9ae6f10`: the scheme
-/// must consist only of ASCII letters (an empty scheme also passes, matching
-/// Go's `strings.IndexFunc` check).
+/// The scheme must consist only of ASCII letters; an empty scheme also passes.
 pub fn is_docker_host_uri(daemon_path: &str) -> bool {
     if let Some(proto_index) = daemon_path.find("://") {
         let scheme = &daemon_path[..proto_index];
@@ -102,9 +97,8 @@ fn to_slash(path: &str) -> String {
 
 /// Locates the daemon socket from `DOCKER_HOST` or the common locations.
 ///
-/// Returns `Some(uri)` when `DOCKER_HOST` is present (even if empty, matching
-/// Go's `os.LookupEnv`) or a location exists, otherwise `None`.
-/// Mirrors `socketLocation` in `pkg/container/docker_socket.go @9ae6f10`.
+/// Returns `Some(uri)` when `DOCKER_HOST` is present (even if empty) or a
+/// location exists, otherwise `None`.
 pub fn socket_location(
     env: &impl Fn(&str) -> Option<String>,
     exists: &impl Fn(&str) -> bool,
@@ -129,10 +123,9 @@ pub fn socket_location(
 
 /// Resolves the socket to mount and the host URI for the container daemon.
 ///
-/// Ports the case table of `GetSocketAndHost` in
-/// `pkg/container/docker_socket.go @9ae6f10`: `DOCKER_HOST` is never overridden, a `-`
-/// container socket skips mounting, an omitted or invalid socket falls back to
-/// defaults, and a valid `scheme://` socket can supply the host URI.
+/// `DOCKER_HOST` is never overridden, a `-` container socket skips mounting,
+/// an omitted or invalid socket falls back to defaults, and a valid
+/// `scheme://` socket can supply the host URI.
 ///
 /// # Errors
 ///

@@ -2,9 +2,9 @@
 # E2E differential runner for S12 reusable workflows, local repository cache,
 # and log sanitization (WSL).
 #
-# Runs each scenario with both the Go oracle and the Rust binary, normalizes
-# only ANSI-free durations and Go-only git warnings (keeping line order), and
-# diffs the normalized logs. Usage:
+# Runs each scenario with the configured binaries, normalizes only ANSI-free
+# durations and git warnings (keeping line order), and diffs the normalized
+# logs. Usage:
 #   sh crates/act-runner/tests/fixtures/reusable/run-e2e.sh [scenario...]
 # Scenarios: local remote nested fail skip action-override bare local-container
 set -u

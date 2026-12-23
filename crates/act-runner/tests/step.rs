@@ -1,4 +1,4 @@
-//! Go `pkg/runner/step_test.go` and host run-step tests.
+//! Step helper and host run-step tests.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 type EnvMap = BTreeMap<String, String>;
 
-// Mirrors TestMergeIntoMap (pkg/runner/step_test.go:15-72 @9ae6f10).
+// Env map merging with case-sensitive and case-insensitive keys.
 #[test]
 fn go_test_merge_into_map() {
     let cases: Vec<(EnvMap, Vec<EnvMap>, EnvMap)> = vec![
@@ -62,8 +62,8 @@ fn go_test_merge_into_map() {
     }
 }
 
-// Mirrors TestSetupEnv (pkg/runner/step_test.go:114-195 @9ae6f10) using the
-// host act path layout from a synthetic container-style HostEnvironment.
+// Tests `setup_env` using the host act path layout from a synthetic
+// container-style HostEnvironment.
 #[test]
 fn go_test_setup_env() {
     let host = HostEnvironment {
@@ -188,7 +188,7 @@ fn set_if(rc: &mut RunContext, key: &str, status: StepStatus) {
     );
 }
 
-// Mirrors TestIsStepEnabled (pkg/runner/step_test.go:197-277 @9ae6f10).
+// Step enablement across stages and expression results.
 #[test]
 fn go_test_is_step_enabled() {
     let empty = BTreeMap::new();
@@ -220,7 +220,7 @@ fn go_test_is_step_enabled() {
     assert!(is_step_enabled(&mut rc, &empty, "always()", StepStage::Main).unwrap());
 }
 
-// Mirrors TestIsContinueOnError (pkg/runner/step_test.go:279-347 @9ae6f10).
+// Parsing and evaluating `continue-on-error` values.
 #[test]
 fn go_test_is_continue_on_error() {
     let empty = BTreeMap::new();
@@ -233,9 +233,8 @@ fn go_test_is_continue_on_error() {
     assert!(is_continue_on_error(&mut rc, &empty, "${{ 'test' != test }}").is_err());
 }
 
-// Mirrors the non-container scenarios of step_test.go around the step state
-// machine: skipped steps, unsupported uses steps with continue-on-error, and
-// missing run/uses handling.
+// Step state machine cases: skipped steps, unsupported uses steps with
+// continue-on-error, and missing run/uses handling.
 #[tokio::test]
 async fn run_step_skip_and_continue_on_error_states() {
     let dir = tempfile::tempdir().expect("tempdir");

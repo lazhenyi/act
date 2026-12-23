@@ -1,8 +1,8 @@
 //! YAML parsing primitives shared by workflow and action decoding.
 //!
-//! This module wraps `saphyr-parser` (YAML 1.2 events) with the same anchor
-//! and merge-key semantics Go's `yaml.v3` exposes, while keeping values in an
-//! owned [`RawValue`] tree. It performs no file or network I/O.
+//! This module wraps `saphyr-parser` (YAML 1.2 events) with anchor and
+//! merge-key semantics, while keeping values in an owned [`RawValue`] tree. It
+//! performs no file or network I/O.
 
 mod anchors;
 pub(crate) mod ast;
@@ -16,10 +16,9 @@ pub(crate) use value::value_from_ast;
 
 /// Parses a YAML mapping of scalar values into a string map.
 ///
-/// Mirrors `yaml.Unmarshal` into `map[string]string` as used by
-/// `readYamlFile` (`cmd/root.go:329-339` @9ae6f10): an empty document yields
-/// an empty map, keys keep their scalar text, scalar values convert to their
-/// source text, and non-mapping roots or nested collections are rejected.
+/// An empty document yields an empty map, keys keep their scalar text, scalar
+/// values convert to their source text, and non-mapping roots or nested
+/// collections are rejected.
 ///
 /// # Errors
 ///

@@ -1,10 +1,9 @@
-//! Secret and variable resolution mirroring `cmd/secrets.go:newSecrets`.
+//! Secret and variable resolution.
 //!
-//! Mirrors `cmd/secrets.go:14-38` @9ae6f10: keys uppercase, duplicate names
-//! log an error, explicit `KEY=value` wins, bare `KEY` reads the host
-//! environment when non-empty, and otherwise prompts on the terminal with
-//! `term.ReadPassword` semantics (echo hidden, a newline after the attempt,
-//! and a logged error plus exit 1 when reading fails).
+//! Keys are uppercased, duplicate names log an error, explicit `KEY=value`
+//! wins, bare `KEY` reads the host environment when non-empty, and otherwise
+//! prompts on the terminal with echo hidden, a newline after the attempt, and
+//! a logged error plus exit 1 when reading fails.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -24,16 +23,16 @@ pub(crate) trait PasswordReader {
     fn read_hidden(&mut self) -> Result<String, String>;
 }
 
-/// Real terminal reader backed by `rpassword` with Go-compatible non-TTY
-/// errors.
+/// Real terminal reader backed by `rpassword` that returns platform-specific
+/// non-TTY error messages.
 #[derive(Debug, Default)]
 pub(crate) struct TerminalPasswordReader;
 
 impl PasswordReader for TerminalPasswordReader {
     fn read_hidden(&mut self) -> Result<String, String> {
         if !std::io::stdin().is_terminal() {
-            // Go's golang.org/x/term.ReadPassword calls the console API on
-            // Windows and tcgetattr on Unix; both fail on a non-terminal.
+            // Non-terminal input fails before reading: Windows reports an
+            // invalid handle and Unix reports an inappropriate ioctl error.
             return Err(if cfg!(windows) {
                 "The handle is invalid.".to_owned()
             } else {
@@ -46,8 +45,7 @@ impl PasswordReader for TerminalPasswordReader {
 
 /// Resolves `--secret`/`--var` specifications.
 ///
-/// Mirrors `newSecrets` (`cmd/secrets.go:14-38` @9ae6f10). `specs` are
-/// processed in order; duplicate keys log
+/// `specs` are processed in order; duplicate keys log
 /// `Secret NAME is already defined (secrets are case insensitive)` at error
 /// level without stopping. A failed interactive read logs
 /// `failed to read input: <error>` and returns [`CliError::Exit1`].
@@ -55,7 +53,7 @@ impl PasswordReader for TerminalPasswordReader {
 /// # Errors
 ///
 /// Returns [`CliError::Exit1`] when the terminal read fails after logging the
-/// Go-compatible error line.
+/// failed-to-read error line.
 pub(crate) fn resolve_secret_values(
     specs: &[String],
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -97,8 +95,8 @@ pub(crate) fn resolve_secret_values(
     Ok(resolved)
 }
 
-/// Formats a matrix map the way Go's `fmt` prints
-/// `map[string]map[string]bool` (`map[os:map[ubuntu:true]]`).
+/// Formats a nested boolean matrix map for debug output, such as
+/// `map[os:map[ubuntu:true]]`.
 pub(crate) fn go_matrix_debug(matrix: &BTreeMap<String, BTreeMap<String, bool>>) -> String {
     let mut out = String::from("map[");
     for (index, (key, values)) in matrix.iter().enumerate() {

@@ -1,6 +1,6 @@
-//! Additional behavior tests beyond the ported Go tables: Go-compatible JSON
-//! output, `fromJSON` diagnostics, function edge cases, default status-check
-//! injection, job-level status functions, and the `hashFiles` I/O port.
+//! Additional behavior tests for JSON output, `fromJSON` diagnostics,
+//! function edge cases, default status-check injection, job-level status
+//! functions, and the `hashFiles` I/O port.
 
 use std::collections::BTreeMap;
 
@@ -244,7 +244,7 @@ fn to_json_serializes_context_structs_like_go() {
             "}"
         )
     );
-    // Go's WorkflowCallResult has no json tags, so the field is `Outputs`.
+    // The jobs context serializes the field as `Outputs`.
     assert_eq!(
         string_value(&env, "toJSON(jobs)"),
         concat!(
@@ -282,7 +282,7 @@ fn from_json_values_and_errors() {
     )]));
     assert_eq!(value, expected);
 
-    // Non-string arguments report Go's reflect.Kind names.
+    // Non-string arguments report kind names.
     assert_eq!(
         error_message(&env, "fromJSON(123)"),
         "Cannot parse non-string type int as JSON"
@@ -303,13 +303,13 @@ fn from_json_values_and_errors() {
         error_message(&env, "fromJSON(fromJSON('{}'))"),
         "Cannot parse non-string type map as JSON"
     );
-    // `job` is a `*model.JobContext` pointer in Go (reflect.Kind "ptr").
+    // `job` is a pointer value, so its kind name is "ptr".
     assert_eq!(
         error_message(&env, "fromJSON(job)"),
         "Cannot parse non-string type ptr as JSON"
     );
 
-    // Malformed JSON diagnostics mirror Go's encoding/json wording.
+    // Malformed JSON diagnostics use stable wording.
     for input in [
         "fromJSON('')",
         "fromJSON('  ')",
@@ -374,7 +374,7 @@ fn function_edge_cases_and_errors() {
         error_message(&env, "format()"),
         "Function 'format' requires at least 1 argument(s), got 0"
     );
-    // Go evaluates every argument and ignores extras beyond what it indexes.
+    // Every argument is evaluated and extras beyond the indexed ones are ignored.
     assert_eq!(
         evaluate(&env, "contains('abc', 'B', 'ignored')").unwrap(),
         Value::Bool(true)
@@ -390,8 +390,7 @@ fn function_edge_cases_and_errors() {
         evaluate(&env, "contains(fromJSON('{\"a\":1}'), 'a')").unwrap(),
         Value::Bool(false)
     );
-    // Structs/pointers fall through Go's coerceToString switch and reach
-    // reflect.Value.String(), which renders `<Type Value>`.
+    // Structs/pointers render as `<Type Value>` when coerced to a string.
     assert_eq!(
         string_value(&env, "format('{0}', github)"),
         "<*model.GithubContext Value>"
@@ -421,7 +420,7 @@ fn function_edge_cases_and_errors() {
         "The following format string is invalid: 'a}b{0}'"
     );
 
-    // Go's map dereference only descends into struct values; interface map
+    // Map dereference only descends into struct and pointer values; other map
     // values yield null like `fromJSON('{...}').*.prop`.
     assert_eq!(
         evaluate(&env, "matrix.*.a").unwrap(),
@@ -432,7 +431,7 @@ fn function_edge_cases_and_errors() {
         Value::Array(vec![Value::Null, Value::Null])
     );
 
-    // The `is_truthy` free function mirrors Value::is_truthy.
+    // The `is_truthy` free function delegates to Value::is_truthy.
     assert!(is_truthy(&Value::from("x")));
     assert!(!is_truthy(&Value::from(0.0)));
 }
@@ -509,7 +508,7 @@ fn unavailable_context_errors() {
     };
     assert_eq!(evaluate(&with_jobs, "jobs.build").unwrap(), Value::Null);
 
-    // `github`/`job` are nil pointers in Go and yield null instead of errors.
+    // Missing `github`/`job` evaluate as typed nil pointers and yield null instead of errors.
     assert_eq!(evaluate(&env, "github.action").unwrap(), Value::Null);
     assert_eq!(evaluate(&env, "job.status").unwrap(), Value::Null);
 }
@@ -637,8 +636,7 @@ fn default_status_check_injection() {
         "TODO: 'unknown' not implemented"
     );
 
-    // Only a single `${{` prefix is stripped; a second one is a lex error
-    // exactly as in Go's `trim prefix then parse`.
+    // Only a single `${{` prefix is stripped; a second one is a lex error.
     let double_prefix = evaluate_in(
         &success_env,
         &step_config,
@@ -731,8 +729,7 @@ fn status_functions_in_step_and_job_contexts() {
         );
     }
 
-    // Missing job context behaves like a non-matching status instead of the
-    // Go nil-pointer panic.
+    // Missing job context behaves like a non-matching status.
     let empty_env = EvalEnvironment::default();
     assert_eq!(
         evaluate_in(
@@ -889,10 +886,9 @@ fn struct_and_pointer_semantics_match_go_probe() {
         ..Default::default()
     };
 
-    // Go IsTruthy has no struct or pointer branch, so they are falsy; the
-    // `jobs` context is a pointer to a map and is therefore falsy too, while
-    // maps (`steps`, `needs`, `matrix`, `secrets`, `env`, `github.event`)
-    // stay truthy.
+    // Structs and pointers are falsy; the `jobs` context is a pointer to a
+    // map and is therefore falsy too, while maps (`steps`, `needs`, `matrix`,
+    // `secrets`, `env`, `github.event`) stay truthy.
     for input in [
         "!github",
         "!job",
@@ -953,8 +949,8 @@ fn struct_and_pointer_semantics_match_go_probe() {
         );
     }
 
-    // Go coerceToString + reflect.Value.String() spellings captured by the
-    // oracle probe (including anonymous struct tags for container/service).
+    // String coercion type spellings, including anonymous struct tags for
+    // container/service.
     let container_text =
         r#"<struct { ID string "json:\"id\""; Network string "json:\"network\"" } Value>"#;
     let service_text = r#"<struct { ID string "json:\"id\"" } Value>"#;
@@ -987,7 +983,7 @@ fn struct_and_pointer_semantics_match_go_probe() {
         Value::Bool(false)
     );
 
-    // Go reflect.Kind names in fromJSON errors.
+    // Kind names in fromJSON errors.
     for (input, kind) in [
         ("fromJSON(job)", "ptr"),
         ("fromJSON(github)", "ptr"),
@@ -1005,9 +1001,9 @@ fn struct_and_pointer_semantics_match_go_probe() {
         );
     }
 
-    // Nil `github`/`job` are typed nil pointers in Go: falsy, stringify as
+    // Nil `github`/`job` are typed nil pointers: falsy, stringify as
     // `<*T Value>`, property access yields null, JSON is null, and pointer
-    // comparisons keep Go's Kind rules.
+    // comparisons follow the usual kind rules.
     let empty = EvalEnvironment::default();
     assert_eq!(
         string_value(&empty, "format('{0}', github)"),
@@ -1147,7 +1143,7 @@ fn hash_files_port_semantics_and_errors() {
         "hashFiles requires a HashFilesSource in Config"
     );
 
-    // Walk and read failures wrap messages with Go's prefixes.
+    // Walk and read failures wrap messages with their operation prefixes.
     let walk_failure = MemorySource {
         walk_error: Some("permission denied".to_string()),
         ..Default::default()

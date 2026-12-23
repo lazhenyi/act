@@ -1,9 +1,9 @@
 //! Expression evaluator construction and interpolation.
 //!
-//! Mirrors `pkg/runner/expression.go @9ae6f10`: evaluator assembly from
-//! `RunContext` contexts, `rewriteSubExpression` format rewriting, YAML node
-//! evaluation (scalar/mapping/sequence, including GitHub's `${{ insert }}`
-//! and sequence-merge rules), `Interpolate`, `EvalBool`, and workflow
+//! Handles evaluator assembly from `RunContext` contexts, `${{ ... }}`
+//! sub-expression format rewriting, YAML node evaluation
+//! (scalar/mapping/sequence, including GitHub's `${{ insert }}` and
+//! sequence-merge rules), interpolation, boolean evaluation, and workflow
 //! `inputs`/`secrets`/`vars` lookups.
 
 use std::collections::BTreeMap;
@@ -21,10 +21,8 @@ use crate::hash_files::FsHashFilesSource;
 
 /// Evaluates expressions against a snapshot of runner contexts.
 ///
-/// Mirrors Go's `expressionEvaluator` wrapper around
-/// `exprparser.Interpreter` (`pkg/runner/expression.go:231-244`): the
-/// environment and configuration are captured when the evaluator is built,
-/// matching Go's `NewExpressionEvaluator` snapshot semantics.
+/// The environment and configuration are captured when the evaluator is built,
+/// so later changes to the runner context are not observed.
 pub struct ExpressionEvaluator {
     env: EvalEnvironment,
     config: ExprConfig,
@@ -37,9 +35,8 @@ impl ExpressionEvaluator {
 
     /// Evaluates one expression string with the given default status check.
     ///
-    /// Mirrors `evaluate` (`pkg/runner/expression.go:235-244 @9ae6f10`); the
-    /// debug logging and add-mask sanitization are deferred with the runner
-    /// log sink.
+    /// Debug logging and add-mask sanitization are deferred to the runner log
+    /// sink.
     ///
     /// # Errors
     ///
@@ -57,11 +54,10 @@ impl ExpressionEvaluator {
 
     /// Evaluates YAML node expressions in place.
     ///
-    /// Mirrors `EvaluateYamlNode` (`pkg/runner/expression.go:369-378
-    /// @9ae6f10`): scalar nodes containing `${{ ... }}` are rewritten and
-    /// evaluated, mapping keys/values are evaluated recursively, `${{ insert }}`
-    /// merges mapping entries, and sequence results are flattened into a
-    /// non-sequence parent just like GitHub's undocumented merge behavior.
+    /// Scalar nodes containing `${{ ... }}` are rewritten and evaluated,
+    /// mapping keys/values are evaluated recursively, `${{ insert }}` merges
+    /// mapping entries, and sequence results are flattened into a non-sequence
+    /// parent following GitHub's undocumented merge behavior.
     ///
     /// # Errors
     ///
@@ -77,11 +73,10 @@ impl ExpressionEvaluator {
 
     /// Interpolates every `${{ ... }}` sub-expression in `input`.
     ///
-    /// Mirrors `Interpolate` (`pkg/runner/expression.go:380-398 @9ae6f10`):
-    /// inputs without both `${{` and `}}` are returned unchanged; otherwise
+    /// Inputs without both `${{` and `}}` are returned unchanged; otherwise
     /// the string is force-rewritten into one `format(...)` call with
-    /// [`DefaultStatusCheck::None`]. Evaluation failures yield `""` and
-    /// non-string results yield `""` instead of Go's panic.
+    /// [`DefaultStatusCheck::None`]. Evaluation failures and non-string
+    /// results yield `""`.
     #[must_use]
     pub fn interpolate(&self, input: &str) -> String {
         if !input.contains("${{") || !input.contains("}}") {
@@ -102,8 +97,6 @@ impl ExpressionEvaluator {
     }
 
     /// Evaluates a boolean condition with [`rewrite_sub_expression`].
-    ///
-    /// Mirrors `EvalBool` (`pkg/runner/expression.go:400-410 @9ae6f10`).
     ///
     /// # Errors
     ///
@@ -190,9 +183,9 @@ impl ExpressionEvaluator {
                     ret = Some(items[..index].to_vec());
                 }
                 let ret_items = ret.as_mut().expect("ret was initialized above");
-                // Mirrors GitHub's undocumented sequence merge: a nested
-                // sequence produced by evaluating a non-sequence node is
-                // flattened into the parent sequence.
+                // GitHub's undocumented sequence merge: a nested sequence
+                // produced by evaluating a non-sequence node is flattened into
+                // the parent sequence.
                 if matches!(value, RawValue::Sequence(_)) && !was_sequence {
                     if let RawValue::Sequence(inner) = value {
                         ret_items.extend(inner);
@@ -222,9 +215,9 @@ impl ExpressionEvaluator {
 
 /// Evaluates a condition string as a boolean.
 ///
-/// Mirrors `EvalBool` (`pkg/runner/expression.go:400-410 @9ae6f10`):
-/// [`rewrite_sub_expression`] with `force_format = false`, then evaluation
-/// with `default_status_check`, then Go-style truthiness.
+/// Calls [`rewrite_sub_expression`] with `force_format = false`, then
+/// evaluates with `default_status_check`, then converts the result to a
+/// boolean.
 ///
 /// # Errors
 ///
@@ -240,8 +233,6 @@ pub fn eval_bool(
 }
 
 /// Escapes `{` and `}` for an embedded `format()` format string.
-///
-/// Mirrors `escapeFormatString` (`pkg/runner/expression.go:412-414`).
 #[must_use]
 pub fn escape_format_string(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
@@ -257,16 +248,14 @@ pub fn escape_format_string(input: &str) -> String {
 
 /// Rewrites `${{ ... }}` sub-expressions into a single `format(...)` call.
 ///
-/// Mirrors `rewriteSubExpression` (`pkg/runner/expression.go:416-480
-/// @9ae6f10`) byte for byte for the scanning state machine: quoted strings
-/// (including doubled `''` escapes) protect `}}`, literal braces are escaped,
-/// and a single standalone expression is returned unchanged unless
-/// `force_format` is set.
+/// Quoted strings (including doubled `''` escapes) protect `}}`, literal
+/// braces are escaped, and a single standalone expression is returned
+/// unchanged unless `force_format` is set.
 ///
 /// # Errors
 ///
 /// Returns [`RunnerError::UnclosedString`] or
-/// [`RunnerError::UnclosedExpression`] where Go panics on malformed input.
+/// [`RunnerError::UnclosedExpression`] on malformed input.
 pub fn rewrite_sub_expression(input: &str, force_format: bool) -> Result<String, RunnerError> {
     if !input.contains("${{") || !input.contains("}}") {
         return Ok(input.to_owned());
@@ -280,8 +269,8 @@ pub fn rewrite_sub_expression(input: &str, force_format: bool) -> Result<String,
 
     while pos < input.len() {
         if in_string {
-            // Mirrors strPattern `(?:''|[^'])*'`: skip doubled quotes and
-            // stop after the closing single quote.
+            // Scan a single-quoted string: skip doubled quotes and stop after
+            // the closing single quote.
             let mut cursor = pos;
             let mut closed = false;
             while cursor < bytes.len() {
@@ -345,11 +334,10 @@ pub fn rewrite_sub_expression(input: &str, force_format: bool) -> Result<String,
 
 /// Assembles the `inputs` context map.
 ///
-/// Mirrors `getEvaluatorInputs` (`pkg/runner/expression.go:482-536 @9ae6f10`):
-/// workflow-call inputs, `INPUT_*` environment keys lowercased into inputs,
-/// `workflow_dispatch` inputs from event payload/defaults, and `workflow_call`
-/// inputs from event payload/defaults. Boolean inputs are compared to the
-/// string `"true"` exactly like Go's `value == "true"`.
+/// Includes workflow-call inputs, `INPUT_*` environment keys lowercased into
+/// inputs, `workflow_dispatch` inputs from event payload/defaults, and
+/// `workflow_call` inputs from event payload/defaults. Boolean inputs are
+/// compared to the string `"true"`.
 #[must_use]
 pub fn get_evaluator_inputs(
     rc: &mut RunContext,
@@ -413,10 +401,9 @@ pub fn get_evaluator_inputs(
 
 /// Populates workflow-call inputs from the caller's `with` values or defaults.
 ///
-/// Mirrors `setupWorkflowInputs` (`pkg/runner/expression.go:538-567
-/// @9ae6f10`): the caller job's `with` entry is evaluated with the caller's
-/// evaluator, otherwise the `workflow_call` input default is evaluated with
-/// this (called) context's evaluator. Non-call contexts add nothing.
+/// The caller job's `with` entry is evaluated with the caller's evaluator;
+/// otherwise the `workflow_call` input default is evaluated with this (called)
+/// context's evaluator. Non-call contexts add nothing.
 pub fn setup_workflow_inputs(rc: &RunContext, inputs: &mut BTreeMap<String, Value>) {
     let Some(caller) = &rc.caller else {
         return;
@@ -449,8 +436,7 @@ pub fn setup_workflow_inputs(rc: &RunContext, inputs: &mut BTreeMap<String, Valu
 
 /// Returns the `secrets` context for this run.
 ///
-/// Mirrors `getWorkflowSecrets` (`pkg/runner/expression.go:569-590 @9ae6f10`):
-/// reusable-workflow calls read the caller job's `secrets` (or inherit the
+/// Reusable-workflow calls read the caller job's `secrets` (or inherit the
 /// caller's config secrets when `secrets: inherit`), interpolating each value
 /// with the caller's evaluator; other runs use this context's config secrets.
 #[must_use]
@@ -475,8 +461,6 @@ pub fn get_workflow_secrets(rc: &RunContext) -> BTreeMap<String, String> {
 }
 
 /// Returns the `vars` context for this run.
-///
-/// Mirrors `getWorkflowVars` (`pkg/runner/expression.go:592-594 @9ae6f10`).
 #[must_use]
 pub fn get_workflow_vars(rc: &RunContext) -> BTreeMap<String, String> {
     rc.config.vars.clone()
@@ -624,8 +608,7 @@ fn is_regex_space(byte: u8) -> bool {
 }
 
 fn is_insert_directive(key: &str) -> bool {
-    // Mirrors regexp.MustCompile(`\${{\s*insert\s*}}`) in
-    // pkg/runner/expression.go:269 @9ae6f10.
+    // Check for `${{ insert }}` with optional whitespace around `insert`.
     let bytes = key.as_bytes();
     let mut search_from = 0usize;
     while let Some(offset) = key[search_from..].find("${{") {
@@ -659,8 +642,6 @@ impl RunContext {
     }
 
     /// Creates an evaluator using the merged context environment.
-    ///
-    /// Mirrors `NewExpressionEvaluator` (`pkg/runner/expression.go:29-32`).
     pub fn new_expression_evaluator(&mut self) -> ExpressionEvaluator {
         let env = self.get_env().clone();
         self.new_expression_evaluator_with_env(env)
@@ -668,11 +649,9 @@ impl RunContext {
 
     /// Creates an evaluator with an explicit `env` context map.
     ///
-    /// Mirrors `NewExpressionEvaluatorWithEnv`
-    /// (`pkg/runner/expression.go:34-104 @9ae6f10`): assembles `github`,
-    /// `env`, `job`, `jobs`, `steps`, `runner`, `secrets`, `vars`, `strategy`,
-    /// `matrix`, `needs`, and `inputs`, and installs the filesystem
-    /// `hashFiles` adapter.
+    /// Assembles `github`, `env`, `job`, `jobs`, `steps`, `runner`, `secrets`,
+    /// `vars`, `strategy`, `matrix`, `needs`, and `inputs`, and installs the
+    /// filesystem `hashFiles` adapter.
     pub fn new_expression_evaluator_with_env(
         &mut self,
         env: BTreeMap<String, String>,
@@ -715,10 +694,7 @@ impl RunContext {
         ExpressionEvaluator::new(eval_env, self.eval_config("job"))
     }
 
-    /// Creates an evaluator for step-level expressions.
-    ///
-    /// Mirrors `NewStepExpressionEvaluator` (`pkg/runner/expression.go:109-112
-    /// @9ae6f10`) with `rc_inputs = false`.
+    /// Creates an evaluator for step-level expressions with `rc_inputs = false`.
     pub fn new_step_expression_evaluator(
         &mut self,
         step_env: &BTreeMap<String, String>,
@@ -728,9 +704,8 @@ impl RunContext {
 
     /// Creates a step evaluator, optionally using job-level inputs.
     ///
-    /// Mirrors `NewStepExpressionEvaluatorExt`
-    /// (`pkg/runner/expression.go:114-168 @9ae6f10`): `jobs` is unavailable,
-    /// `env` is the step environment, and `Config.Context` is `"step"`.
+    /// `jobs` is unavailable, `env` is the step environment, and
+    /// `Config.Context` is `"step"`.
     pub fn new_step_expression_evaluator_ext(
         &mut self,
         step_env: &BTreeMap<String, String>,

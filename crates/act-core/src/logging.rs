@@ -12,7 +12,7 @@ use serde::Serialize;
 
 /// Severity of a log event.
 ///
-/// Serializes to the lowercase logrus level names used in Go's JSON logs:
+/// Serializes to lowercase JSON log level names:
 /// `trace`, `debug`, `info`, `warning`, `error`, `fatal`, `panic`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,8 +23,7 @@ pub enum LogLevel {
     Debug,
     /// Normal informational output.
     Info,
-    /// Warning about a recoverable problem; logrus spells this level
-    /// `"warning"` in serialized output.
+    /// Warning about a recoverable problem; serializes as `"warning"`.
     #[serde(rename = "warning")]
     Warn,
     /// A failed operation.
@@ -36,7 +35,7 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
-    /// Returns the lowercase logrus level name used in serialized output and
+    /// Returns the lowercase level name used in serialized output and
     /// [`Display`](fmt::Display).
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -59,8 +58,7 @@ impl fmt::Display for LogLevel {
 
 /// UTC instant attached to every log event.
 ///
-/// Formatted as RFC 3339 with second precision (`2026-01-02T03:04:05Z`),
-/// matching logrus's default JSON timestamp format.
+/// Formatted as RFC 3339 with second precision (`2026-01-02T03:04:05Z`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(DateTime<Utc>);
 
@@ -86,9 +84,6 @@ impl Timestamp {
 
     /// Formats the timestamp in the local timezone as RFC 3339 with second
     /// precision.
-    ///
-    /// Mirrors Go's `time.Time.Format(time.RFC3339)` on a local timestamp as
-    /// used by logrus `TextFormatter` and `JSONFormatter`.
     pub fn to_local_rfc3339(&self) -> String {
         self.0
             .with_timezone(&chrono::Local)
@@ -110,9 +105,8 @@ pub type MatrixFields = BTreeMap<String, serde_json::Value>;
 
 /// One structured log record.
 ///
-/// The named fields mirror the logrus `Data` keys set by
-/// `pkg/runner/logger.go:104-143` @9ae6f10 (`job`, `jobID`, `dryrun`,
-/// `matrix`, `step`, `stepID`, `stage`, `raw_output`). `extra` carries any
+/// The named fields carry the structured log keys `job`, `jobID`, `dryrun`,
+/// `matrix`, `step`, `stepID`, `stage`, and `raw_output`. `extra` carries any
 /// additional structured fields a caller needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogEvent {
@@ -122,13 +116,13 @@ pub struct LogEvent {
     pub level: LogLevel,
     /// Human-readable message before formatting or masking.
     pub message: String,
-    /// Job display name (`job` in logrus data).
+    /// Job display name (logged as `job`).
     pub job: Option<String>,
-    /// Job identifier (`jobID` in logrus data).
+    /// Job identifier (logged as `jobID`).
     pub job_id: Option<String>,
     /// Step display name (`step`).
     pub step: Option<String>,
-    /// Nested composite step identifiers (`stepID`, always a list in Go).
+    /// Nested composite step identifiers (logged as `stepID`).
     pub step_id: Vec<String>,
     /// Stage display name (`stage`).
     pub stage: Option<String>,

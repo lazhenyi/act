@@ -1,53 +1,48 @@
 //! Runtime values for the expression engine.
 //!
 //! GitHub Actions expressions are not JSON values: integers and floats are
-//! distinct (`1` formats as `1`, while floats format with Go's `%.15G`),
-//! `Infinity` and `NaN` exist as variables, and Go's evaluator distinguishes
-//! map lookups (missing key yields `null`) from struct lookups (missing field
-//! yields the empty string). A dedicated enum keeps those rules explicit
-//! instead of bending `serde_json::Value` to match Go's reflection-based
-//! interpreter (`pkg/exprparser/interpreter.go` @9ae6f10).
+//! distinct (`1` formats as `1`, while floats use a `%.15G`-style format),
+//! `Infinity` and `NaN` exist as variables, and map lookups (missing key
+//! yields `null`) are distinguished from struct lookups (missing field yields
+//! the empty string). A dedicated enum keeps those rules explicit instead of
+//! bending `serde_json::Value` to this model.
 
 use std::collections::BTreeMap;
 
 /// A value produced or consumed by expression evaluation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
-    /// `null` (Go `nil` / reflect.Invalid).
+    /// `null`.
     Null,
     /// Boolean value.
     Bool(bool),
-    /// Integer value (Go `int`); literals are parsed in the int32 range.
+    /// Integer value; literals are parsed in the int32 range.
     Int(i64),
-    /// Floating-point value (Go `float64`), including infinities and NaN.
+    /// Floating-point value, including infinities and NaN.
     Float(f64),
     /// String value.
     String(String),
-    /// Ordered list (Go `[]interface{}`).
+    /// Ordered list.
     Array(Vec<Value>),
-    /// String-keyed map (Go `map[string]interface{}` / `map[string]string`).
-    /// Entries are sorted by key so evaluation and JSON output are
-    /// deterministic where Go's map iteration order is unspecified.
+    /// String-keyed map. Entries are sorted by key so evaluation and JSON
+    /// output are deterministic.
     Object(BTreeMap<String, Value>),
-    /// Struct-like record with ordered fields, mirroring a Go struct value.
-    /// Missing fields evaluate to `Value::String("")` like Go
-    /// `getPropertyValue`, and `type_name` is the Go `reflect.Type.String()`
-    /// used by reflect's `.String()` (for example `model.StepResult`).
+    /// Struct-like record with ordered fields.
+    /// Missing fields evaluate to `Value::String("")`, and `type_name` is the
+    /// rendered type name used in string coercion.
     Struct {
-        /// Go type name without a leading `*` (e.g. `model.StepResult`).
+        /// Rendered type name without a leading `*`.
         type_name: String,
         /// Ordered `(field, value)` pairs.
         fields: Vec<(String, Value)>,
     },
-    /// Go pointer value, or a typed nil pointer when `target` is `None`.
+    /// Pointer value, or a typed nil pointer when `target` is `None`.
     ///
-    /// Carries the pointer type name so Go's `coerceToString` fallback
-    /// (`reflect.Value.String()` → `<T Value>`) and Go's pointer truthiness
-    /// (pointers are falsy) match the interpreter. Property access
-    /// dereferences the target like `getPropertyValue`'s `reflect.Ptr` case,
-    /// and JSON encoding serializes the pointee (or `null` for a nil pointer).
+    /// Carries the pointer type name so string coercion renders `<T Value>`
+    /// and pointers are falsy. Property access dereferences the target, and
+    /// JSON encoding serializes the pointee (or `null` for a nil pointer).
     Pointer {
-        /// Go type name including the leading `*` (e.g. `*model.GithubContext`).
+        /// Rendered type name including the leading `*`.
         type_name: String,
         /// Pointed-to value; `None` is a typed nil pointer.
         target: Option<Box<Value>>,
@@ -55,11 +50,9 @@ pub enum Value {
 }
 
 impl Value {
-    /// Truthiness rules of Go `IsTruthy` (`interpreter.go:531-556`
-    /// @9ae6f10): booleans use their value, strings are truthy when
+    /// Truthiness rules: booleans use their value, strings are truthy when
     /// non-empty, integers when non-zero, floats when non-NaN and non-zero,
-    /// and maps/slices are always truthy. Structs and pointers fall through
-    /// Go's `default` branch and are `false`.
+    /// and maps/slices are always truthy. Structs and pointers are `false`.
     pub fn is_truthy(&self) -> bool {
         match self {
             Value::Bool(flag) => *flag,
@@ -71,7 +64,7 @@ impl Value {
         }
     }
 
-    /// Go `reflect.Kind` name used in error messages such as
+    /// Kind name used in error messages such as
     /// `Compare not implemented for types: left: map, right: map`.
     pub fn kind_name(&self) -> &'static str {
         match self {
@@ -88,14 +81,12 @@ impl Value {
     }
 
     /// String coercion used by `contains`, `startsWith`, `endsWith`, `join`,
-    /// and `format` (`coerceToString` in `interpreter.go:456-491` @9ae6f10).
+    /// and `format`.
     ///
-    /// Integers render in decimal, floats with Go's `%.15G` (or
+    /// Integers render in decimal, floats with a `%.15G`-style format (or
     /// `Infinity`/`-Infinity`), arrays as `Array`, and objects as `Object`.
-    /// Structs and pointers take Go's `default` branch, which returns the
-    /// `reflect.Value` itself; callers then call `.String()`, producing
-    /// `"<Type Value>"` (for example `<*model.GithubContext Value>` or
-    /// `<exprparser.Needs Value>`). `type_name` reproduces that Go type name.
+    /// Structs and pointers render as `"<Type Value>"` using their
+    /// `type_name`.
     pub fn coerce_to_string(&self) -> String {
         match self {
             Value::Null => String::new(),
@@ -120,8 +111,7 @@ impl Value {
         }
     }
 
-    /// Property access matching Go `getPropertyValue`
-    /// (`interpreter.go:248-317` @9ae6f10).
+    /// Property access on a value.
     ///
     /// * `Struct`: case-insensitive field lookup; a missing field yields `""`.
     /// * `Object`: case-insensitive key lookup; a missing key yields `null`.
@@ -161,15 +151,12 @@ impl Value {
         }
     }
 
-    /// Property access after `.*`, matching Go `getPropertyValueDereferenced`
-    /// (`interpreter.go:319-345` @9ae6f10).
+    /// Property access after `.*`.
     ///
-    /// A map dereference only descends into struct- and pointer-typed values,
-    /// mirroring Go's reflection where `map[string]interface{}` values have
-    /// Kind Interface and `getPropertyValue` ignores that kind (yielding
-    /// `null`), while `map[string]Needs` values are structs and resolve
-    /// normally. A pointer receiver follows Go's `reflect.Ptr` case and calls
-    /// `getPropertyValue` rather than dereferencing as a collection.
+    /// A map dereference only descends into struct- and pointer-typed values;
+    /// other map values yield `null`, while map values that are structs
+    /// resolve normally. A pointer receiver delegates to `get_property`
+    /// rather than dereferencing as a collection.
     pub(crate) fn get_property_dereferenced(&self, property: &str) -> Value {
         match self {
             Value::Struct { .. } | Value::Pointer { .. } => self.get_property(property),
@@ -189,9 +176,8 @@ impl Value {
         }
     }
 
-    /// Applies Go `getSafeValue` (`interpreter.go:567-579` @9ae6f10): float
-    /// zero becomes integer zero, which is why `true && 0.0` evaluates to
-    /// integer `0` and not `0.0`.
+    /// Converts float zero to integer zero, which is why `true && 0.0`
+    /// evaluates to integer `0` and not `0.0`.
     pub(crate) fn safe_value(self) -> Value {
         match self {
             Value::Float(float) => {
@@ -265,9 +251,9 @@ impl From<BTreeMap<String, String>> for Value {
     }
 }
 
-/// Go `strings.ToLower` approximation used by case-insensitive comparisons
-/// and `contains`/`startsWith`/`endsWith`. `U+0130` is mapped to `i` like Go's
-/// simple `unicode.ToLower` instead of Rust's two-character lowercase.
+/// Lowercases a string for case-insensitive comparisons and
+/// `contains`/`startsWith`/`endsWith`. `U+0130` is mapped to `i` instead of
+/// Rust's two-character lowercase.
 pub(crate) fn go_lower(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -280,9 +266,8 @@ pub(crate) fn go_lower(input: &str) -> String {
     out
 }
 
-/// Case-insensitive key comparison approximating Go `strings.EqualFold`
-/// (simple Unicode case folding, including U+017F long s as in
-/// `pkg/common/host_platform.go:19` @9ae6f10).
+/// Case-insensitive key comparison using simple Unicode case folding,
+/// including U+017F long s.
 pub(crate) fn fold_eq(left: &str, right: &str) -> bool {
     if left.is_ascii() && right.is_ascii() {
         return left.eq_ignore_ascii_case(right);
@@ -301,11 +286,11 @@ fn fold_key(input: &str) -> String {
     out
 }
 
-/// Formats a float like Go `fmt.Sprintf("%.15G", f)`.
+/// Formats a float with 15 significant digits (`%.15G` style).
 ///
-/// Go's `%G` with precision 15 uses scientific notation when the decimal
-/// exponent is below `-4` or at least 15, trims trailing zeros, and prints
-/// exponents with at least two digits (`1E-05`, `1E+19`).
+/// Scientific notation is used when the decimal exponent is below `-4` or at
+/// least 15; trailing zeros are trimmed, and exponents are printed with at
+/// least two digits (`1E-05`, `1E+19`).
 pub(crate) fn format_g15(float: f64) -> String {
     if float.is_nan() {
         return "NaN".to_string();
@@ -417,7 +402,7 @@ mod tests {
         assert!(!Value::from("").is_truthy());
         assert!(Value::Array(Vec::new()).is_truthy());
         assert!(Value::Object(BTreeMap::new()).is_truthy());
-        // Go IsTruthy has no struct or pointer cases; both hit `default: false`.
+        // Structs and pointers are always falsy.
         let struct_value = Value::Struct {
             type_name: "model.StepResult".to_string(),
             fields: Vec::new(),

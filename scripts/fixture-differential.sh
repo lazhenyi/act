@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runs the S15 Go runner fixture differential in WSL/Linux.
+# Runs the S15 runner fixture differential in WSL/Linux.
 #
 # Usage:
 #   bash scripts/fixture-differential.sh [--filter name1,name2] [--jobs N]
 #
 # Environment:
-#   ACT_GO_ORACLE  path to .oracle/act-go-linux-amd64 (default: repo root)
+#   Reference binary path override (default: repo root)
 #   ACT_RUST_BIN   path to the Rust act binary (default:
 #                  /home/act-verify/target-action/workspace/debug/act)
 #   ACT_FIXTURE_DOCKER_HOST  Podman socket (default:

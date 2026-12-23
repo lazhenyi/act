@@ -1,10 +1,9 @@
 //! Expression evaluator.
 //!
-//! Mirrors `interpreter.go` from Go `pkg/exprparser` @9ae6f10: input
-//! preprocessing (`${{` stripping, `}}` termination, default status-check
-//! injection), variable and property lookup, coercion rules, comparisons,
-//! short-circuiting logical operators that return operands, and dispatch to
-//! the built-in functions in `functions.rs`.
+//! Handles input preprocessing (`${{` stripping, `}}` termination, default
+//! status-check injection), variable and property lookup, coercion rules,
+//! comparisons, short-circuiting logical operators that return operands, and
+//! dispatch to the built-in functions in `functions.rs`.
 
 use crate::ast::{CompareOp, Expr, LogicalOp};
 use crate::env::{Config, DefaultStatusCheck, EvalEnvironment};
@@ -14,29 +13,28 @@ use crate::value::{Value, go_lower};
 /// Failure raised while parsing or evaluating an expression.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EvalError {
-    /// Parse error; message matches Go `Failed to parse: <actionlint message>`.
+    /// Parse error; message uses the `Failed to parse: <message>` form.
     #[error("Failed to parse: {0}")]
     Parse(String),
     /// Unknown context variable; message matches `Unavailable context: <name>`.
     #[error("Unavailable context: {0}")]
     UnavailableContext(String),
-    /// Unknown function; Go's placeholder message is preserved verbatim.
+    /// Unknown function; message uses the `TODO: '<name>' not implemented` form.
     #[error("TODO: '{0}' not implemented")]
     UnknownFunction(String),
     /// Too few arguments for a built-in function.
     ///
-    /// Go panics with an index-out-of-range error in this situation; this
-    /// port returns a structured error instead of panicking.
+    /// Returned instead of panicking when an indexed argument is missing.
     #[error("Function '{function}' requires at least {min} argument(s), got {actual}")]
     MissingArguments {
         /// Callee name as written in the expression.
         function: String,
-        /// Minimum argument count Go indexes directly.
+        /// Minimum argument count required by the function.
         min: usize,
         /// Argument count supplied.
         actual: usize,
     },
-    /// Both operands were `null`-mismatched in `compareValues`.
+    /// One operand is `null` (`invalid` kind), so comparison is undefined.
     #[error("Compare params of Invalid type: left: {left}, right: {right}")]
     CompareInvalidTypes {
         /// Kind name of the left operand.
@@ -44,8 +42,8 @@ pub enum EvalError {
         /// Kind name of the right operand.
         right: &'static str,
     },
-    /// Comparison of same-kind values that Go does not implement (maps,
-    /// slices, structs).
+    /// Comparison of same-kind values that is not implemented (maps, slices,
+    /// structs).
     #[error("Compare not implemented for types: left: {left}, right: {right}")]
     CompareNotImplemented {
         /// Kind name of the left operand.
@@ -57,16 +55,13 @@ pub enum EvalError {
     #[error("Context '{0}' must be one of 'job' or 'step'")]
     InvalidStatusContext(String),
     /// Job-level status function without [`Config::run`].
-    ///
-    /// Go dereferences a nil `Config.Run` and panics; this port returns an
-    /// error instead.
     #[error("Job run status is required for job-level status checks")]
     MissingJobRunStatus,
     /// Format placeholder contains something other than an int32 index.
     #[error("The following format string is invalid: '{0}'")]
     FormatInvalid(String),
-    /// Format placeholder references an argument that was not supplied (or a
-    /// negative index, which panics in Go).
+    /// Format placeholder references an argument that was not supplied or a
+    /// negative index.
     #[error("The following format string references more arguments than were supplied: '{0}'")]
     FormatMissingArguments(String),
     /// Format string ended while a `{` placeholder was open.
@@ -101,7 +96,7 @@ pub enum EvalError {
 /// Evaluates expressions against an [`EvalEnvironment`] and [`Config`].
 ///
 /// Borrows its inputs so repeated evaluations for the same step do not clone
-/// the environment. Mirrors Go `NewInterpeter(env, config)`.
+/// the environment.
 pub struct Evaluator<'a> {
     env: &'a EvalEnvironment,
     config: &'a Config,
@@ -113,7 +108,7 @@ impl<'a> Evaluator<'a> {
         Self { env, config }
     }
 
-    /// Parses and evaluates `input` with actionlint/Go `Evaluate` semantics.
+    /// Parses and evaluates `input`.
     ///
     /// A single leading `${{` is stripped. When `default_status_check` is not
     /// [`DefaultStatusCheck::None`], an empty input becomes `success()` and an
@@ -137,9 +132,8 @@ impl<'a> Evaluator<'a> {
                 stripped
             };
 
-        // Mirrors Go `Evaluate` exactly: append `}}` to the already-trimmed
-        // input and parse it. A second leading `${{` is therefore a lex error,
-        // not a second prefix strip.
+        // Append `}}` to the already-trimmed input and parse it. A second
+        // leading `${{` is therefore a lex error, not a second prefix strip.
         let mut source = String::with_capacity(effective_input.len() + 2);
         source.push_str(effective_input);
         source.push_str("}}");
@@ -209,7 +203,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    // Mirrors evaluateVariable (pkg/exprparser/interpreter.go:153-189 @9ae6f10).
+    // Variable lookup is case-insensitive on the context name.
     fn evaluate_variable(&self, name: &str) -> Result<Value, EvalError> {
         let lowered = name.to_lowercase();
         match lowered.as_str() {
@@ -219,7 +213,7 @@ impl<'a> Evaluator<'a> {
                 .as_ref()
                 .map(Value::from)
                 .unwrap_or_else(|| {
-                    // Typed nil `*model.GithubContext`: still Kind Ptr in Go.
+                    // Typed nil pointer: keeps pointer kind and type name.
                     Value::Pointer {
                         type_name: crate::env::GITHUB_CONTEXT_POINTER_TYPE.to_string(),
                         target: None,
@@ -227,7 +221,7 @@ impl<'a> Evaluator<'a> {
                 })),
             "env" => Ok(Value::from(self.env.env.clone())),
             "job" => Ok(self.env.job.as_ref().map(Value::from).unwrap_or_else(|| {
-                // Typed nil `*model.JobContext`: still Kind Ptr in Go.
+                // Typed nil pointer: keeps pointer kind and type name.
                 Value::Pointer {
                     type_name: crate::env::JOB_CONTEXT_POINTER_TYPE.to_string(),
                     target: None,
@@ -236,10 +230,9 @@ impl<'a> Evaluator<'a> {
             "jobs" => match &self.env.jobs {
                 None => Err(EvalError::UnavailableContext("jobs".to_string())),
                 Some(jobs) => {
-                    // Go's `EvaluationEnvironment.Jobs` is
-                    // `*map[string]*model.WorkflowCallResult`: a pointer to a
-                    // map, so it is falsy and stringifies as the pointer type
-                    // while property lookup and JSON see the map.
+                    // Wrapped as a pointer to a map: it is falsy and
+                    // stringifies as the pointer type while property lookup
+                    // and JSON see the map.
                     let entries = jobs
                         .iter()
                         .map(|(name, result)| (name.clone(), Value::from(result)))
@@ -276,7 +269,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    // Mirrors evaluateIndexAccess (pkg/exprparser/interpreter.go:191-224 @9ae6f10).
+    // String indices perform property lookup; integer indices index arrays.
     fn evaluate_index_access(&self, operand: &Expr, index: &Expr) -> Result<Value, EvalError> {
         let left = self.evaluate_node(operand)?;
         let right = self.evaluate_node(index)?;
@@ -295,7 +288,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    // Mirrors evaluateLogicalCompare (pkg/exprparser/interpreter.go:581-609 @9ae6f10).
+    // Logical operators short-circuit and return an operand value.
     fn evaluate_logical(
         &self,
         op: LogicalOp,
@@ -312,7 +305,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Mirrors `compareValues` (`interpreter.go:381-422` @9ae6f10).
+    /// Compares two values using implicit coercion when their kinds differ.
     pub(crate) fn compare_values(
         &self,
         left: &Value,
@@ -346,8 +339,7 @@ impl<'a> Evaluator<'a> {
             (Value::Int(left), Value::Float(right)) => Ok(compare_number(*left as f64, *right, op)),
             (Value::Float(left), Value::Int(right)) => Ok(compare_number(*left, *right as f64, op)),
             (Value::Float(left), Value::Float(right)) => Ok(compare_number(*left, *right, op)),
-            // Go returns `true` for null against null regardless of the
-            // operator, including `!=`.
+            // Null compared with null is always true, including for `!=`.
             (Value::Null, Value::Null) => Ok(true),
             (left, right) => {
                 let left_kind = left.kind_name();
@@ -367,7 +359,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Mirrors `coerceToNumber` (`interpreter.go:424-454` @9ae6f10).
+    /// Coerces a value to a number for comparison.
     ///
     /// Strings are re-evaluated as expressions; anything that does not yield
     /// an integer or float becomes `NaN`.

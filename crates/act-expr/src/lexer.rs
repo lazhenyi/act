@@ -1,14 +1,12 @@
 //! Lexer for the GitHub Actions expression grammar.
 //!
-//! Mirrors actionlint v1.7.7 `expr_lexer.go`, the lexer Go `pkg/exprparser`
-//! @9ae6f10 delegates to: the token set, number literal rules (decimal, hex,
-//! scientific), single-quoted strings with `''` escapes, whitespace skipping,
-//! and the `}}` terminator token that ends an interpolated expression.
+//! Covers the token set, number literal rules (decimal, hex, scientific),
+//! single-quoted strings with `''` escapes, whitespace skipping, and the `}}`
+//! terminator token that ends an interpolated expression.
 
 use crate::ast::{ParseError, Position};
 
-/// Expected-character lists copied from actionlint `expr_lexer.go` so error
-/// messages match the Go oracle verbatim.
+/// Expected-character lists used in lexer error messages.
 const EXPECTED_PUNCT_CHARS: &str =
     "''', '}', '(', ')', '[', ']', '.', '!', '<', '>', '=', '&', '|', '*', ',', ' '";
 const EXPECTED_DIGIT_CHARS: &str = "'0'..'9'";
@@ -40,7 +38,7 @@ pub(crate) enum TokenKind {
 }
 
 impl TokenKind {
-    /// Spelling used by actionlint's `TokenKind.String()` in diagnostics.
+    /// Spelling used for this token kind in diagnostics.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             TokenKind::Ident => "IDENT",
@@ -123,8 +121,7 @@ impl<'a> Lexer<'a> {
         Some(ch)
     }
 
-    /// Consumes the current character and returns the next one, matching
-    /// actionlint's `eat()` helper.
+    /// Consumes the current character and returns the next one.
     fn eat(&mut self) -> Option<char> {
         self.advance();
         self.peek()
@@ -153,7 +150,7 @@ impl<'a> Lexer<'a> {
             Some(ch) => format!("character {}", quote_rune(ch)),
             None => "EOF".to_string(),
         };
-        // Mirrors actionlint's hint when a double quote is used as a delimiter.
+        // Hint when a double quote is used as a delimiter.
         let note = if r == Some('"') {
             ". do you mean string literals? only single quotes are available for string delimiter"
         } else {
@@ -440,8 +437,8 @@ fn is_hex(ch: char) -> bool {
     ch.is_ascii_hexdigit()
 }
 
-/// Formats a character the way Go's `strconv.QuoteRune` does for the common
-/// printable and escaped cases used in lexer diagnostics.
+/// Formats a character for lexer diagnostics, escaping control and quote
+/// characters.
 fn quote_rune(ch: char) -> String {
     match ch {
         '\'' => "'\\''".to_string(),

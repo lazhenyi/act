@@ -1,11 +1,9 @@
-//! `--watch` polling loop mirroring `cmd/root.go:watchAndRun` + go-fswatch.
+//! `--watch` polling loop.
 //!
-//! Mirrors `watchAndRun` (`cmd/root.go:796-843` @9ae6f10): the watched
-//! directory is the process working directory (not `--directory`), a
-//! `.gitignore` in that directory filters files, polling uses the same
-//! two-second interval and change rules as `go-fswatch` v1.0.0, the command
-//! runs once before watching, and the first interrupt (SIGINT/SIGTERM)
-//! cancels the run and exits successfully.
+//! The watched directory is the process working directory (not `--directory`),
+//! a `.gitignore` in that directory filters files, polling runs every two
+//! seconds, the command runs once before watching, and the first interrupt
+//! (SIGINT/SIGTERM) cancels the run and exits successfully.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -25,8 +23,8 @@ struct IgnorePattern {
     has_slash: bool,
 }
 
-/// Minimal gitignore matcher covering the patterns `go-fswatch` passes to
-/// `sabhiram/go-gitignore` in act's watch loop.
+/// Minimal gitignore matcher that recognizes comments, negation, directory-only
+/// patterns, anchoring, and `*`/`?`/`**` globs.
 struct IgnoreMatcher {
     patterns: Vec<IgnorePattern>,
 }
@@ -270,13 +268,11 @@ async fn sleep_or_cancel(cancellation: &tokio_util::sync::CancellationToken) {
 /// Runs `run_once` once immediately, then watches the current directory and
 /// reruns it on changes until cancelled by SIGINT/SIGTERM.
 ///
-/// Mirrors `watchAndRun` (`cmd/root.go:796-843` @9ae6f10).
-///
 /// # Errors
 ///
 /// Returns [`CliError::Message`] when the current directory or `.gitignore`
-/// cannot be read (`compile "<path>": <error>` like Go), or when a run fails
-/// after the initial run.
+/// cannot be read (`compile "<path>": <error>`), or when a run fails after the
+/// initial run.
 pub(crate) async fn watch_and_run<F, Fut>(
     logger: &RootLogger,
     cancellation: tokio_util::sync::CancellationToken,
@@ -334,8 +330,8 @@ where
         if cancellation.is_cancelled() {
             break;
         }
-        // Mirrors go-fswatch folder.go: the snapshot and change check happen
-        // before the two-second sleep, and the change is dispatched after it.
+        // The snapshot and change check happen before the two-second sleep, and
+        // the change is dispatched after it.
         let updated = snapshot(&dir, &ignore);
         let (new_items, moved_items, modified_items) = change_details(&entries, &updated);
         entries = updated;

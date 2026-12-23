@@ -1,11 +1,10 @@
-//! Dotenv parser matching `github.com/joho/godotenv` v1.5.1 `Read`.
+//! Pure dotenv parser.
 //!
-//! Mirrors `parser.go:parseBytes` in godotenv v1.5.1 (the version pinned by
-//! the Go reference's `go.mod`): `KEY=VALUE` and YAML-style `KEY: VALUE`
-//! assignments, `export` prefixes, full-line comments, trailing ` #`
-//! comments on unquoted values, single/double quoted values, escape handling,
-//! and `$VAR`/`${VAR}` expansion against values parsed earlier in the same
-//! file. It is pure: no filesystem, environment, or clock access.
+//! Supports `KEY=VALUE` and YAML-style `KEY: VALUE` assignments, `export`
+//! prefixes, full-line comments, trailing ` #` comments on unquoted values,
+//! single/double quoted values, escape handling, and `$VAR`/`${VAR}` expansion
+//! against values parsed earlier in the same file. It is pure: no filesystem,
+//! environment, or clock access.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +12,7 @@ use std::fmt;
 /// Error raised while parsing a dotenv file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DotenvError {
-    /// A line ended with no key and no remaining input (Go `zero length string`).
+    /// A line ended with no key and no remaining input.
     ZeroLength,
     /// A character outside `[A-Za-z0-9_.]` appeared in a variable name.
     UnexpectedCharacter {
@@ -50,8 +49,7 @@ impl std::error::Error for DotenvError {}
 
 /// Parses a dotenv document into key/value pairs.
 ///
-/// Mirrors `godotenv.Parse` (`godotenv.go:30-38`, `parser.go:21-45` v1.5.1):
-/// later entries overwrite earlier ones and variable references resolve only
+/// Later entries overwrite earlier ones and variable references resolve only
 /// against keys defined earlier in the same document.
 ///
 /// # Errors
@@ -245,9 +243,9 @@ fn expand_escapes(input: &str) -> String {
     second
 }
 
-// Mirrors expandVariables in godotenv parser.go v1.5.1: a `\\$` escape or
-// `$(` form drops the leading character, `${NAME}` and `$NAME` expand from
-// keys parsed earlier in the same file, and a bare `$` stays unchanged.
+// A `\\$` escape or `$(` form drops the leading character, `${NAME}` and
+// `$NAME` expand from keys parsed earlier in the same file, and a bare `$`
+// stays unchanged.
 fn expand_variables(input: &str, vars: &BTreeMap<String, String>) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::new();
@@ -382,7 +380,7 @@ mod tests {
             parsed.get("UNQUOTED").map(String::as_str),
             Some("example.com/x")
         );
-        // godotenv looks only at the output map, so unknown names expand to "".
+        // Expansion looks only at the output map, so unknown names expand to "".
         assert_eq!(parsed.get("UNDEFINED").map(String::as_str), Some(""));
         assert_eq!(parsed.get("ESCAPED").map(String::as_str), Some("$HOST"));
     }

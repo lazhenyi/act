@@ -1,14 +1,12 @@
-//! Environment-variable expansion with Go `os.ExpandEnv` semantics.
+//! Environment-variable expansion for `$VAR` and `${VAR}` references.
 
 /// Expands `$VAR` and `${VAR}` references in `input` through `lookup`.
 ///
 /// Undefined variables expand to the empty string. Malformed references
 /// (`${` without a closing brace, or `${}`) are consumed without output, while
-/// a `$` not followed by a variable name is kept verbatim.
-///
-/// Mirrors Go's `os.Expand` / `os.ExpandEnv` (`os/env.go`) @9ae6f10: shell
-/// special variables such as `$1` consume one character, and plain names are
-/// ASCII alphanumerics plus underscore.
+/// a `$` not followed by a variable name is kept verbatim. Shell special
+/// variables such as `$1` consume one character, and plain names are ASCII
+/// alphanumerics plus underscore.
 pub fn expand_env<F>(input: &str, lookup: &F) -> String
 where
     F: Fn(&str) -> Option<String> + ?Sized,
@@ -120,7 +118,7 @@ mod tests {
         assert_eq!(expand("price $ 5", &[]), "price $ 5");
         assert_eq!(expand("cost $", &[]), "cost $");
         assert_eq!(expand("x${}y", &[]), "xy");
-        // Go eats the "${" pair and leaves the unterminated name behind.
+        // The `${` pair is consumed and the unterminated name text remains.
         assert_eq!(expand("x${FOO", &[]), "xFOO");
         assert_eq!(expand("x${", &[]), "x");
         assert_eq!(expand("x$$y", &[("$", "d")]), "xdy");

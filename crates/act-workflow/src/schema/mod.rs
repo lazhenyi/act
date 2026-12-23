@@ -1,11 +1,9 @@
 //! GitHub Actions YAML schema definitions and validator.
 //!
-//! Mirrors `pkg/schema/schema.go @9ae6f10` and embeds the upstream
-//! `workflow_schema.json` and `action_schema.json` assets (`assets/`, copied
-//! byte-for-byte from the Go repository at commit `9ae6f10`). Validation runs
-//! on the YAML arena AST in [`crate::yaml`] and reuses `act-expr` for
-//! actionlint-compatible expression parsing. Everything here is pure: it
-//! performs no filesystem, clock, or network access.
+//! Embeds the `workflow_schema.json` and `action_schema.json` assets
+//! (`assets/`). Validation runs on the YAML arena AST in [`crate::yaml`] and
+//! reuses `act-expr` for actionlint-compatible expression parsing. Everything
+//! here is pure: it performs no filesystem, clock, or network access.
 
 use crate::yaml::YamlError;
 use crate::yaml::ast::{Ast, Node, NodeId, NodeKind};
@@ -23,9 +21,8 @@ const MAX_ALIAS_HOPS: usize = 256;
 
 /// Failure raised while validating YAML against an embedded Actions schema.
 ///
-/// The message matches the Go validator's joined error text, including
-/// `Line: X Column Y: ` prefixes and nested `Failed to match <definition>: `
-/// wrappers.
+/// The message joins validation errors with `Line: X Column Y: ` prefixes and
+/// nested `Failed to match <definition>: ` wrappers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaError {
     message: String,
@@ -101,8 +98,7 @@ impl Schema {
 
     /// Validates action metadata YAML text against `action-root`.
     ///
-    /// Mirrors Go `Action.UnmarshalYAML @9ae6f10`: aliases are not resolved
-    /// before schema validation.
+    /// Aliases are not resolved before schema validation.
     ///
     /// # Errors
     ///
@@ -117,8 +113,8 @@ impl Schema {
         let raw: RawSchema = serde_json::from_str(source)
             .map_err(|error| SchemaError::new(format!("invalid embedded schema: {error}")))?;
         let mut builtins = BTreeMap::new();
-        // Mirrors pkg/schema/schema.go:29-50 @9ae6f10: built-in fallback
-        // definitions used when the JSON table has no entry for a name.
+        // Built-in fallback definitions used when the JSON table has no entry
+        // for a name.
         builtins.insert(
             "any",
             Definition {
@@ -186,9 +182,8 @@ impl Schema {
         })
     }
 
-    // Mirrors pkg/schema/schema.go:29-50 @9ae6f10: unknown names fall back to
-    // the built-in definitions, then to a zero definition whose validation
-    // ends in `unsupported operation`.
+    // Unknown names fall back to the built-in definitions, then to a zero
+    // definition whose validation ends in `unsupported operation`.
     fn definition(&self, name: &str) -> &Definition {
         if let Some(definition) = self.definitions.get(name) {
             return definition;
@@ -267,9 +262,7 @@ struct Definition {
 struct MappingDefinition {
     #[serde(default)]
     properties: BTreeMap<String, MappingProperty>,
-    // Mirrors pkg/schema/schema.go:66 @9ae6f10: Go parses `loose-key-type`
-    // but its checkMapping never reads it, so this port keeps the field for
-    // schema parity without enforcing it.
+    // Parsed from the schema but not enforced; kept for schema parity.
     #[allow(dead_code)]
     #[serde(rename = "loose-key-type", default)]
     loose_key_type: String,
@@ -280,8 +273,7 @@ struct MappingDefinition {
 #[derive(Debug, Clone, Default)]
 struct MappingProperty {
     ty: String,
-    // Mirrors pkg/schema/schema.go:72 @9ae6f10: Go parses `required` but
-    // checkMapping never enforces required properties.
+    // Parsed from the schema but not enforced; kept for schema parity.
     #[allow(dead_code)]
     required: bool,
 }
@@ -301,8 +293,8 @@ struct MappingPropertyObject {
     required: bool,
 }
 
-// Mirrors pkg/schema/schema.go:75-81 @9ae6f10: a property is either a bare
-// definition name or an object with `type` and `required`.
+// A property is either a bare definition name or an object with `type` and
+// `required`.
 impl<'de> Deserialize<'de> for MappingProperty {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -406,8 +398,8 @@ impl<'a> Validator<'a> {
         context
     }
 
-    // Mirrors pkg/schema/schema.go:237-286 @9ae6f10: expression scan first,
-    // then type dispatch in Mapping/Sequence/OneOf/scalar order.
+    // Expression scan first, then type dispatch in mapping/sequence/one-of/
+    // scalar order.
     fn validate(&self, id: NodeId, definition: &str, context: &[String]) -> Result<(), String> {
         let id = self.resolved(id);
         let node = self.node(id);
@@ -466,9 +458,9 @@ impl<'a> Validator<'a> {
         Err("unsupported operation".to_owned())
     }
 
-    // Mirrors pkg/schema/schema.go:202-227 @9ae6f10: every `${{` starts an
-    // independent parse; parse failures keep scanning after the opener, while
-    // successful parses resume at the lexer offset (after `}}`).
+    // Every `${{` starts an independent parse; parse failures keep scanning
+    // after the opener, while successful parses resume at the lexer offset
+    // (after `}}`).
     fn check_expression(&self, id: NodeId, context: &[String]) -> (bool, Vec<String>) {
         let mut value = Self::node_value(self.node(id));
         let mut had_expr = false;
@@ -498,7 +490,6 @@ impl<'a> Validator<'a> {
         }
     }
 
-    // Mirrors pkg/schema/schema.go:125-165 @9ae6f10.
     fn check_single_expression(&self, expr: &Expr, context: &[String]) -> Result<(), String> {
         if context.is_empty() {
             return match expr.literal_kind() {
@@ -554,7 +545,6 @@ impl<'a> Validator<'a> {
         }
     }
 
-    // Mirrors pkg/schema/schema.go:167-200 @9ae6f10.
     fn get_functions(&self, context: &[String]) -> Vec<FunctionInfo> {
         let mut functions = vec![
             FunctionInfo {
@@ -601,7 +591,6 @@ impl<'a> Validator<'a> {
         functions
     }
 
-    // Mirrors pkg/schema/schema.go:288-306 @9ae6f10.
     fn check_string(
         &self,
         id: NodeId,
@@ -640,7 +629,6 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    // Mirrors pkg/schema/schema.go:308-324 @9ae6f10.
     fn check_one_of(
         &self,
         id: NodeId,
@@ -667,7 +655,6 @@ impl<'a> Validator<'a> {
         }
     }
 
-    // Mirrors pkg/schema/schema.go:343-356 @9ae6f10.
     fn check_sequence(
         &self,
         id: NodeId,
@@ -696,7 +683,6 @@ impl<'a> Validator<'a> {
         }
     }
 
-    // Mirrors pkg/schema/schema.go:362-405 @9ae6f10.
     fn check_mapping(
         &self,
         id: NodeId,
@@ -795,8 +781,8 @@ impl<'a> Validator<'a> {
         }
     }
 
-    // Mirrors go-yaml v3 `resolve.go`: explicit tags resolve the scalar first
-    // and then reject mismatched tags with `yaml: cannot decode ...`.
+    // Explicit tags resolve the scalar first and then reject mismatched tags
+    // with `yaml: cannot decode ...`.
     fn resolve_scalar(&self, node: &Node) -> Result<ResolvedScalar, String> {
         let NodeKind::Scalar { value, style } = &node.kind else {
             return Ok(ResolvedScalar::Str);
@@ -825,8 +811,8 @@ impl<'a> Validator<'a> {
             }
             "!!float" => match resolved {
                 ResolvedScalar::Float(_) => Ok(resolved),
-                // go-yaml's resolve defer converts only signed int/int64 to
-                // float64; uint64 values are rejected as `!!int` mismatches.
+                // Only signed integers convert to float64; unsigned values are
+                // rejected as `!!int` mismatches.
                 ResolvedScalar::Int(number) => Ok(ResolvedScalar::Float(number as f64)),
                 _ => Err(cannot_decode_scalar(&resolved, value, tag)),
             },
@@ -847,8 +833,7 @@ impl<'a> Validator<'a> {
         resolve_implicit_scalar(value, true).tag().to_owned()
     }
 
-    // Mirrors go-yaml v3 `decoder.terror` wording for scalar decode failures
-    // that Go returns from `node.Decode` in pkg/schema/schema.go:268-283.
+    // Formats scalar decode failures as `yaml: unmarshal errors:` messages.
     fn decode_error(&self, node: &Node, target: &str) -> String {
         let value = Self::node_value(node);
         let shown = if value.len() > 10 {
@@ -922,9 +907,9 @@ fn is_yaml11_bool(value: &str) -> bool {
     )
 }
 
-// Mirrors Go's `reflect.Value.OverflowUint(uint64(f))` / range checks for the
-// `*byte` target used by the schema `null` definition. Negative fractions
-// truncate to zero and pass (`-0.5` -> 0), while `<= -1` and `>= 256` fail.
+// Range checks for the `uint8` target used by the schema `null` definition.
+// Negative fractions truncate to zero and pass (`-0.5` -> 0), while `<= -1`
+// and `>= 256` fail.
 fn uint8_accepts_float(value: f64) -> bool {
     value.is_finite() && {
         let truncated = value.trunc();
@@ -991,8 +976,8 @@ enum ParsedInteger {
     Unsigned(u64),
 }
 
-// Mirrors Go `strconv.ParseInt(plain, 0, 64)` / `ParseUint(plain, 0, 64)`
-// acceptance in go-yaml v3 `resolve.go` for the common integer spellings.
+// Accepts common integer spellings: decimal, `0x` hex, `0b` binary, `0o`
+// octal, and legacy leading-zero octal.
 fn parse_go_int(value: &str) -> Option<ParsedInteger> {
     let (negative, body) = match value.as_bytes().first() {
         Some(b'-') => (true, &value[1..]),
@@ -1040,7 +1025,6 @@ fn parse_go_int(value: &str) -> Option<ParsedInteger> {
     }
 }
 
-// Mirrors `yamlStyleFloat` in go-yaml v3 `resolve.go`.
 fn is_yaml_style_float(value: &str) -> bool {
     let bytes = value.as_bytes();
     let mut index = 0;
@@ -1080,10 +1064,8 @@ fn is_yaml_style_float(value: &str) -> bool {
     index == bytes.len()
 }
 
-// Mirrors go-yaml v3 `parseTimestamp` (`resolve.go:306-326`) with Go's four
-// `allowedTimestampFormats` layouts:
-// `2006-1-2T15:4:5.999999999Z07:00`, lowercase `t`, `2006-1-2 15:4:5.999999999`,
-// and `2006-1-2`.
+// Recognizes date-only and datetime timestamps: date `YYYY-M-D`, optional time
+// after `T`/`t` with fraction and required zone, or after a space without zone.
 fn is_valid_timestamp(value: &str) -> bool {
     let bytes = value.as_bytes();
     let mut index = 0;
@@ -1160,7 +1142,7 @@ fn is_valid_timestamp(value: &str) -> bool {
             let Some(zone_minute) = read_fixed_digits(bytes, &mut index, 2) else {
                 return false;
             };
-            // Go time.Parse checks hour and minute bounds separately.
+            // Hour and minute bounds are checked separately.
             if zone_hour > 24 || zone_minute > 60 {
                 return false;
             }
@@ -1241,7 +1223,7 @@ fn is_go_regex_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
 }
 
-// Mirrors pkg/schema/schema.go:23 @9ae6f10:
+// Function spec grammar:
 // `^([a-zA-Z0-9_]+)\(([0-9]+),([0-9]+|MAX)\)$`.
 fn parse_context_function(spec: &str) -> Option<FunctionInfo> {
     let open = spec.find('(')?;

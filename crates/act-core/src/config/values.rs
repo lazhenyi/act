@@ -60,8 +60,7 @@ pub fn parse_assignments(specs: &[String]) -> Vec<Assignment> {
 
 /// Parses repeated env/input options into a map, mapping bare keys to `""`.
 ///
-/// Mirrors `parseEnvs` in `cmd/root.go:316-327` @9ae6f10. Later entries
-/// overwrite earlier ones with the same key.
+/// Later entries overwrite earlier ones with the same key.
 pub fn parse_envs(specs: &[String]) -> BTreeMap<String, String> {
     let mut envs = BTreeMap::new();
     for spec in specs {
@@ -79,19 +78,18 @@ pub fn parse_envs(specs: &[String]) -> BTreeMap<String, String> {
 pub struct SecretResolution {
     /// Resolved values keyed by uppercased name.
     pub values: BTreeMap<String, String>,
-    /// Bare keys whose host environment value was missing or empty; Go prompts
-    /// for these interactively, which is deferred to a later step.
+    /// Bare keys whose host environment value was missing or empty; interactive
+    /// prompting for these is deferred to a later step.
     pub missing: Vec<String>,
-    /// Keys flagged by Go's case-insensitive duplicate check.
+    /// Keys flagged by the case-insensitive duplicate check.
     pub duplicates: Vec<String>,
 }
 
 /// Resolves secret/var options, uppercasing keys and falling back to the host
 /// environment for bare keys.
 ///
-/// Mirrors `newSecrets` in `cmd/secrets.go:14-38` @9ae6f10, except that a
-/// missing value is recorded in [`SecretResolution::missing`] instead of
-/// reading from the terminal.
+/// A missing value is recorded in [`SecretResolution::missing`] rather than
+/// read from the terminal.
 pub fn resolve_secrets<F>(specs: &[String], lookup: &F) -> SecretResolution
 where
     F: Fn(&str) -> Option<String> + ?Sized,
@@ -102,8 +100,8 @@ where
             Some((key, value)) => (key.to_uppercase(), Some(value.to_owned())),
             None => (spec.to_uppercase(), None),
         };
-        // Mirrors Go's check `strings.ToUpper(s[key]) == key`: absent keys
-        // read as the empty string, so only an empty key matches on absence.
+        // Compare the uppercased existing value with the key; an absent key
+        // reads as the empty string, so only an empty key matches on absence.
         let existing = resolution
             .values
             .get(&key)
@@ -124,8 +122,6 @@ where
 }
 
 /// Default platform images before user overrides.
-///
-/// Mirrors `newPlatforms` in `cmd/platforms.go:8-13` @9ae6f10.
 pub fn default_platforms() -> BTreeMap<String, String> {
     [
         ("ubuntu-latest", "node:16-buster-slim"),
@@ -140,8 +136,7 @@ pub fn default_platforms() -> BTreeMap<String, String> {
 
 /// Parses `--platform` / `-P` overrides, lowercasing keys.
 ///
-/// Mirrors `newPlatforms` in `cmd/platforms.go:15-20` @9ae6f10: entries whose
-/// `=` split does not yield exactly two parts are ignored.
+/// Entries whose `=` split does not yield exactly two parts are ignored.
 pub fn parse_platforms(specs: &[String]) -> BTreeMap<String, String> {
     let mut platforms = BTreeMap::new();
     for spec in specs {
@@ -183,8 +178,7 @@ impl std::error::Error for MatrixParseError {}
 
 /// Parses `--matrix key:value` specifications into `key -> allowed values`.
 ///
-/// Mirrors `parseMatrix` in `cmd/root.go:369-384` @9ae6f10: only the first
-/// `:` splits the entry and repeated keys accumulate values.
+/// Only the first `:` splits the entry and repeated keys accumulate values.
 ///
 /// # Errors
 ///
@@ -297,7 +291,7 @@ mod tests {
 
     #[test]
     fn resolve_secrets_reports_duplicates_like_go() {
-        // Go compares strings.ToUpper(existing value) with the key before
+        // The uppercased existing value is compared with the key before
         // assigning the new value; an existing value equal to the key (case
         // insensitively) triggers the duplicate report.
         let env: HashMap<&str, &str> = HashMap::new();

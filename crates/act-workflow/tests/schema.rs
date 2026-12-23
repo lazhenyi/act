@@ -1,5 +1,5 @@
-//! Schema validation tests ported from Go `pkg/schema/schema_test.go` plus
-//! oracle-driven coverage for `parse_workflow`/`parse_action` integration.
+//! Schema validation tests plus integration coverage for
+//! `parse_workflow`/`parse_action`.
 
 use act_workflow::action::parse_action;
 use act_workflow::schema::Schema;
@@ -22,7 +22,6 @@ fn action_error(yaml: &str) -> String {
     }
 }
 
-// Mirrors pkg/schema/schema_test.go:10 @9ae6f10 TestAdditionalFunctions.
 #[test]
 fn additional_functions() {
     let yaml = r"
@@ -41,7 +40,6 @@ jobs:
         .expect("direct schema validation should accept status functions");
 }
 
-// Mirrors pkg/schema/schema_test.go:31 @9ae6f10 TestAdditionalFunctionsFailure.
 #[test]
 fn additional_functions_failure() {
     let yaml = r"
@@ -61,7 +59,6 @@ jobs:
     assert!(error.ends_with(STRICT_SUFFIX));
 }
 
-// Mirrors pkg/schema/schema_test.go:52 @9ae6f10 TestAdditionalFunctionsSteps.
 #[test]
 fn additional_functions_steps() {
     let yaml = r"
@@ -76,8 +73,6 @@ jobs:
     parse_workflow(yaml, true).expect("step if status functions should pass");
 }
 
-// Mirrors pkg/schema/schema_test.go:73 @9ae6f10
-// TestAdditionalFunctionsStepsExprSyntax.
 #[test]
 fn additional_functions_steps_expr_syntax() {
     let yaml = r"
@@ -94,7 +89,7 @@ jobs:
 
 #[test]
 fn missing_required_properties_are_accepted_like_go() {
-    // pkg/schema/schema.go parses `required` but never enforces it.
+    // The schema parses `required` but never enforces it.
     for strict in [false, true] {
         parse_workflow("on: push\n", strict).expect("workflow missing jobs is schema-valid");
         parse_workflow(
@@ -110,8 +105,8 @@ fn missing_required_properties_are_accepted_like_go() {
     schema
         .validate_action("name: x\nruns:\n  main: index.js\n")
         .expect("action runs missing using is schema-valid in Go");
-    // Known decode-layer difference documented in docs/porting/mapping.md:
-    // the Rust decode pass still requires `runs`.
+    // The decode pass still requires `runs` even though the schema accepts
+    // its absence.
     assert!(parse_action("name: no runs\n").is_err());
 }
 
@@ -174,8 +169,8 @@ fn explicit_tags_and_null_definition_match_go_yaml() {
             .contains("yaml: cannot decode !!str `nope` as a !!timestamp")
     );
 
-    // Explicit `!!float` integer boundaries: go-yaml converts signed int/int64
-    // to float64, but uint64 values remain `!!int` and fail tag compatibility.
+    // Explicit `!!float` integer boundaries: signed integers convert to
+    // float64, but uint64 values remain `!!int` and fail tag compatibility.
     for accepted in [
         "!!float 9223372036854775807",
         "!!float 18446744073709551616",
@@ -832,7 +827,7 @@ jobs:
 
 #[test]
 fn go_oracle_differential_cases() {
-    // Workflow cases (8 invalid inputs) captured from `model.ReadWorkflow`.
+    // Workflow cases (8 invalid inputs).
     let workflow_cases: Vec<(&str, &str, bool, String)> = vec![
         (
             "unknown root property",
@@ -905,14 +900,14 @@ fn go_oracle_differential_cases() {
             assert_eq!(actual, expected, "{name}");
         }
     }
-    // Non-strict accepts unknown string events like Go.
+    // Non-strict accepts arbitrary event strings.
     parse_workflow(
         "on: push2\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n",
         false,
     )
     .expect("lenient on allows arbitrary event string");
 
-    // Action cases (4 invalid inputs) captured from `model.ReadAction`.
+    // Action cases (4 invalid inputs).
     let action_cases: Vec<(&str, &str, &str)> = vec![
         (
             "bad runs type",

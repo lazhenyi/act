@@ -1,5 +1,4 @@
-//! Reusable workflow tests mirroring `pkg/runner/reusable_workflow.go` and
-//! `pkg/runner/expression.go` workflow-call behavior at `9ae6f10`.
+//! Reusable workflow tests covering workflow-call behavior.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -344,8 +343,8 @@ async fn nested_reusable_matches_go_caller_result_semantics() {
         .expect("nested plan succeeds");
 
     let outer = job_by_id(&plan, "outer");
-    // Go only propagates setJobResult from default callee jobs; the
-    // intermediate reusable job does not update the outer caller.
+    // Only default callee jobs propagate result and outputs to the caller;
+    // the intermediate reusable job does not update the outer caller.
     assert_eq!(outer.result, "");
     assert!(outer.outputs.is_empty());
     assert_eq!(job_by_id(&plan, "check").result, "success");
@@ -466,8 +465,8 @@ async fn reusable_paths_errors_cycles_and_depth() {
         "name: called\non: workflow_call\njobs:\n  j:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n",
     );
 
-    // Mirrors TestReusableWorkflowPathsStayInRepository kinds of escaping
-    // paths; local and remote forms must refuse paths outside the root.
+    // Escaping paths in local and remote forms must be refused outside the
+    // repository root.
     let escape_yaml = r#"
 name: caller
 on: push

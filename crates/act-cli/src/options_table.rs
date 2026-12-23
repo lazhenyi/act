@@ -1,8 +1,7 @@
-//! Canonical option surface, generated from the Go 0.2.91 oracle output.
+//! Canonical option surface for the `act` CLI.
 //!
-//! Each entry mirrors one pflag definition in cmd/root.go:68-134
-//! @9ae6f10. Names, descriptions, types, defaults, and shorthands are the
-//! source of truth for clap, --list-options, and .actrc parsing.
+//! Names, descriptions, types, defaults, and shorthands are the source of
+//! truth for clap, `--list-options`, and `.actrc` parsing.
 
 use crate::options::{DefaultValue, FlagKind, OptionSpec};
 

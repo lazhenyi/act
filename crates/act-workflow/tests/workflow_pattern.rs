@@ -1,4 +1,4 @@
-//! Parity tests for the pure `workflowpattern` port.
+//! Trigger pattern matching tests.
 
 use act_workflow::workflow_pattern::{
     EmptyTraceWriter, PatternError, TraceWriter, compile_pattern, compile_patterns, filter,
@@ -6,8 +6,7 @@ use act_workflow::workflow_pattern::{
 };
 use std::cell::RefCell;
 
-// Mirrors pkg/workflowpattern/workflow_pattern_test.go:10 @9ae6f10
-// TestMatchPattern: all 64 cases from the Go table in the same order.
+// All 64 matching cases in order.
 #[test]
 fn go_test_match_pattern_all_cases() {
     let cases: [(&[&str], &[&str], bool, bool); 64] = [
@@ -157,8 +156,8 @@ fn go_test_match_pattern_all_cases() {
     }
 }
 
-// Exact regex strings captured from the Go oracle probe for
-// PatternToRegex, including Go's QuoteMeta character set.
+// Exact expected regex strings for `pattern_to_regex`, including the escaping
+// character set for regex metacharacters.
 #[test]
 fn pattern_to_regex_matches_go_probe_outputs() {
     let cases = [

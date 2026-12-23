@@ -1,20 +1,18 @@
 //! Project-file trust checks for `.env`/`.secrets`/`.vars`/`.input`.
 //!
-//! Mirrors `cmd/project_files.go:escapesWorkdir` @9ae6f10: a file the user
-//! names inside the working directory must not resolve through a symlink to a
-//! location outside it. Users may still name explicit paths outside the
-//! workdir; those are trusted as given.
+//! A file the user names inside the working directory must not resolve
+//! through a symlink to a location outside it. Users may still name explicit
+//! paths outside the workdir; those are trusted as given.
 
 use std::path::{Component, Path, PathBuf};
 
 /// Reports whether `path` resolves through symlinks to a location outside
 /// `workdir`.
 ///
-/// Mirrors `escapesWorkdir` (`cmd/project_files.go:12-37` @9ae6f10): an empty
-/// path is not escaping, a path lexically outside `workdir` is a user-named
-/// external path and is trusted (`false`), and a lexical path inside the
-/// workdir is rejected when symlink resolution moves it outside or when the
-/// workdir itself cannot be resolved while the file can.
+/// An empty path is not escaping, a path lexically outside `workdir` is a
+/// user-named external path and is trusted (`false`), and a lexical path
+/// inside the workdir is rejected when symlink resolution moves it outside or
+/// when the workdir itself cannot be resolved while the file can.
 #[must_use]
 pub fn escapes_workdir(workdir: &Path, path: &Path) -> bool {
     if path.as_os_str().is_empty() {
@@ -50,8 +48,8 @@ fn path_clean(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                // A leading `..` in a relative path is preserved by
-                // `filepath.Clean`; absolute paths pop toward the root.
+                // A leading `..` in a relative path is preserved; absolute
+                // paths pop toward the root.
                 if !out.pop() && !path.is_absolute() {
                     out.push(component.as_os_str());
                 }
@@ -77,8 +75,8 @@ fn absolute(path: PathBuf) -> Option<PathBuf> {
         .map(|cwd| path_clean(&cwd.join(path)))
 }
 
-// Mirrors filepath.Rel: both paths are cleaned; different roots or Windows
-// volume prefixes fail with an error.
+// Both paths are cleaned; different roots or Windows volume prefixes fail
+// with an error.
 fn relative(base: &Path, target: &Path) -> Result<PathBuf, ()> {
     let base = path_clean(base);
     let target = path_clean(target);
@@ -120,7 +118,7 @@ fn component_prefix(component: &Component<'_>) -> Option<String> {
     }
 }
 
-// Mirrors filepath.IsLocal: non-empty, relative, and without `..` elements.
+// Local paths are non-empty, relative, and contain no `..` elements.
 fn is_local(path: &Path) -> bool {
     if path.as_os_str().is_empty() || path.is_absolute() {
         return false;
@@ -164,7 +162,7 @@ mod tests {
         let link = workdir.join(".secrets");
         if !make_file_symlink(&outside_file, &link) {
             // Symlink creation may be unavailable to unprivileged Windows
-            // accounts; the Go test skips in the same situation.
+            // accounts; skip the symlink assertions in that case.
             return;
         }
         assert!(escapes_workdir(&workdir, &link));

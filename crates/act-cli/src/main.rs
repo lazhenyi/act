@@ -2,7 +2,7 @@
 //!
 //! This crate is the only place where library crates are wired together:
 //! loading `.actrc` and environment defaults, parsing arguments with `clap`,
-//! implementing Go's `--list`/`--graph`/`--validate`/`--watch`/`--bug-report`/
+//! implementing the `--list`/`--graph`/`--validate`/`--watch`/`--bug-report`/
 //! `--man-page` operations, loading project files, and formatting log events
 //! as text or `--json`. It presents results and owns no business logic;
 //! anything worth asserting in a test belongs in a library crate.
@@ -39,7 +39,7 @@ use crate::notices::NoticeLoader;
 use crate::options::{RuntimeDefaults, build_command, flag_table, get_bool, list_options_json};
 
 /// Workspace version, kept in sync with `[workspace.package]` in the root
-/// manifest and the Go reference's `VERSION` file.
+/// manifest.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {

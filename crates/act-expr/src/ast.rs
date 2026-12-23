@@ -1,10 +1,8 @@
 //! Expression AST, source positions, and the public parsing entry points.
 //!
-//! The node set mirrors actionlint v1.7.7 `expr_ast.go`
-//! (`github.com/rhysd/actionlint`), which the Go `pkg/exprparser` relies on
-//! for syntax. Every node carries the position of its first token so schema
-//! diagnostics and parse errors can point at the offending source. The parser
-//! lives in `parser.rs`.
+//! Every node carries the position of its first token so schema diagnostics
+//! and parse errors can point at the offending source. The parser lives in
+//! `parser.rs`.
 
 use std::fmt;
 
@@ -30,9 +28,9 @@ impl Position {
 
 /// Structured lexing or parsing failure.
 ///
-/// `message` matches the text of actionlint's `ExprError.Message`; the
-/// position is kept separately so callers that just wrap the message (like Go
-/// `Evaluate`'s `Failed to parse: %s`) still see identical wording.
+/// `message` holds the diagnostic without a position prefix; the position is
+/// kept separately so callers that wrap the message as `Failed to parse: %s`
+/// still see stable wording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     message: String,
@@ -47,7 +45,7 @@ impl ParseError {
         }
     }
 
-    /// Message without the position prefix (Go `ExprError.Message`).
+    /// Message without the position prefix.
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -155,9 +153,8 @@ pub enum LiteralKind {
 
 /// Parsed GitHub Actions expression.
 ///
-/// Variable names are stored lowercased like actionlint's `VariableNode`,
-/// while function callees and property names keep actionlint's spelling
-/// (`ObjectDeref` properties are lowercased, callees are not).
+/// Variable names and `ObjectDeref` property names are stored lowercased,
+/// while function callees keep their source spelling.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     /// Context variable reference; `name` is lowercased.
@@ -179,7 +176,7 @@ pub enum Expr {
         /// Position of the token.
         span: Position,
     },
-    /// Integer literal (32-bit range, as in actionlint's `ParseInt(..., 32)`).
+    /// Integer literal (32-bit range).
     Int {
         /// Literal value.
         value: i64,
@@ -295,7 +292,7 @@ impl Expr {
         }
     }
 
-    /// Position of the node's first token (actionlint `Token()`).
+    /// Position of the node's first token.
     pub fn span(&self) -> Position {
         match self {
             Expr::Variable { span, .. }
@@ -314,8 +311,7 @@ impl Expr {
 
     /// Literal kind when this node is an int, float, or string literal.
     ///
-    /// This is the check `pkg/schema/schema.go` performs on the root node's
-    /// token kind in `checkSingleExpression`; `None` covers every other node.
+    /// `None` covers every other node.
     pub fn literal_kind(&self) -> Option<LiteralKind> {
         match self {
             Expr::Int { .. } => Some(LiteralKind::Int),
@@ -325,11 +321,11 @@ impl Expr {
         }
     }
 
-    /// Visits the tree in actionlint's `VisitExprNode` order.
+    /// Visits the tree depth-first.
     ///
     /// The visitor receives `entering = true` before visiting children and
-    /// `entering = false` after. Like actionlint, `IndexAccess` visits its
-    /// index before its operand.
+    /// `entering = false` after. `IndexAccess` visits its index before its
+    /// operand.
     pub fn visit<'a>(&'a self, visitor: &mut dyn FnMut(&'a Expr, bool)) {
         visitor(self, true);
         match self {

@@ -234,9 +234,8 @@ impl fmt::Display for ContainerPath {
 
 /// Target platform in the `os/arch` form used by act's `-P` mappings.
 ///
-/// Mirrors `platformSpec` in `pkg/container/docker_images.go @9ae6f10`; variants are
-/// kept as part of the architecture string because Go splits on the first `/`
-/// only.
+/// Variants are kept as part of the architecture string because the split
+/// happens on the first `/` only.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Platform {
     /// Operating system, for example `linux`.
@@ -334,7 +333,7 @@ impl FileEntry {
 
 // --- container lifecycle models ---
 
-/// Health of a container, mirroring `container.Health` in Go.
+/// Health of a container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     /// A health check is still in its start period.
@@ -479,7 +478,7 @@ pub struct ContainerInfo {
     pub running: bool,
     /// Exit code when the container has exited.
     pub exit_code: Option<i64>,
-    /// Container health derived with the same rules as Go `GetHealth`.
+    /// Container health derived from the daemon state.
     pub health: Health,
     /// Container environment.
     pub env: Vec<String>,
@@ -491,9 +490,7 @@ pub struct ContainerInfo {
 
 /// Docker daemon information reported by `--bug-report`.
 ///
-/// Mirrors the subset of Moby's `system.Info` printed by `bugReport`
-/// (`cmd/root.go:220-246` @9ae6f10). Strings are empty when the daemon omits
-/// them, matching Go's zero values.
+/// Strings are empty when the daemon omits them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostInfo {
     /// Daemon server version.

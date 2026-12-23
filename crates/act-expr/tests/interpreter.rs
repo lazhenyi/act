@@ -1,7 +1,6 @@
-//! Ports of Go `pkg/exprparser/interpreter_test.go` @9ae6f10.
+//! Expression evaluator test tables.
 //!
-//! Each Go test table is reproduced case-for-case; case counts match the Go
-//! source (see the S04 delivery report for the mapping table).
+//! Covers literals, operators, comparisons, and coercion case-by-case.
 
 #![allow(clippy::approx_constant)]
 
@@ -198,7 +197,7 @@ fn test_operators() {
             Some(message) => {
                 let err = result.expect_err("expected an error");
                 assert_eq!(err.to_string(), *message, "case {case}");
-                // Go asserts the output equals the table expectation (nil) even on error.
+                // On error the output is compared against the table expectation (nil).
                 let output = Value::Null;
                 assert_value_eq(&output, expected, case);
             }

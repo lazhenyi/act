@@ -293,7 +293,7 @@ runs:
 ";
     let action = parse_action(yaml).expect("inline composite");
     // `action_schema.json` composite-runs rejects pre-if/post-if; decode fills
-    // the Go ReadAction defaults of always() for every action kind.
+    // the `always()` defaults for every action kind.
     assert_eq!(action.runs.pre_if, "always()");
     assert_eq!(action.runs.post_if, "always()");
     assert_eq!(action.runs.steps.len(), 2);
@@ -315,8 +315,8 @@ fn parse_action_errors() {
     let bad_using = "name: x\nruns:\n  using: ruby\n";
     assert!(parse_action(bad_using).is_err());
 
-    // Go ReadAction accepts steps without `run`/`uses`; Step.Type reports
-    // invalid only once the step is classified.
+    // Steps without `run`/`uses` are accepted during parsing; classification
+    // reports them as invalid.
     let lonely_step = "runs:\n  using: composite\n  steps:\n    - name: lonely\n";
     let action = parse_action(lonely_step).expect("Go ReadAction accepts step without run/uses");
     assert_eq!(action.runs.steps[0].name, "lonely");

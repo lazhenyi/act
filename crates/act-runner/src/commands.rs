@@ -1,10 +1,8 @@
 //! Workflow command parsing and runner file-command processing.
 //!
-//! Mirrors `pkg/runner/command.go`, the file-command helpers in
-//! `pkg/runner/step.go:57-114 @9ae6f10`, and `pkg/container/parse_env_file.go
-//! @9ae6f10`. Commands and environment-file entries mutate [`RunContext`]
-//! state and report what happened as structured log events; formatting and
-//! masking remain in `act-cli`.
+//! Commands and environment-file entries mutate [`RunContext`] state and
+//! report what happened as structured log events; formatting and masking
+//! remain in `act-cli`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -56,10 +54,8 @@ fn parse_with_patterns(ga: &Regex, ado: &Regex, line: &str) -> Option<ParsedComm
 
 /// Parses one raw `::command` or `##[command]` action command line.
 ///
-/// Mirrors `tryParseRawActionCommand` (`pkg/runner/command.go:21-34
-/// @9ae6f10`): GitHub syntax uses `,` property separators and ADO syntax
-/// uses `;`. Lines must end with at least one `\r` or `\n`, matching the Go
-/// regular expressions.
+/// GitHub syntax uses `,` property separators and ADO syntax uses `;`. Lines
+/// must end with at least one `\r` or `\n`.
 #[must_use]
 pub fn try_parse_raw_action_command(line: &str) -> Option<ParsedCommand> {
     let (ga, ado) = compile_patterns()?;
@@ -68,8 +64,7 @@ pub fn try_parse_raw_action_command(line: &str) -> Option<ParsedCommand> {
 
 /// Parses comma- or semicolon-separated `key=value` pairs.
 ///
-/// Mirrors `parseKeyValuePairs` (`pkg/runner/command.go:147-157 @9ae6f10`):
-/// entries without exactly one `=` are ignored.
+/// Entries without exactly one `=` are ignored.
 #[must_use]
 pub fn parse_key_value_pairs(kv_pairs: &str, separator: char) -> BTreeMap<String, String> {
     let mut result = BTreeMap::new();
@@ -83,8 +78,6 @@ pub fn parse_key_value_pairs(kv_pairs: &str, separator: char) -> BTreeMap<String
 }
 
 /// Unescapes `%25`, `%0D`, and `%0A` in a command argument.
-///
-/// Mirrors `unescapeCommandData` (`pkg/runner/command.go:158-168 @9ae6f10`).
 #[must_use]
 pub fn unescape_command_data(arg: &str) -> String {
     arg.replace("%25", "%")
@@ -93,9 +86,6 @@ pub fn unescape_command_data(arg: &str) -> String {
 }
 
 /// Unescapes `%25`, `%0D`, `%0A`, `%3A`, and `%2C` in a property value.
-///
-/// Mirrors `unescapeCommandProperty` (`pkg/runner/command.go:169-181
-/// @9ae6f10`).
 #[must_use]
 pub fn unescape_command_property(arg: &str) -> String {
     arg.replace("%25", "%")
@@ -107,7 +97,6 @@ pub fn unescape_command_property(arg: &str) -> String {
 
 /// Returns whether `name` may not be stored for later steps.
 ///
-/// Mirrors `isBlockedEnvName` (`pkg/runner/step.go:109-114 @9ae6f10`):
 /// GitHub's runner refuses `NODE_OPTIONS` case-insensitively because it
 /// changes how later JavaScript actions start.
 #[must_use]
@@ -136,9 +125,7 @@ fn command_extra(
 impl RunContext {
     /// Returns whether environment variable names are case-insensitive.
     ///
-    /// Mirrors `HostEnvironment.IsEnvironmentCaseInsensitive`
-    /// (`pkg/container/host_environment.go:489-491 @9ae6f10`): host jobs use
-    /// case-insensitive matching on Windows only.
+    /// Host jobs use case-insensitive matching on Windows only.
     #[must_use]
     pub fn is_environment_case_insensitive(&self) -> bool {
         self.host_env.is_some() && cfg!(windows)
@@ -234,9 +221,7 @@ fn apply_save_state(rc: &mut RunContext, name: &str, arg: &str) {
 
 /// Stateful workflow command handler for one step output stream.
 ///
-/// Mirrors the closure returned by `RunContext.commandHandler`
-/// (`pkg/runner/command.go:36-97 @9ae6f10`), including the `stop-commands`
-/// resume token state.
+/// Tracks the `stop-commands` resume token state.
 pub struct CommandHandler {
     resume_command: String,
     patterns: Option<(Regex, Regex)>,
@@ -261,9 +246,7 @@ impl CommandHandler {
     /// Handles one output line.
     ///
     /// Returns `true` when `line` is not a recognized command and should be
-    /// emitted as raw output, `false` when the command was consumed. Mirrors
-    /// the Go `LineHandler` return convention in
-    /// `pkg/common/line_writer.go @9ae6f10`.
+    /// emitted as raw output, `false` when the command was consumed.
     pub fn handle_line(&mut self, rc: &mut RunContext, logger: &RunLogger, line: &str) -> bool {
         let Some((ga, ado)) = &self.patterns else {
             return true;
@@ -399,7 +382,7 @@ pub enum EnvFileError {
     },
 }
 
-/// Splits text into lines using Go `bufio.Scanner` `ScanLines` rules.
+/// Splits text into lines on `\n`, stripping a trailing `\r` from each line.
 fn scan_lines(contents: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
@@ -429,10 +412,9 @@ fn strip_bom(line: &str) -> &str {
 
 /// Parses the contents of a `GITHUB_ENV`-style file command file.
 ///
-/// Mirrors `parseEnvFile` (`pkg/container/parse_env_file.go @9ae6f10`):
-/// supports `key=value` and `key<<DELIMITER` heredocs (joined with `\n`),
-/// strips a UTF-8 BOM from the first line, and reports the same errors for
-/// invalid lines and missing heredoc delimiters.
+/// Supports `key=value` and `key<<DELIMITER` heredocs (joined with `\n`),
+/// strips a UTF-8 BOM from the first line, and reports errors for invalid
+/// lines and missing heredoc delimiters.
 ///
 /// # Errors
 ///
@@ -489,9 +471,7 @@ pub fn parse_env_file(contents: &str) -> Result<BTreeMap<String, String>, EnvFil
 
 /// Reads and parses a runner environment file.
 ///
-/// Mirrors `HostEnvironment.UpdateFromEnv` via `parseEnvFile`: a missing or
-/// unreadable file yields an empty map because Go's `GetContainerArchive`
-/// failure returns `nil` from `parseEnvFile`.
+/// A missing or unreadable file yields an empty map.
 ///
 /// # Errors
 ///
@@ -505,9 +485,8 @@ pub fn read_env_file(path: &Path) -> Result<BTreeMap<String, String>, EnvFileErr
 
 /// Parses the contents of a `GITHUB_PATH` file.
 ///
-/// Mirrors `RunContext.UpdateExtraPath` (`pkg/runner/run_context.go:527-563
-/// @9ae6f10`): the first line's UTF-8 BOM is stripped and non-empty lines are
-/// returned in order.
+/// The first line's UTF-8 BOM is stripped and non-empty lines are returned in
+/// order.
 #[must_use]
 pub fn parse_path_file(contents: &str) -> Vec<String> {
     let lines = scan_lines(contents);
@@ -532,9 +511,6 @@ pub enum EnvFileTarget {
 
 /// Applies a `GITHUB_STATE` or `GITHUB_OUTPUT` file to the run context.
 ///
-/// Mirrors `processRunnerEnvFileCommand` (`pkg/runner/step.go:83-93
-/// @9ae6f10`).
-///
 /// # Errors
 ///
 /// Returns [`CommandFileError`] when the file is malformed.
@@ -553,9 +529,8 @@ pub fn process_env_file_command(
 
 /// Applies parsed `GITHUB_STATE` or `GITHUB_OUTPUT` entries to the run context.
 ///
-/// Mirrors the entry-application loop of `processRunnerEnvFileCommand`
-/// (`pkg/runner/step.go:83-93 @9ae6f10`) without requiring a host path, so
-/// container file downloads and host files share the same semantics.
+/// Operates on parsed entries without requiring a host path, so container file
+/// downloads and host files share the same semantics.
 pub fn apply_env_entries(
     rc: &mut RunContext,
     logger: &RunLogger,
@@ -572,9 +547,7 @@ pub fn apply_env_entries(
 
 /// Applies parsed `GITHUB_ENV` entries, rejecting blocked variable names.
 ///
-/// Mirrors `processRunnerGithubEnvFileCommand`
-/// (`pkg/runner/step.go:95-107 @9ae6f10`), collecting every blocked-name
-/// diagnostic while still applying valid entries.
+/// Collects every blocked-name diagnostic while still applying valid entries.
 ///
 /// # Errors
 ///
@@ -606,9 +579,8 @@ pub fn apply_github_env_entries(
 
 /// Applies a `GITHUB_ENV` file to the run context, rejecting blocked names.
 ///
-/// Mirrors `processRunnerGithubEnvFileCommand`
-/// (`pkg/runner/step.go:95-107 @9ae6f10`): blocked names are collected as
-/// errors while valid entries are still applied.
+/// Blocked names are collected as errors while valid entries are still
+/// applied.
 ///
 /// # Errors
 ///
@@ -629,8 +601,7 @@ pub fn process_github_env_file_command(
 
 /// Applies a `GITHUB_PATH` file by prepending each line to `ExtraPath`.
 ///
-/// Mirrors `RunContext.UpdateExtraPath` (`pkg/runner/run_context.go:527-563
-/// @9ae6f10`); skipped under dryrun.
+/// Skipped under dryrun.
 ///
 /// # Errors
 ///
@@ -653,8 +624,7 @@ pub fn update_extra_path_from_file(
 
 /// Applies the contents of a `GITHUB_PATH` file by prepending each entry.
 ///
-/// Mirrors `RunContext.UpdateExtraPath` (`pkg/runner/run_context.go:527-563
-/// @9ae6f10`) without requiring a host path.
+/// Operates on raw contents without requiring a host path.
 pub fn apply_path_content(rc: &mut RunContext, logger: &RunLogger, contents: &str) {
     for line in parse_path_file(contents) {
         apply_add_path(rc, logger, &line);
@@ -663,8 +633,7 @@ pub fn apply_path_content(rc: &mut RunContext, logger: &RunLogger, contents: &st
 
 /// Reports a non-empty `GITHUB_STEP_SUMMARY` file.
 ///
-/// Mirrors `processRunnerSummaryCommand` (`pkg/runner/step.go:57-81
-/// @9ae6f10`); skipped under dryrun.
+/// Skipped under dryrun.
 ///
 /// # Errors
 ///
@@ -686,8 +655,7 @@ pub fn process_summary_file_command(
 
 /// Reports a non-empty `GITHUB_STEP_SUMMARY` content string.
 ///
-/// Mirrors `processRunnerSummaryCommand` (`pkg/runner/step.go:57-81
-/// @9ae6f10`) without requiring a host path.
+/// Operates on a content string without requiring a host path.
 pub fn emit_summary_content(logger: &RunLogger, summary: &str) {
     if summary.is_empty() {
         return;

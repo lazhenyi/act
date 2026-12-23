@@ -1,9 +1,9 @@
-//! Query-string parsing, URL escaping, and Go-compatible time formatting.
+//! Query-string parsing, URL escaping, and expiry timestamp formatting.
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDateTime, TimeZone, Timelike, Utc};
 
-/// Parses a URL query string like Go's `url.ParseQuery`, preserving pair
-/// order and skipping malformed percent escapes.
+/// Parses a URL query string, preserving pair order and skipping malformed
+/// percent escapes.
 pub(crate) fn parse_query(raw: &str) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     if raw.is_empty() {
@@ -25,7 +25,7 @@ pub(crate) fn parse_query(raw: &str) -> Vec<(String, String)> {
     pairs
 }
 
-/// Returns the first value for `key`, mirroring `url.Values.Get`.
+/// Returns the first value for `key`, or an empty string when absent.
 pub(crate) fn query_get(pairs: &[(String, String)], key: &str) -> String {
     pairs
         .iter()
@@ -74,7 +74,8 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Escapes `input` like Go's `url.QueryEscape`.
+/// Escapes `input` for a URL query string, encoding spaces as `+` and bytes
+/// outside the unreserved set as `%XX`.
 pub(crate) fn query_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for &byte in input.as_bytes() {
@@ -89,12 +90,12 @@ pub(crate) fn query_escape(input: &str) -> String {
     out
 }
 
-/// Formats `now` with Go layout `"2006-01-02 15:04:05.999999999 -0700 MST"`.
+/// Formats `now` as `YYYY-MM-DD HH:MM:SS[.nnnnnnnnn] ±HHMM ZONE` in the local
+/// timezone.
 ///
-/// Mirrors `buildArtifactURL` (`pkg/artifacts/artifacts_v4.go:252-257
-/// @9ae6f10`): the expiry is emitted in the local timezone with trimmed
-/// fractional seconds and offset. The zone abbreviation is omitted when the
-/// host library does not expose one.
+/// The expiry is emitted in the local timezone with trimmed fractional seconds
+/// and offset. The zone abbreviation is omitted when the host library does not
+/// expose one.
 pub(crate) fn format_go_expiry(now: DateTime<Local>) -> String {
     let offset_seconds = now.offset().local_minus_utc();
     let sign = if offset_seconds < 0 { '-' } else { '+' };
@@ -159,7 +160,7 @@ pub(crate) fn parse_go_expiry(input: &str) -> Option<DateTime<Utc>> {
     Some(fixed.with_timezone(&Utc))
 }
 
-/// Trims a single trailing `/`, mirroring Go's `strings.TrimSuffix(value, "/")`.
+/// Trims a single trailing `/` if present.
 pub(crate) fn trim_one_trailing_slash(value: &str) -> &str {
     value.strip_suffix('/').unwrap_or(value)
 }

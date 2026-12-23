@@ -1,11 +1,10 @@
 //! GitHub Actions cache server (`_apis/artifactcache` protocol).
 //!
-//! Mirrors `pkg/artifactcache/handler.go`, `model.go`, and `storage.go`
-//! @9ae6f10. Cache metadata is kept in `<dir>/metadata.json` with atomic
-//! rename replacement instead of Go's embedded bbolt store; records keep the
-//! same fields, ids are allocated sequentially from 1, cache keys are matched
-//! case-insensitively, blob layout matches Go, and garbage collection follows
-//! the same age and duplicate-key rules.
+//! Cache metadata is kept in `<dir>/metadata.json` with atomic rename
+//! replacement; records store the cache entry fields, ids are allocated
+//! sequentially from 1, cache keys are matched case-insensitively, blobs use
+//! the on-disk layout in the `storage` module, and garbage collection applies
+//! the age and duplicate-key retention rules.
 
 mod storage;
 
@@ -35,8 +34,6 @@ use crate::error::CacheError;
 use storage::{CacheStorage, CommitError};
 
 /// Path prefix below the per-run URL token.
-///
-/// Mirrors `apiPath` (`pkg/artifactcache/handler.go:28-30 @9ae6f10`).
 pub const API_PATH: &str = "/_apis/artifactcache";
 
 const KEEP_USED_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -50,7 +47,7 @@ const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 #[derive(Debug, Clone, Default)]
 pub struct CacheServerConfig {
     /// Base directory for cache blobs and metadata. An empty path uses
-    /// `<user home>/.cache/actcache` like Go's `StartHandler`.
+    /// `<user home>/.cache/actcache`.
     pub dir: PathBuf,
     /// External base URL advertised instead of the bound address.
     pub custom_external_url: String,
@@ -124,9 +121,8 @@ impl Drop for CacheServer {
 
 /// Starts the cache server.
 ///
-/// Mirrors `StartHandler` (`pkg/artifactcache/handler.go:48-127 @9ae6f10`):
-/// resolves the default directory and outbound address, generates a random
-/// URL token, runs garbage collection, binds the listener (port 0 picks an
+/// Resolves the default directory and outbound address, generates a random URL
+/// token, runs garbage collection, binds the listener (port 0 picks an
 /// ephemeral port), and serves requests in the background.
 ///
 /// # Errors
