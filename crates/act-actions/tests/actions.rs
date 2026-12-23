@@ -250,6 +250,7 @@ fn setup_local_repo() -> Option<(tempfile::TempDir, std::path::PathBuf, String)>
     run_git(&["branch", "-M", "main"], &work);
     run_git(&["remote", "add", "origin", bare.to_str().unwrap()], &work);
     run_git(&["push", "-u", "origin", "main"], &work);
+    run_git(&["symbolic-ref", "HEAD", "refs/heads/main"], &bare);
     let output = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&work)

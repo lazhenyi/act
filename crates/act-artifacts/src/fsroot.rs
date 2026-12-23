@@ -295,17 +295,17 @@ pub(crate) fn relative_under(root_rel: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 fn looks_absolute(rel: &str) -> bool {
-    if Path::new(rel).is_absolute() || rel.starts_with('/') || rel.starts_with('\\') {
-        return true;
-    }
+    let path_absolute =
+        Path::new(rel).is_absolute() || rel.starts_with('/') || rel.starts_with('\\');
     #[cfg(windows)]
     {
         let bytes = rel.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return true;
-        }
+        path_absolute || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
     }
-    false
+    #[cfg(not(windows))]
+    {
+        path_absolute
+    }
 }
 
 #[cfg(test)]
