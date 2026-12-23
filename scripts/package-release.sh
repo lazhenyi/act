@@ -4,6 +4,9 @@
 # Usage:
 #   bash scripts/package-release.sh --binary <path> --version 0.2.91 \
 #     --os linux|macos --arch x86_64|aarch64 [--out-dir dist]
+#
+# On Linux this also builds .deb, .rpm, and .pkg.tar.zst packages; those need
+# dpkg-deb, rpmbuild, zstd, and bsdtar installed.
 set -euo pipefail
 
 BINARY=""
@@ -47,20 +50,132 @@ fi
 "$BINARY" --help > /dev/null
 "$BINARY" --list-options | grep -q '"name"'
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+LICENSE_FILE="$REPO_ROOT/LICENSE"
+BINARY_ABS="$(cd "$(dirname "$BINARY")" && pwd)/$(basename "$BINARY")"
+MAINTAINER="ZhenYi <434836402@qq.com>"
+PACKAGE_URL="https://github.com/lazhenyi/act"
+
 mkdir -p "$OUT_DIR"
+OUT_DIR_ABS="$(cd "$OUT_DIR" && pwd)"
 STAGE_ROOT="$(mktemp -d)"
 trap 'rm -rf "$STAGE_ROOT"' EXIT
+
+write_checksum() {
+  local file="$1"
+  if command -v sha256sum > /dev/null 2>&1; then
+    (cd "$OUT_DIR_ABS" && sha256sum "$file" > "$file.sha256")
+  else
+    (cd "$OUT_DIR_ABS" && shasum -a 256 "$file" > "$file.sha256")
+  fi
+  cat "$OUT_DIR_ABS/$file.sha256"
+}
+
 STAGE_DIR="$STAGE_ROOT/act-$VERSION-$OS-$ARCH"
 mkdir -p "$STAGE_DIR"
 cp "$BINARY" "$STAGE_DIR/act"
 chmod +x "$STAGE_DIR/act"
 ARCHIVE="act-$VERSION-$OS-$ARCH.tar.gz"
-tar -C "$STAGE_ROOT" -czf "$OUT_DIR/$ARCHIVE" "act-$VERSION-$OS-$ARCH"
+tar -C "$STAGE_ROOT" -czf "$OUT_DIR_ABS/$ARCHIVE" "act-$VERSION-$OS-$ARCH"
+write_checksum "$ARCHIVE"
 
-if command -v sha256sum > /dev/null 2>&1; then
-  (cd "$OUT_DIR" && sha256sum "$ARCHIVE" > "$ARCHIVE.sha256")
-else
-  (cd "$OUT_DIR" && shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256")
+if [ "$OS" = "linux" ]; then
+  case "$ARCH" in
+    x86_64) DEB_ARCH=amd64; RPM_ARCH=x86_64 ;;
+    aarch64) DEB_ARCH=arm64; RPM_ARCH=aarch64 ;;
+    *)
+      echo "FAIL: unsupported Linux architecture: $ARCH" >&2
+      exit 1
+      ;;
+  esac
+  for tool in dpkg-deb rpmbuild zstd bsdtar; do
+    if ! command -v "$tool" > /dev/null 2>&1; then
+      echo "FAIL: required packaging tool '$tool' is not installed" >&2
+      exit 1
+    fi
+  done
+  if [ ! -f "$LICENSE_FILE" ]; then
+    echo "FAIL: license file not found: $LICENSE_FILE" >&2
+    exit 1
+  fi
+
+  # Debian package
+  DEB_ROOT="$STAGE_ROOT/deb"
+  mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/doc/act"
+  install -m 0755 "$BINARY_ABS" "$DEB_ROOT/usr/bin/act"
+  install -m 0644 "$LICENSE_FILE" "$DEB_ROOT/usr/share/doc/act/LICENSE"
+  cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+Package: act
+Version: $VERSION
+Section: utils
+Priority: optional
+Architecture: $DEB_ARCH
+Maintainer: $MAINTAINER
+Description: Local GitHub Actions runner
+ Local GitHub Actions workflow runner implemented in Rust.
+EOF
+  DEB_NAME="act_${VERSION}_${DEB_ARCH}.deb"
+  dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR_ABS/$DEB_NAME" > /dev/null
+  write_checksum "$DEB_NAME"
+
+  # RPM package
+  RPM_TOP="$STAGE_ROOT/rpm"
+  mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/BUILDROOT" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS"
+  cat > "$RPM_TOP/SPECS/act.spec" <<EOF
+Name: act
+Version: $VERSION
+Release: 1
+Summary: Local GitHub Actions runner
+License: MITNC-1.0
+URL: $PACKAGE_URL
+BuildArch: $RPM_ARCH
+AutoReqProv: no
+
+%description
+Local GitHub Actions workflow runner implemented in Rust.
+
+%prep
+
+%build
+
+%install
+mkdir -p "%{buildroot}/usr/bin" "%{buildroot}/usr/share/licenses/act"
+install -m 0755 "$BINARY_ABS" "%{buildroot}/usr/bin/act"
+install -m 0644 "$LICENSE_FILE" "%{buildroot}/usr/share/licenses/act/LICENSE"
+
+%files
+/usr/bin/act
+/usr/share/licenses/act/LICENSE
+EOF
+  rpmbuild -bb --define "_topdir $RPM_TOP" --define "__os_install_post %{nil}" "$RPM_TOP/SPECS/act.spec" > /dev/null
+  RPM_NAME="act-$VERSION-1.$RPM_ARCH.rpm"
+  cp "$RPM_TOP/RPMS/$RPM_ARCH/act-$VERSION-1.$RPM_ARCH.rpm" "$OUT_DIR_ABS/$RPM_NAME"
+  write_checksum "$RPM_NAME"
+
+  # Arch Linux package
+  PKG_ROOT="$STAGE_ROOT/arch"
+  mkdir -p "$PKG_ROOT/usr/bin" "$PKG_ROOT/usr/share/licenses/act"
+  install -m 0755 "$BINARY_ABS" "$PKG_ROOT/usr/bin/act"
+  install -m 0644 "$LICENSE_FILE" "$PKG_ROOT/usr/share/licenses/act/LICENSE"
+  PKG_SIZE="$(du -sb "$PKG_ROOT" | cut -f1)"
+  PKG_DATE="${SOURCE_DATE_EPOCH:-$(date +%s)}"
+  cat > "$PKG_ROOT/.PKGINFO" <<EOF
+pkgname = act
+pkgbase = act
+pkgver = $VERSION-1
+pkgdesc = Local GitHub Actions runner
+url = $PACKAGE_URL
+builddate = $PKG_DATE
+packager = $MAINTAINER
+size = $PKG_SIZE
+arch = $ARCH
+license = MITNC-1.0
+EOF
+  (cd "$PKG_ROOT" && bsdtar -czf .MTREE --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' .PKGINFO usr)
+  PKG_NAME="act-$VERSION-1-$ARCH.pkg.tar.zst"
+  (cd "$PKG_ROOT" && bsdtar --uid 0 --gid 0 --uname root --gname root -cf - .PKGINFO .MTREE usr | zstd -q -T0 -o "$OUT_DIR_ABS/$PKG_NAME" -)
+  write_checksum "$PKG_NAME"
 fi
-cat "$OUT_DIR/$ARCHIVE.sha256"
+
 echo "PASS package $ARCHIVE (version=$VERSION, binary=$version_out)"

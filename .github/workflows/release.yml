@@ -50,6 +50,11 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build release binary
         run: cargo build --release --locked -p act-cli --target ${{ matrix.target }}
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm zstd libarchive-tools
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash

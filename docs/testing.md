@@ -80,13 +80,16 @@ See [fixture-status.md](fixture-status.md) for the per-directory evidence and
 ## Release packaging verification
 
 - `scripts/package-release.sh` builds Unix archives (`linux`/`macos`,
-  `x86_64`/`aarch64`) and `scripts/package-release.ps1` builds Windows archives.
+  `x86_64`/`aarch64`); for Linux it also builds `.deb`, `.rpm`, and
+  `.pkg.tar.zst` packages. `scripts/package-release.ps1` builds Windows archives.
+  Linux package builds require `dpkg-deb`, `rpmbuild`, `zstd`, and `bsdtar`
+  (the release workflow installs `rpm`, `zstd`, and `libarchive-tools`).
 - Both verify `--version` equals `act version 0.2.91`, `--help` exits 0, and
   `--list-options` returns a JSON structure containing `"name"` before packaging.
-- CI builds linux x86_64/aarch64 and windows x86_64, uploads archives with
-  per-archive `.sha256` files, and publishes a combined `SHA256SUMS` plus release
-  assets for `v*` tags. macOS targets are temporarily disabled in CI because of
-  GitHub-hosted runner capacity constraints; `scripts/package-release.sh` still
-  supports macOS archives.
+- CI builds linux x86_64/aarch64 (archives plus deb/rpm/pkg.tar.zst) and windows
+  x86_64, uploads artifacts with per-file `.sha256` files, and publishes a
+  combined `SHA256SUMS` plus release assets for `v*` tags. macOS targets are
+  temporarily disabled in CI because of GitHub-hosted runner capacity
+  constraints; `scripts/package-release.sh` still supports macOS archives.
 - Local verification records package checksums and confirms `PASS package` output
   for Windows and Linux archives.
