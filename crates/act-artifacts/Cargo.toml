@@ -1,0 +1,9 @@
+[package]
+name = "act-artifacts"
+description = "Artifact and cache service protocol, axum server, and persistence."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

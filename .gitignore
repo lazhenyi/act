@@ -1,0 +1,10 @@
+# Rust build output
+/target/
+
+# Locally built Go oracle binaries and baselines (see scripts/build-oracle.ps1)
+/.oracle/
+
+# Editor and OS noise
+*.rs.bk
+.DS_Store
+Thumbs.db

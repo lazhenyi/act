@@ -1,0 +1,9 @@
+[package]
+name = "act-core"
+description = "Shared vocabulary: errors, configuration model, structured log events, masking, and tool discovery."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

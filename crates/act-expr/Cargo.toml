@@ -1,0 +1,9 @@
+[package]
+name = "act-expr"
+description = "Pure expression engine for GitHub Actions ${{ }} expressions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

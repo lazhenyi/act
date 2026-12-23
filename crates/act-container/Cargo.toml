@@ -1,0 +1,9 @@
+[package]
+name = "act-container"
+description = "ContainerRuntime port, bollard Docker adapter, and host execution environment."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

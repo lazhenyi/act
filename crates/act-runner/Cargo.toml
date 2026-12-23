@@ -1,0 +1,9 @@
+[package]
+name = "act-runner"
+description = "Execution engine: expression contexts, jobs, steps, workflow commands, and post steps."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
