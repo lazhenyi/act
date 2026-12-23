@@ -48,13 +48,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS runners are temporarily disabled while GitHub-hosted capacity is constrained.
         include:
           - os: ubuntu-latest
             bin: ./target/debug/act
           - os: windows-latest
             bin: ./target/debug/act.exe
-          - os: macos-latest
-            bin: ./target/debug/act
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
