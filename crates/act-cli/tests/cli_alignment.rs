@@ -279,6 +279,56 @@ fn project_files_flags_masking_json_and_secret_prompt() {
 }
 
 #[test]
+fn seven_chained_jobs_cycle_go_job_colors_with_clicolor_force() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = dir.path().join("work");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&work).expect("work");
+    std::fs::create_dir_all(&home).expect("home");
+    let shell = if cfg!(windows) { "powershell" } else { "bash" };
+    let mut yaml = String::from("name: Chain\non: push\njobs:\n");
+    for index in 1..=7 {
+        yaml.push_str(&format!("  a{index}:\n    runs-on: ubuntu-latest\n"));
+        if index > 1 {
+            yaml.push_str(&format!("    needs: a{}\n", index - 1));
+        }
+        yaml.push_str(&format!(
+            "    steps:\n      - name: say\n        shell: {shell}\n        run: echo a{index}\n"
+        ));
+    }
+    write(&work.join("chain.yml"), &yaml);
+
+    let output = run_with(
+        &work,
+        &home,
+        &[
+            "push",
+            "-P",
+            "ubuntu-latest=-self-hosted",
+            "--no-cache-server",
+            "-W",
+            "chain.yml",
+        ],
+        &[("CLICOLOR_FORCE", "1")],
+    );
+    assert!(output.status.success(), "stderr={}", stderr(&output));
+    let text = stdout(&output);
+    let expected = [33u8, 32, 35, 31, 37, 36, 34];
+    for (index, color) in expected.iter().enumerate() {
+        let prefix = format!("\x1b[{color}m[Chain/a{}] ", index + 1);
+        assert!(
+            text.contains(&prefix),
+            "missing {prefix:?} in stdout:\n{text}"
+        );
+    }
+    assert!(
+        text.contains("\x1b[34m[Chain/a7] "),
+        "seventh job must use Go's blue color:\n{text}"
+    );
+    assert!(!text.contains("\x1b[31m[Chain/a7] "));
+}
+
+#[test]
 fn actrc_project_warning_matches_go_logrus_format() {
     let (_dir, work, home) = setup();
     write(&work.join(".actrc"), "--privileged\n");

@@ -50,6 +50,12 @@ fn plan_has_service_containers(plan: &Plan) -> bool {
     })
 }
 
+// Mirrors pkg/runner/logger.go:19-38 @9ae6f10: blue, yellow, green,
+// magenta, red, gray, cyan. WithJobLogger increments nextColor before
+// indexing, so the first job gets index 1 (yellow) and the seventh gets
+// index 0 (blue).
+const JOB_COLORS: [u8; 7] = [34, 33, 32, 35, 31, 37, 36];
+
 struct CliEventSink {
     json: bool,
     verbose: bool,
@@ -65,7 +71,6 @@ struct CliEventSink {
 
 impl CliEventSink {
     fn job_color(&self, event: &LogEvent) -> u8 {
-        const COLORS: [u8; 7] = [31, 33, 32, 35, 31, 37, 36];
         let key = event
             .job_id
             .as_deref()
@@ -77,11 +82,11 @@ impl CliEventSink {
                 return *color;
             }
             let next = self.next_color.fetch_add(1, Ordering::SeqCst) + 1;
-            let color = COLORS[(next as usize) % COLORS.len()];
+            let color = JOB_COLORS[(next as usize) % JOB_COLORS.len()];
             colors.insert(key, color);
             return color;
         }
-        33
+        JOB_COLORS[1]
     }
 }
 
@@ -766,6 +771,46 @@ mod tests {
             socket_error_message(&error),
             "no DOCKER_HOST and an invalid container socket ''"
         );
+    }
+
+    #[test]
+    fn job_color_palette_and_seven_job_cycle_match_go() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicU32;
+
+        use act_core::logging::{LogEvent, LogLevel, Timestamp};
+        use act_runner::MaskRegistry;
+
+        use super::{CliEventSink, JOB_COLORS, RootLogger};
+
+        assert_eq!(JOB_COLORS, [34, 33, 32, 35, 31, 37, 36]);
+        let sink = CliEventSink {
+            json: false,
+            verbose: false,
+            log_prefix_job_id: false,
+            secrets: Vec::new(),
+            masks: MaskRegistry::new(),
+            insecure_secrets: false,
+            colored: true,
+            logger: RootLogger::with_colored(false, false, false),
+            colors: Mutex::new(HashMap::new()),
+            next_color: AtomicU32::new(0),
+        };
+        let mut assigned = Vec::new();
+        for index in 1..=8 {
+            let mut event = LogEvent::new(Timestamp::now(), LogLevel::Info, "x");
+            event.job_id = Some(format!("a{index}"));
+            assigned.push(sink.job_color(&event));
+        }
+        // Mirrors WithJobLogger: nextColor starts at 0 and increments before
+        // indexing colors = [34, 33, 32, 35, 31, 37, 36].
+        assert_eq!(assigned, vec![33, 32, 35, 31, 37, 36, 34, 33]);
+
+        // Existing jobs keep their assigned color.
+        let mut repeat = LogEvent::new(Timestamp::now(), LogLevel::Info, "x");
+        repeat.job_id = Some("a7".to_owned());
+        assert_eq!(sink.job_color(&repeat), 34);
     }
 
     #[test]
