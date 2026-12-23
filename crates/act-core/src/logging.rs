@@ -12,8 +12,8 @@ use serde::Serialize;
 
 /// Severity of a log event.
 ///
-/// Serializes to lowercase: `trace`, `debug`, `info`, `warn`, `error`,
-/// `fatal`, `panic`.
+/// Serializes to the lowercase logrus level names used in Go's JSON logs:
+/// `trace`, `debug`, `info`, `warning`, `error`, `fatal`, `panic`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
@@ -23,7 +23,9 @@ pub enum LogLevel {
     Debug,
     /// Normal informational output.
     Info,
-    /// Warning about a recoverable problem.
+    /// Warning about a recoverable problem; logrus spells this level
+    /// `"warning"` in serialized output.
+    #[serde(rename = "warning")]
     Warn,
     /// A failed operation.
     Error,
@@ -34,13 +36,14 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
-    /// Returns the lowercase name used in serialized output.
+    /// Returns the lowercase logrus level name used in serialized output and
+    /// [`Display`](fmt::Display).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Trace => "trace",
             Self::Debug => "debug",
             Self::Info => "info",
-            Self::Warn => "warn",
+            Self::Warn => "warning",
             Self::Error => "error",
             Self::Fatal => "fatal",
             Self::Panic => "panic",
@@ -174,7 +177,7 @@ mod tests {
             (LogLevel::Trace, "trace"),
             (LogLevel::Debug, "debug"),
             (LogLevel::Info, "info"),
-            (LogLevel::Warn, "warn"),
+            (LogLevel::Warn, "warning"),
             (LogLevel::Error, "error"),
             (LogLevel::Fatal, "fatal"),
             (LogLevel::Panic, "panic"),

@@ -274,7 +274,7 @@ mod tests {
         event.dryrun = true;
         let line = JsonFormatter::new().format(&event);
         let parsed: Value = serde_json::from_str(&line).expect("valid json");
-        assert_eq!(parsed["level"], "warn");
+        assert_eq!(parsed["level"], "warning");
         assert_eq!(parsed["dryrun"], true);
         assert!(parsed.get("job").is_none());
         assert!(parsed.get("jobID").is_none());

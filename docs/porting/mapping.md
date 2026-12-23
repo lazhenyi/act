@@ -25,7 +25,7 @@ paths on the right are relative to this workspace.
 | `cmd/actrc_test.go` (all tests) | `crates/act-core/tests/actrc.rs`, `crates/act-cli/src/actrc.rs` (clap end-to-end assertions) | See mapping table in the S02 delivery report. |
 | `pkg/common/host_platform.go` and test | `crates/act-core/src/config/host_platform.rs` | Unicode trim plus simple case folding including U+017F long s. |
 | `pkg/common/outbound_ip.go` | `crates/act-core/src/net.rs` | UDP route lookup ported; interface-enumeration fallback is not ported yet. |
-| `pkg/runner/logger.go:1-143` (levels, job fields) | `crates/act-core/src/logging.rs` | `LogLevel`, `Timestamp`, `LogEvent`, `EventSink`. `LogLevel::Warn` serializes as `"warn"` per project spec. |
+| `pkg/runner/logger.go:1-143` (levels, job fields) | `crates/act-core/src/logging.rs` | `LogLevel`, `Timestamp`, `LogEvent`, `EventSink`. Levels serialize to logrus names; `LogLevel::Warn` serializes as `"warning"`. |
 | `pkg/runner/logger.go:147-294` (masking) | `crates/act-core/src/mask.rs` (`mask_values`), `crates/act-cli/src/format.rs` (field masking) | Dedup, empty skip, length-descending + lexicographic tie-break, single-pass `***` replacement; strings inside structured/matrix values are masked. |
 | `pkg/runner/logger.go:305-398` (`jobLogFormatter` non-colored path, `isColored`) | `crates/act-cli/src/format.rs` (`TextFormatter`), `crates/act-cli/src/format.rs` (`JsonFormatter`) | Plain text format, `--log-prefix-job-id`, `[DEBUG] `, `*DRYRUN*`, raw-output gutter; ANSI colors and `sanitizeTerminal` are deferred to the log-parity step. |
 
