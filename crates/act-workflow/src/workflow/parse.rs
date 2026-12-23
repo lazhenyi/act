@@ -166,11 +166,9 @@ fn decode_steps(value: Option<&RawValue>) -> Result<Vec<Step>, WorkflowError> {
 pub(crate) fn decode_step(value: &RawValue) -> Result<Step, WorkflowError> {
     let entries = expect_mapping(value, "step")?;
 
-    let has_run = entries.iter().any(|(key, _)| key == "run");
-    let has_uses = entries.iter().any(|(key, _)| key == "uses");
-    if has_run == has_uses {
-        return Err(WorkflowError::InvalidStep);
-    }
+    // Mirrors pkg/model/workflow.go:691 @9ae6f10: Go decodes any step shape
+    // and only classifies run/uses exclusivity in `Step.Type`, so an empty
+    // step remains valid during parsing.
     let env = get(entries, "env").cloned().unwrap_or(RawValue::Null);
     if !env.is_null() {
         decode_string_map(&env, "env")?;

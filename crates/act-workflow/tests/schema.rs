@@ -110,8 +110,168 @@ fn missing_required_properties_are_accepted_like_go() {
     schema
         .validate_action("name: x\nruns:\n  main: index.js\n")
         .expect("action runs missing using is schema-valid in Go");
-    // The Rust decode layer still requires `runs`; see the S05 report.
+    // Known decode-layer difference documented in docs/porting/mapping.md:
+    // the Rust decode pass still requires `runs`.
     assert!(parse_action("name: no runs\n").is_err());
+}
+
+#[test]
+fn explicit_tags_and_null_definition_match_go_yaml() {
+    let wf_bool = |value: &str| {
+        format!(
+            "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    continue-on-error: {value}\n    steps:\n      - run: echo\n"
+        )
+    };
+    let wf_num = |value: &str| {
+        format!(
+            "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: {value}\n    steps:\n      - run: echo\n"
+        )
+    };
+
+    let error = workflow_error(&wf_bool("!!bool yes"), false);
+    assert!(error.starts_with(
+        "Line: 4 Column 5: Failed to match job-factory: yaml: cannot decode !!str `yes` as a !!bool\n"
+    ));
+    parse_workflow(&wf_bool("!!bool true"), false).expect("!!bool true");
+    parse_workflow(&wf_bool("!!bool false"), false).expect("!!bool false");
+    assert!(
+        workflow_error(&wf_bool("!!bool 1"), false)
+            .contains("yaml: cannot decode !!int `1` as a !!bool")
+    );
+    assert!(
+        workflow_error(&wf_bool("!!str true"), false)
+            .contains("yaml: unmarshal errors:\n  line 5: cannot unmarshal !!str `true` into bool")
+    );
+    parse_workflow(&wf_bool("!!str yes"), false).expect("!!str yes keeps bool compatibility");
+
+    parse_workflow(&wf_num("!!int 5"), false).expect("!!int 5");
+    parse_workflow(&wf_num("!!float 5"), false).expect("!!float 5");
+    assert!(
+        workflow_error(&wf_num("!!str 5"), false)
+            .contains("yaml: unmarshal errors:\n  line 5: cannot unmarshal !!str `5` into float64")
+    );
+    assert!(
+        workflow_error(&wf_num("!!int abc"), false)
+            .contains("yaml: cannot decode !!str `abc` as a !!int")
+    );
+    assert!(
+        workflow_error(&wf_num("!!float abc"), false)
+            .contains("yaml: cannot decode !!str `abc` as a !!float")
+    );
+    assert!(
+        workflow_error(&wf_num("!!null foo"), false)
+            .contains("yaml: cannot decode !!str `foo` as a !!null")
+    );
+    parse_workflow(&wf_num("!!null ~"), false).expect("!!null ~");
+    assert!(workflow_error(&wf_num("!!bool true"), false).contains(
+        "yaml: unmarshal errors:\n  line 5: cannot unmarshal !!bool `true` into float64"
+    ));
+    assert!(workflow_error(&wf_num("!!timestamp 2020-01-01"), false).contains(
+        "yaml: unmarshal errors:\n  line 5: cannot unmarshal !!timestamp `2020-01-01` into float64"
+    ));
+    assert!(
+        workflow_error(&wf_num("!!timestamp nope"), false)
+            .contains("yaml: cannot decode !!str `nope` as a !!timestamp")
+    );
+
+    let create = |value: &str| {
+        format!(
+            "on:\n  create: {value}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+        )
+    };
+    parse_workflow(&create("-0.5"), true).expect("Go accepts negative fraction for *byte");
+    parse_workflow(&create("0.5"), true).expect("Go accepts 0.5 for *byte");
+    parse_workflow(&create("1.9"), true).expect("Go accepts 1.9 for *byte");
+    parse_workflow(&create("255"), true).expect("Go accepts 255 for *byte");
+    parse_workflow(&create("255.999"), true).expect("Go accepts 255.999 for *byte");
+    parse_workflow(&create("~"), true).expect("Go accepts null for *byte");
+    parse_workflow(
+        "on:\n  create:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n",
+        true,
+    )
+    .expect("Go accepts an empty value for *byte");
+    for rejected in [
+        "256", "-1", "true", "\"x\"", "-1.0", "1e300", ".nan", ".inf",
+    ] {
+        let error = workflow_error(&create(rejected), true);
+        assert!(error.contains("Failed to match on-mapping-strict: yaml: unmarshal errors:\n  line 2: cannot unmarshal "), "value={rejected}: {error}");
+        assert!(error.contains(" into uint8"), "value={rejected}: {error}");
+        assert!(error.ends_with(STRICT_SUFFIX), "value={rejected}");
+    }
+}
+
+#[test]
+fn timestamp_detection_matches_go_yaml() {
+    let timeout = |value: &str| {
+        format!(
+            "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: {value}\n    steps:\n      - run: echo\n"
+        )
+    };
+    let valid_timestamps = [
+        "2020-01-01",
+        "2020-02-29",
+        "2000-02-29",
+        "2020-2-9",
+        "2020-01-01T12:30:45Z",
+        "2020-01-01T12:30:45+02:00",
+        "2020-01-01T12:30:45.123456789Z",
+        "2020-01-01 12:30:45",
+        "2020-01-01t12:30:45Z",
+        "2020-01-01 12:30:45.5",
+        "2020-1-2T3:4:5Z",
+        "9999-12-31",
+        "0000-01-01",
+        "2020-01-01 12:30:45.1234567899",
+        "2020-01-01T12:30:45-05:30",
+        "2020-01-01T12:30:45+24:00",
+        "2020-01-01T12:30:45+00:60",
+    ];
+    for value in valid_timestamps {
+        let error = workflow_error(&timeout(value), false);
+        assert!(
+            error.contains("cannot unmarshal !!timestamp `"),
+            "expected timestamp for {value}: {error}"
+        );
+    }
+    let invalid_dates = [
+        "2020-13-99",
+        "2021-02-29",
+        "1900-02-29",
+        "2020-02-30",
+        "2020-00-10",
+        "2020-01-00",
+        "2020-01-01T25:00:00Z",
+        "2020-01-01T12:60:00Z",
+        "2020-01-01T12:30:60Z",
+        "2020-01-01T12:30:45",
+        "2020-01-01T12:30:45z",
+        "2020-01-01 12:30",
+    ];
+    for value in invalid_dates {
+        let error = workflow_error(&timeout(value), false);
+        assert!(
+            error.contains("cannot unmarshal !!str `"),
+            "expected string fallback for {value}: {error}"
+        );
+    }
+}
+
+#[test]
+fn steps_without_run_or_uses_parse_like_go() {
+    let action = parse_action("runs:\n  using: composite\n  steps:\n    - name: lonely\n")
+        .expect("Go ReadAction accepts step without run/uses");
+    assert_eq!(action.runs.steps[0].step_type().as_str(), "invalid");
+
+    let workflow = parse_workflow(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: lonely\n",
+        false,
+    )
+    .expect("Go ReadWorkflow accepts step without run/uses");
+    assert_eq!(workflow.jobs["a"].steps[0].step_type().as_str(), "invalid");
+
+    let empty_action = parse_action("runs:\n  using: composite\n  steps:\n    - {}\n")
+        .expect("Go ReadAction accepts empty step mapping");
+    assert_eq!(empty_action.runs.steps[0].step_type().as_str(), "invalid");
 }
 
 #[test]
@@ -651,6 +811,16 @@ fn go_oracle_differential_cases() {
     for (name, yaml, expected) in action_cases {
         assert_eq!(action_error(yaml), expected, "{name}");
     }
+}
+
+#[test]
+fn empty_input_reports_eof_like_go() {
+    assert_eq!(parse_workflow("", false).unwrap_err().to_string(), "EOF");
+    assert_eq!(
+        parse_workflow("   \n", true).unwrap_err().to_string(),
+        "EOF"
+    );
+    assert_eq!(parse_action("").unwrap_err().to_string(), "EOF");
 }
 
 #[test]

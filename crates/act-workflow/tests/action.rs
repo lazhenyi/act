@@ -315,11 +315,16 @@ fn parse_action_errors() {
     let bad_using = "name: x\nruns:\n  using: ruby\n";
     assert!(parse_action(bad_using).is_err());
 
-    let bad_step = "runs:\n  using: composite\n  steps:\n    - name: lonely\n";
-    assert_eq!(
-        parse_action(bad_step).unwrap_err().to_string(),
-        "invalid step: expected exactly one of `run` or `uses`"
-    );
+    // Go ReadAction accepts steps without `run`/`uses`; Step.Type reports
+    // invalid only once the step is classified.
+    let lonely_step = "runs:\n  using: composite\n  steps:\n    - name: lonely\n";
+    let action = parse_action(lonely_step).expect("Go ReadAction accepts step without run/uses");
+    assert_eq!(action.runs.steps[0].name, "lonely");
+    assert_eq!(action.runs.steps[0].step_type(), StepType::Invalid);
+    assert_eq!(action.runs.steps[0].step_type().as_str(), "invalid");
+    let empty_step = parse_action("runs:\n  using: composite\n  steps:\n    - {}\n")
+        .expect("Go ReadAction accepts empty step mapping");
+    assert_eq!(empty_step.runs.steps[0].step_type(), StepType::Invalid);
 
     let schema_bad_step =
         "runs:\n  using: composite\n  steps:\n    - uses: a/b@v1\n      run: echo\n";

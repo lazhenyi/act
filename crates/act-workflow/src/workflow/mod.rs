@@ -31,9 +31,6 @@ pub enum WorkflowError {
         /// Human-readable expectation such as `a mapping`.
         expected: &'static str,
     },
-    /// A step defined neither or both of `run` and `uses`.
-    #[error("invalid step: expected exactly one of `run` or `uses`")]
-    InvalidStep,
     /// Schema validation failed in lenient mode.
     ///
     /// The message mirrors Go's `errors.Join` output: the validator detail

@@ -21,7 +21,7 @@ pub enum YamlError {
     #[error("failed to parse YAML: {0}")]
     Syntax(String),
     /// The input contains no YAML document (for example an empty file).
-    #[error("YAML document is empty")]
+    #[error("EOF")]
     EmptyDocument,
     /// An alias expansion loops back onto itself.
     #[error("circular alias")]

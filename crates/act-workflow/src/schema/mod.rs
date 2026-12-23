@@ -764,7 +764,7 @@ impl<'a> Validator<'a> {
 
     fn check_number(&self, id: NodeId) -> Result<(), String> {
         let node = self.node(id);
-        match self.resolve_scalar(node) {
+        match self.resolve_scalar(node)? {
             ResolvedScalar::Null | ResolvedScalar::Int(_) | ResolvedScalar::Float(_) => Ok(()),
             _ => Err(self.decode_error(node, "float64")),
         }
@@ -772,78 +772,60 @@ impl<'a> Validator<'a> {
 
     fn check_boolean(&self, id: NodeId) -> Result<(), String> {
         let node = self.node(id);
-        if let ResolvedScalar::Null = self.resolve_scalar(node) {
-            return Ok(());
-        }
+        let resolved = self.resolve_scalar(node)?;
         let value = Self::node_value(node);
-        match self.resolve_scalar(node) {
-            ResolvedScalar::Bool => Ok(()),
-            ResolvedScalar::Str
-                if matches!(
-                    value,
-                    "y" | "Y"
-                        | "yes"
-                        | "Yes"
-                        | "YES"
-                        | "on"
-                        | "On"
-                        | "ON"
-                        | "n"
-                        | "N"
-                        | "no"
-                        | "No"
-                        | "NO"
-                        | "off"
-                        | "Off"
-                        | "OFF"
-                ) =>
-            {
-                Ok(())
-            }
+        match resolved {
+            ResolvedScalar::Null | ResolvedScalar::Bool => Ok(()),
+            ResolvedScalar::Str if is_yaml11_bool(value) => Ok(()),
             _ => Err(self.decode_error(node, "bool")),
         }
     }
 
     fn check_null(&self, id: NodeId) -> Result<(), String> {
         let node = self.node(id);
-        match self.resolve_scalar(node) {
+        match self.resolve_scalar(node)? {
             ResolvedScalar::Null => Ok(()),
             ResolvedScalar::Int(value) if (0..=255).contains(&value) => Ok(()),
-            ResolvedScalar::Float(value) if value >= 0.0 && value.trunc() <= 255.0 => Ok(()),
+            ResolvedScalar::Float(value) if uint8_accepts_float(value) => Ok(()),
             _ => Err(self.decode_error(node, "uint8")),
         }
     }
 
-    fn resolve_scalar(&self, node: &Node) -> ResolvedScalar {
+    // Mirrors go-yaml v3 `resolve.go`: explicit tags resolve the scalar first
+    // and then reject mismatched tags with `yaml: cannot decode ...`.
+    fn resolve_scalar(&self, node: &Node) -> Result<ResolvedScalar, String> {
         let NodeKind::Scalar { value, style } = &node.kind else {
-            return ResolvedScalar::Str;
+            return Ok(ResolvedScalar::Str);
         };
-        if let Some(tag) = node.tag.as_deref() {
-            match tag {
-                "!!str" | "!!merge" => return ResolvedScalar::Str,
-                "!!null" => return ResolvedScalar::Null,
-                "!!bool" => {
-                    if matches!(value.as_str(), "true" | "True" | "TRUE") {
-                        return ResolvedScalar::Bool;
-                    }
+        let explicit = node.tag.as_deref();
+        if explicit == Some("!!str") || (explicit.is_none() && *style != ScalarStyle::Plain) {
+            return Ok(ResolvedScalar::Str);
+        }
+        let Some(tag) = explicit else {
+            return Ok(resolve_implicit_scalar(value, true));
+        };
+        if !matches!(
+            tag,
+            "!!bool" | "!!int" | "!!float" | "!!null" | "!!timestamp"
+        ) {
+            return Ok(ResolvedScalar::Str);
+        }
+        let resolved = resolve_implicit_scalar(value, tag == "!!timestamp");
+        match tag {
+            "!!bool" | "!!int" | "!!null" | "!!timestamp" => {
+                if resolved.tag() == tag {
+                    Ok(resolved)
+                } else {
+                    Err(cannot_decode_scalar(&resolved, value, tag))
                 }
-                "!!int" => {
-                    if let Some(number) = parse_go_int(value) {
-                        return ResolvedScalar::Int(number);
-                    }
-                }
-                "!!float" => {
-                    if let Ok(number) = value.parse::<f64>() {
-                        return ResolvedScalar::Float(number);
-                    }
-                }
-                _ => return ResolvedScalar::Str,
             }
+            "!!float" => match resolved {
+                ResolvedScalar::Float(_) => Ok(resolved),
+                ResolvedScalar::Int(number) => Ok(ResolvedScalar::Float(number as f64)),
+                _ => Err(cannot_decode_scalar(&resolved, value, tag)),
+            },
+            _ => Ok(resolved),
         }
-        if *style != ScalarStyle::Plain {
-            return ResolvedScalar::Str;
-        }
-        resolve_plain_scalar(value)
     }
 
     fn scalar_tag(&self, node: &Node) -> String {
@@ -856,7 +838,7 @@ impl<'a> Validator<'a> {
         if *style != ScalarStyle::Plain {
             return "!!str".to_owned();
         }
-        resolve_plain_scalar(value).tag().to_owned()
+        resolve_implicit_scalar(value, true).tag().to_owned()
     }
 
     // Mirrors go-yaml v3 `decoder.terror` wording for scalar decode failures
@@ -903,7 +885,47 @@ impl ResolvedScalar {
     }
 }
 
-fn resolve_plain_scalar(value: &str) -> ResolvedScalar {
+fn cannot_decode_scalar(resolved: &ResolvedScalar, value: &str, tag: &str) -> String {
+    format!(
+        "yaml: cannot decode {} `{}` as a {}",
+        resolved.tag(),
+        value,
+        tag
+    )
+}
+
+fn is_yaml11_bool(value: &str) -> bool {
+    matches!(
+        value,
+        "y" | "Y"
+            | "yes"
+            | "Yes"
+            | "YES"
+            | "on"
+            | "On"
+            | "ON"
+            | "n"
+            | "N"
+            | "no"
+            | "No"
+            | "NO"
+            | "off"
+            | "Off"
+            | "OFF"
+    )
+}
+
+// Mirrors Go's `reflect.Value.OverflowUint(uint64(f))` / range checks for the
+// `*byte` target used by the schema `null` definition. Negative fractions
+// truncate to zero and pass (`-0.5` -> 0), while `<= -1` and `>= 256` fail.
+fn uint8_accepts_float(value: f64) -> bool {
+    value.is_finite() && {
+        let truncated = value.trunc();
+        (0.0..=255.0).contains(&truncated)
+    }
+}
+
+fn resolve_implicit_scalar(value: &str, allow_timestamp: bool) -> ResolvedScalar {
     match value {
         "" | "~" | "null" | "Null" | "NULL" => ResolvedScalar::Null,
         "true" | "True" | "TRUE" | "false" | "False" | "FALSE" => ResolvedScalar::Bool,
@@ -913,11 +935,11 @@ fn resolve_plain_scalar(value: &str) -> ResolvedScalar {
         }
         "-.inf" | "-.Inf" | "-.INF" => ResolvedScalar::Float(f64::NEG_INFINITY),
         "<<" => ResolvedScalar::Merge,
-        _ => resolve_plain_non_map(value),
+        _ => resolve_plain_non_map(value, allow_timestamp),
     }
 }
 
-fn resolve_plain_non_map(value: &str) -> ResolvedScalar {
+fn resolve_plain_non_map(value: &str, allow_timestamp: bool) -> ResolvedScalar {
     let Some(first) = value.as_bytes().first().copied() else {
         return ResolvedScalar::Str;
     };
@@ -935,7 +957,7 @@ fn resolve_plain_non_map(value: &str) -> ResolvedScalar {
             Err(_) => ResolvedScalar::Str,
         },
         b'D' | b'S' => {
-            if looks_like_timestamp(value) {
+            if allow_timestamp && is_valid_timestamp(value) {
                 return ResolvedScalar::Timestamp;
             }
             let plain = value.replace('_', "");
@@ -1037,20 +1059,132 @@ fn is_yaml_style_float(value: &str) -> bool {
     index == bytes.len()
 }
 
-fn looks_like_timestamp(value: &str) -> bool {
+// Mirrors go-yaml v3 `parseTimestamp` (`resolve.go:306-326`) with Go's four
+// `allowedTimestampFormats` layouts:
+// `2006-1-2T15:4:5.999999999Z07:00`, lowercase `t`, `2006-1-2 15:4:5.999999999`,
+// and `2006-1-2`.
+fn is_valid_timestamp(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() < 10 {
+    let mut index = 0;
+    let Some(year) = read_fixed_digits(bytes, &mut index, 4) else {
+        return false;
+    };
+    if !consume_byte(bytes, &mut index, b'-') {
         return false;
     }
-    let date = &bytes[..10];
-    date[0..4].iter().all(u8::is_ascii_digit)
-        && date[4] == b'-'
-        && date[5..7].iter().all(u8::is_ascii_digit)
-        && date[7] == b'-'
-        && date[8..10].iter().all(u8::is_ascii_digit)
-        && (bytes.len() == 10
-            || matches!(bytes[10], b'T' | b't' | b' ')
-            || bytes[10].is_ascii_digit())
+    let Some(month) = read_variable_digits(bytes, &mut index) else {
+        return false;
+    };
+    if !consume_byte(bytes, &mut index, b'-') {
+        return false;
+    }
+    let Some(day) = read_variable_digits(bytes, &mut index) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        return false;
+    }
+    if index == bytes.len() {
+        return true;
+    }
+    let separator = bytes[index];
+    if !matches!(separator, b'T' | b't' | b' ') {
+        return false;
+    }
+    index += 1;
+    let Some(hour) = read_variable_digits(bytes, &mut index) else {
+        return false;
+    };
+    if !consume_byte(bytes, &mut index, b':') {
+        return false;
+    }
+    let Some(minute) = read_variable_digits(bytes, &mut index) else {
+        return false;
+    };
+    if !consume_byte(bytes, &mut index, b':') {
+        return false;
+    }
+    let Some(second) = read_variable_digits(bytes, &mut index) else {
+        return false;
+    };
+    if hour > 23 || minute > 59 || second > 59 {
+        return false;
+    }
+    if index < bytes.len() && bytes[index] == b'.' {
+        index += 1;
+        let fraction_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == fraction_start {
+            return false;
+        }
+    }
+    if separator == b' ' {
+        return index == bytes.len();
+    }
+    if index == bytes.len() {
+        return false;
+    }
+    match bytes[index] {
+        b'Z' => index + 1 == bytes.len(),
+        b'+' | b'-' => {
+            index += 1;
+            if read_fixed_digits(bytes, &mut index, 2).is_none()
+                || !consume_byte(bytes, &mut index, b':')
+                || read_fixed_digits(bytes, &mut index, 2).is_none()
+            {
+                return false;
+            }
+            index == bytes.len()
+        }
+        _ => false,
+    }
+}
+
+fn read_fixed_digits(bytes: &[u8], index: &mut usize, count: usize) -> Option<u32> {
+    let end = index.checked_add(count)?;
+    let slice = bytes.get(*index..end)?;
+    if !slice.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    *index = end;
+    let mut value = 0u32;
+    for &digit in slice {
+        value = value * 10 + u32::from(digit - b'0');
+    }
+    Some(value)
+}
+
+fn read_variable_digits(bytes: &[u8], index: &mut usize) -> Option<u32> {
+    let start = *index;
+    let mut value = 0u32;
+    while *index < bytes.len() && *index - start < 2 && bytes[*index].is_ascii_digit() {
+        value = value * 10 + u32::from(bytes[*index] - b'0');
+        *index += 1;
+    }
+    if *index == start { None } else { Some(value) }
+}
+
+fn consume_byte(bytes: &[u8], index: &mut usize, expected: u8) -> bool {
+    if bytes.get(*index) == Some(&expected) {
+        *index += 1;
+        true
+    } else {
+        false
+    }
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
+    }
 }
 
 fn has_insert_directive(value: &str) -> bool {
@@ -1180,6 +1314,62 @@ mod tests {
         assert!(parse_context_function("bad name(1,2)").is_none());
         assert!(parse_context_function("(1,2)").is_none());
         assert!(parse_context_function("name(1,2)extra").is_none());
+    }
+
+    #[test]
+    fn null_definition_uint8_decode_matches_go() {
+        let schema = Schema::workflow().expect("workflow schema");
+        for accepted in [
+            "-0.5",
+            "0.5",
+            "1.9",
+            "255",
+            "~",
+            "null",
+            "+1",
+            "0x10",
+            "0",
+            "-0",
+            "0.0",
+            "-0.0",
+            "254.999",
+            "255.999",
+            "1e2",
+            "!!float -0.5",
+            "!!int 12",
+        ] {
+            assert_eq!(
+                validate_definition(&schema, accepted, "create"),
+                Ok(()),
+                "expected accepted: {accepted}"
+            );
+        }
+        for (rejected, needle) in [
+            ("256", "cannot unmarshal !!int `256` into uint8"),
+            ("300", "cannot unmarshal !!int `300` into uint8"),
+            ("-1", "cannot unmarshal !!int `-1` into uint8"),
+            ("true", "cannot unmarshal !!bool `true` into uint8"),
+            ("false", "cannot unmarshal !!bool `false` into uint8"),
+            ("\"x\"", "cannot unmarshal !!str `x` into uint8"),
+            ("\"255\"", "cannot unmarshal !!str `255` into uint8"),
+            ("-1.0", "cannot unmarshal !!float `-1.0` into uint8"),
+            ("-255.5", "cannot unmarshal !!float `-255.5` into uint8"),
+            ("256.0", "cannot unmarshal !!float `256.0` into uint8"),
+            ("1e300", "cannot unmarshal !!float `1e300` into uint8"),
+            ("-1e300", "cannot unmarshal !!float `-1e300` into uint8"),
+            (".nan", "cannot unmarshal !!float `.nan` into uint8"),
+            (".inf", "cannot unmarshal !!float `.inf` into uint8"),
+            ("-.inf", "cannot unmarshal !!float `-.inf` into uint8"),
+            ("!!str x", "cannot unmarshal !!str `x` into uint8"),
+            ("!!bool true", "cannot unmarshal !!bool `true` into uint8"),
+        ] {
+            let error = validate_definition(&schema, rejected, "create")
+                .expect_err(&format!("expected rejected: {rejected}"));
+            assert!(
+                error.contains(needle),
+                "value={rejected}: expected {needle:?} in {error:?}"
+            );
+        }
     }
 
     #[test]

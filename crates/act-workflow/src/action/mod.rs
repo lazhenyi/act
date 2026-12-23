@@ -39,9 +39,6 @@ pub enum ActionError {
     /// `runs.using` was absent.
     #[error("missing field `runs.using` in action metadata")]
     MissingRunsUsing,
-    /// A composite step defined neither or both of `run` and `uses`.
-    #[error("invalid step: expected exactly one of `run` or `uses`")]
-    InvalidStep,
     /// A workflow-level model error surfaced while decoding a shared type.
     #[error("{0}")]
     Message(String),

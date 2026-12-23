@@ -92,7 +92,30 @@ commit `9ae6f10`:
 | `pkg/model/workflow.go:71-103` (`Workflow.UnmarshalYAML`, `WorkflowStrict.UnmarshalYAML`) | `crates/act-workflow/src/workflow/parse.rs` (`parse_workflow_impl`), `crates/act-workflow/src/workflow/mod.rs` (`WorkflowError`) | Resolve aliases first, validate `workflow-root`/`workflow-root-strict`, wrap failures with Go's `Actions YAML [Strict ]Schema Validation Error detected:` suffix, then decode. S03 handwritten unknown-field/event checks were removed; see test adjustments below. |
 | `pkg/model/action.go:102-117` (`Action.UnmarshalYAML`) | `crates/act-workflow/src/action/parse.rs` (`parse_action_impl`), `crates/act-workflow/src/action/mod.rs` (`ActionError::Schema`) | Validate `action-root` before decoding; aliases remain unresolved during schema validation as in Go (the Go `resolveAliases` call is commented out). |
 | `pkg/model/anchors.go` behavior relative to schema | `crates/act-workflow/src/yaml/ast.rs`, `crates/act-workflow/src/yaml/parser.rs` | Each arena node keeps Go-compatible 1-based line/column from saphyr markers; workflow schema follows alias targets like Go's in-place `resolveAliases`, while action schema sees raw alias nodes. Merge keys (`<<`) remain visible to the schema and are rejected as unknown properties, matching Go `ReadWorkflow`. |
-| `pkg/model/workflow_test.go` fixture expectations affected by schema | `crates/act-workflow/tests/workflow.rs`, `crates/act-workflow/tests/action.rs` | Go oracle probes drove updates: unknown fields fail in lenient and strict modes; merge-key workflows fail schema; extended workflow moved `shell`/`working-directory` to a `run` step and `services.redis` to mapping form; composite inline action drops schema-forbidden `pre-if`/`post-if`; `parse_action_errors` uses a neither-`run`-nor-`uses` step for model `InvalidStep` and checks schema rejection for a both-`run`-and-`uses` step. |
+| `pkg/model/workflow_test.go` fixture expectations affected by schema | `crates/act-workflow/tests/workflow.rs`, `crates/act-workflow/tests/action.rs` | Go oracle probes drove updates: unknown fields fail in lenient and strict modes; merge-key workflows fail schema; extended workflow moved `shell`/`working-directory` to a `run` step and `services.redis` to mapping form; composite inline action drops schema-forbidden `pre-if`/`post-if`; steps without `run`/`uses` parse successfully in both action and workflow models and classify as `StepType::Invalid` (`"invalid"`), while steps with both are rejected by schema like Go. |
+| `pkg/model/workflow.go:691` (`Step.Type`) with schema decode | `crates/act-workflow/src/workflow/parse.rs` (`decode_step`), `crates/act-workflow/src/workflow/mod.rs` (`Step::step_type`, `StepType::Invalid`) | Decode accepts any step shape; `step_type()` returns `invalid` for neither/both `run`/`uses` like Go. |
+
+### Known differences between Rust parsing and Go `ReadWorkflow`/`ReadAction`
+
+- `parse_action` validates `schema.azure` / `action-root` like Go, but its
+  decode pass still rejects metadata without `runs` (`ActionError::Expected
+  { field: "runs", expected: "a mapping" }`) and without `runs.using`
+  (`ActionError::MissingRunsUsing`). Go `ReadAction` returns a zero-valued
+  `Action`/`ActionRuns` (empty `Using`) with `nil` error for those inputs;
+  `Schema::validate_action` already accepts them like Go.
+- Steps without `run` or `uses`: both `parse_action` and `parse_workflow` now
+  accept them like Go, and `Step::step_type()` reports `StepType::Invalid`
+  (`"invalid"`) matching Go `Step.Type()`. Steps with both `run` and `uses`
+  fail schema validation (one-of `run-step`/`uses-step`) like Go.
+- YAML scalar decode (explicit tags `!!bool`/`!!int`/`!!float`/`!!null`/
+  `!!timestamp`/`!!str`, go-yaml `yaml: cannot decode ...` errors), the schema
+  `null` definition (`*byte`/`uint8` range and float truncation rules), and
+  timestamp recognition (`allowedTimestampFormats` validation) are aligned with
+  go-yaml v3 via Go probe tests in `crates/act-workflow/tests/schema.rs` and
+  `crates/act-workflow/src/schema/mod.rs`.
+- Empty YAML input: `YamlError::EmptyDocument` renders `EOF`, matching Go
+  `ReadWorkflow`/`ReadAction` for empty/whitespace input. A document containing
+  only `---` (no content) returns `nil` in Go but an `EOF` error in Rust.
 
 ## Deferred to later steps
 

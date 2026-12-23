@@ -207,7 +207,6 @@ fn decode_string_list(value: &RawValue, field: &str) -> Result<Vec<String>, Work
 
 fn map_step_error(error: WorkflowError) -> ActionError {
     match error {
-        WorkflowError::InvalidStep => ActionError::InvalidStep,
         WorkflowError::Expected { field, expected } => ActionError::Expected { field, expected },
         other => ActionError::Message(other.to_string()),
     }
