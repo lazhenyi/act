@@ -61,7 +61,7 @@ where
 {
     if let Some(xdg) = lookup("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         let candidate = PathBuf::from(xdg);
-        if candidate.is_absolute() {
+        if is_absolute_for_os(os, &candidate) {
             return candidate;
         }
     }
@@ -72,6 +72,24 @@ where
             .unwrap_or_else(|| home.join("AppData").join("Local")),
         PlatformOs::MacOs => home.join("Library").join("Application Support"),
         PlatformOs::Unix => home.join(".config"),
+    }
+}
+
+fn is_absolute_for_os(os: PlatformOs, path: &Path) -> bool {
+    if path.is_absolute() {
+        return true;
+    }
+    match os {
+        PlatformOs::Windows => {
+            let text = path.to_string_lossy();
+            let bytes = text.as_bytes();
+            let drive_absolute = bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/');
+            drive_absolute || text.starts_with(r"\\") || text.starts_with("//")
+        }
+        PlatformOs::MacOs | PlatformOs::Unix => path.to_string_lossy().starts_with('/'),
     }
 }
 
