@@ -7,5 +7,10 @@
 //! so every layer can rely on it without creating cycles.
 //!
 //! Keep this crate free of process-wide mutable state. Anything that needs
-//! I/O (clock, environment, filesystem) is exposed through narrow traits so
-//! higher layers stay deterministic under test.
+//! I/O (clock, environment, filesystem) is exposed through narrow traits or
+//! explicit input parameters so higher layers stay deterministic under test.
+
+pub mod config;
+pub mod logging;
+pub mod mask;
+pub mod net;

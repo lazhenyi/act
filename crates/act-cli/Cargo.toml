@@ -9,5 +9,14 @@ license.workspace = true
 name = "act"
 path = "src/main.rs"
 
+[dependencies]
+act-core.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true
