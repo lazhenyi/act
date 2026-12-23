@@ -169,14 +169,22 @@ pub struct WorkflowCallResult {
 /// them as `{}` where Go renders `null`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EvalEnvironment {
-    /// `github` context; `None` renders as `null` like a nil Go pointer.
+    /// `github` context. `Some` evaluates to Go's `*model.GithubContext`
+    /// pointer value (falsy, stringifies as `<*model.GithubContext Value>`);
+    /// `None` is a typed nil pointer with the same kind and name.
     pub github: Option<GithubContext>,
     /// `env` context.
     pub env: BTreeMap<String, String>,
-    /// `job` context; `None` renders as `null` like a nil Go pointer.
+    /// `job` context. `Some` evaluates to Go's `*model.JobContext` pointer
+    /// value (falsy, stringifies as `<*model.JobContext Value>`); `None` is a
+    /// typed nil pointer with the same kind and name.
     pub job: Option<JobContext>,
     /// `jobs` context; `None` makes `jobs` unavailable
-    /// (`Unavailable context: jobs`), matching Go's nil `*map`.
+    /// (`Unavailable context: jobs`), matching Go's nil
+    /// `*map[string]*WorkflowCallResult`. `Some` evaluates to that pointer to
+    /// map: property lookup and JSON encoding see the map, while truthiness is
+    /// false and string coercion yields
+    /// `<*map[string]*model.WorkflowCallResult Value>`.
     pub jobs: Option<BTreeMap<String, WorkflowCallResult>>,
     /// `steps` context.
     pub steps: BTreeMap<String, StepResult>,
@@ -293,10 +301,26 @@ pub struct Config {
     pub hash_files: Option<Box<dyn HashFilesSource>>,
 }
 
+// Go type names that `reflect.Value.String()` embeds in `<Type Value>` when
+// `coerceToString` hits a struct or pointer (`interpreter.go:456-491`
+// @9ae6f10). Spellings were captured from the Go oracle; the anonymous
+// container/service struct tags are part of `reflect.Type.String()`.
+pub(crate) const GITHUB_CONTEXT_TYPE: &str = "model.GithubContext";
+pub(crate) const GITHUB_CONTEXT_POINTER_TYPE: &str = "*model.GithubContext";
+pub(crate) const JOB_CONTEXT_TYPE: &str = "model.JobContext";
+pub(crate) const JOB_CONTEXT_POINTER_TYPE: &str = "*model.JobContext";
+pub(crate) const JOB_CONTAINER_TYPE: &str =
+    r#"struct { ID string "json:\"id\""; Network string "json:\"network\"" }"#;
+pub(crate) const JOB_SERVICE_TYPE: &str = r#"struct { ID string "json:\"id\"" }"#;
+pub(crate) const STEP_RESULT_TYPE: &str = "model.StepResult";
+pub(crate) const NEEDS_TYPE: &str = "exprparser.Needs";
+pub(crate) const WORKFLOW_CALL_RESULT_TYPE: &str = "model.WorkflowCallResult";
+pub(crate) const JOBS_MAP_POINTER_TYPE: &str = "*map[string]*model.WorkflowCallResult";
+
 impl From<&GithubContext> for Value {
     fn from(context: &GithubContext) -> Self {
         let event = Value::Object(context.event.clone());
-        Value::Struct(vec![
+        let fields = vec![
             ("event".to_string(), event),
             ("event_path".to_string(), context.event_path.clone().into()),
             ("workflow".to_string(), context.workflow.clone().into()),
@@ -351,19 +375,31 @@ impl From<&GithubContext> for Value {
                 "graphql_url".to_string(),
                 context.graphql_url.clone().into(),
             ),
-        ])
+        ];
+        // `github` is a `*model.GithubContext` in Go, so truthiness is false
+        // and string coercion yields `<*model.GithubContext Value>`.
+        Value::Pointer {
+            type_name: GITHUB_CONTEXT_POINTER_TYPE.to_string(),
+            target: Some(Box::new(Value::Struct {
+                type_name: GITHUB_CONTEXT_TYPE.to_string(),
+                fields,
+            })),
+        }
     }
 }
 
 impl From<&JobContext> for Value {
     fn from(context: &JobContext) -> Self {
-        let container = Value::Struct(vec![
-            ("id".to_string(), context.container.id.clone().into()),
-            (
-                "network".to_string(),
-                context.container.network.clone().into(),
-            ),
-        ]);
+        let container = Value::Struct {
+            type_name: JOB_CONTAINER_TYPE.to_string(),
+            fields: vec![
+                ("id".to_string(), context.container.id.clone().into()),
+                (
+                    "network".to_string(),
+                    context.container.network.clone().into(),
+                ),
+            ],
+        };
         let services = Value::Object(
             context
                 .services
@@ -371,16 +407,27 @@ impl From<&JobContext> for Value {
                 .map(|(name, service)| {
                     (
                         name.clone(),
-                        Value::Struct(vec![("id".to_string(), service.id.clone().into())]),
+                        Value::Struct {
+                            type_name: JOB_SERVICE_TYPE.to_string(),
+                            fields: vec![("id".to_string(), service.id.clone().into())],
+                        },
                     )
                 })
                 .collect(),
         );
-        Value::Struct(vec![
+        let fields = vec![
             ("status".to_string(), context.status.clone().into()),
             ("container".to_string(), container),
             ("services".to_string(), services),
-        ])
+        ];
+        // `job` is a `*model.JobContext` in Go.
+        Value::Pointer {
+            type_name: JOB_CONTEXT_POINTER_TYPE.to_string(),
+            target: Some(Box::new(Value::Struct {
+                type_name: JOB_CONTEXT_TYPE.to_string(),
+                fields,
+            })),
+        }
     }
 }
 
@@ -393,17 +440,22 @@ impl From<&StepResult> for Value {
                 .map(|(key, value)| (key.clone(), Value::String(value.clone())))
                 .collect(),
         );
-        Value::Struct(vec![
-            ("outputs".to_string(), outputs),
-            (
-                "conclusion".to_string(),
-                Value::String(result.conclusion.as_str().to_string()),
-            ),
-            (
-                "outcome".to_string(),
-                Value::String(result.outcome.as_str().to_string()),
-            ),
-        ])
+        // Map lookups unwrap `*StepResult` via Go's `getMapValue`, so the
+        // value observed in expressions is the struct itself.
+        Value::Struct {
+            type_name: STEP_RESULT_TYPE.to_string(),
+            fields: vec![
+                ("outputs".to_string(), outputs),
+                (
+                    "conclusion".to_string(),
+                    Value::String(result.conclusion.as_str().to_string()),
+                ),
+                (
+                    "outcome".to_string(),
+                    Value::String(result.outcome.as_str().to_string()),
+                ),
+            ],
+        }
     }
 }
 
@@ -416,10 +468,13 @@ impl From<&Needs> for Value {
                 .map(|(key, value)| (key.clone(), Value::String(value.clone())))
                 .collect(),
         );
-        Value::Struct(vec![
-            ("outputs".to_string(), outputs),
-            ("result".to_string(), Value::String(needs.result.clone())),
-        ])
+        Value::Struct {
+            type_name: NEEDS_TYPE.to_string(),
+            fields: vec![
+                ("outputs".to_string(), outputs),
+                ("result".to_string(), Value::String(needs.result.clone())),
+            ],
+        }
     }
 }
 
@@ -433,7 +488,10 @@ impl From<&WorkflowCallResult> for Value {
                 .collect(),
         );
         // Go's WorkflowCallResult has no json tags, so encoding/json names
-        // the field `Outputs`.
-        Value::Struct(vec![("Outputs".to_string(), outputs)])
+        // the field `Outputs`; map lookups unwrap the pointer.
+        Value::Struct {
+            type_name: WORKFLOW_CALL_RESULT_TYPE.to_string(),
+            fields: vec![("Outputs".to_string(), outputs)],
+        }
     }
 }

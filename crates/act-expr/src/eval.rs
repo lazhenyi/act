@@ -218,21 +218,37 @@ impl<'a> Evaluator<'a> {
                 .github
                 .as_ref()
                 .map(Value::from)
-                .unwrap_or(Value::Null)),
+                .unwrap_or_else(|| {
+                    // Typed nil `*model.GithubContext`: still Kind Ptr in Go.
+                    Value::Pointer {
+                        type_name: crate::env::GITHUB_CONTEXT_POINTER_TYPE.to_string(),
+                        target: None,
+                    }
+                })),
             "env" => Ok(Value::from(self.env.env.clone())),
-            "job" => Ok(self
-                .env
-                .job
-                .as_ref()
-                .map(Value::from)
-                .unwrap_or(Value::Null)),
+            "job" => Ok(self.env.job.as_ref().map(Value::from).unwrap_or_else(|| {
+                // Typed nil `*model.JobContext`: still Kind Ptr in Go.
+                Value::Pointer {
+                    type_name: crate::env::JOB_CONTEXT_POINTER_TYPE.to_string(),
+                    target: None,
+                }
+            })),
             "jobs" => match &self.env.jobs {
                 None => Err(EvalError::UnavailableContext("jobs".to_string())),
-                Some(jobs) => Ok(Value::Object(
-                    jobs.iter()
+                Some(jobs) => {
+                    // Go's `EvaluationEnvironment.Jobs` is
+                    // `*map[string]*model.WorkflowCallResult`: a pointer to a
+                    // map, so it is falsy and stringifies as the pointer type
+                    // while property lookup and JSON see the map.
+                    let entries = jobs
+                        .iter()
                         .map(|(name, result)| (name.clone(), Value::from(result)))
-                        .collect(),
-                )),
+                        .collect();
+                    Ok(Value::Pointer {
+                        type_name: crate::env::JOBS_MAP_POINTER_TYPE.to_string(),
+                        target: Some(Box::new(Value::Object(entries))),
+                    })
+                }
             },
             "steps" => Ok(Value::Object(
                 self.env

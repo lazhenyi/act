@@ -303,9 +303,10 @@ fn from_json_values_and_errors() {
         error_message(&env, "fromJSON(fromJSON('{}'))"),
         "Cannot parse non-string type map as JSON"
     );
+    // `job` is a `*model.JobContext` pointer in Go (reflect.Kind "ptr").
     assert_eq!(
         error_message(&env, "fromJSON(job)"),
-        "Cannot parse non-string type struct as JSON"
+        "Cannot parse non-string type ptr as JSON"
     );
 
     // Malformed JSON diagnostics mirror Go's encoding/json wording.
@@ -389,7 +390,12 @@ fn function_edge_cases_and_errors() {
         evaluate(&env, "contains(fromJSON('{\"a\":1}'), 'a')").unwrap(),
         Value::Bool(false)
     );
-    assert_eq!(string_value(&env, "format('{0}', github)"), "Object");
+    // Structs/pointers fall through Go's coerceToString switch and reach
+    // reflect.Value.String(), which renders `<Type Value>`.
+    assert_eq!(
+        string_value(&env, "format('{0}', github)"),
+        "<*model.GithubContext Value>"
+    );
     assert_eq!(
         string_value(&env, "format('{0}', fromJSON('{\"a\":1}'))"),
         "Object"
@@ -832,6 +838,216 @@ fn status_functions_in_step_and_job_contexts() {
         .unwrap_err()
         .to_string(),
         "Job run status is required for job-level status checks"
+    );
+}
+
+#[test]
+fn struct_and_pointer_semantics_match_go_probe() {
+    let github_context = GithubContext {
+        action: "push".to_string(),
+        ..Default::default()
+    };
+    let job_context = JobContext {
+        status: "success".to_string(),
+        container: JobContainer {
+            id: "cid".to_string(),
+            network: "net".to_string(),
+        },
+        services: BTreeMap::from([(
+            "db".to_string(),
+            JobService {
+                id: "sid".to_string(),
+            },
+        )]),
+    };
+    let env = EvalEnvironment {
+        github: Some(github_context.clone()),
+        job: Some(job_context.clone()),
+        jobs: Some(BTreeMap::from([(
+            "call".to_string(),
+            WorkflowCallResult {
+                outputs: BTreeMap::from([("out".to_string(), "val".to_string())]),
+            },
+        )])),
+        steps: BTreeMap::from([(
+            "s".to_string(),
+            StepResult {
+                outputs: BTreeMap::from([("name".to_string(), "value".to_string())]),
+                ..Default::default()
+            },
+        )]),
+        needs: BTreeMap::from([(
+            "n".to_string(),
+            Needs {
+                outputs: BTreeMap::from([("o".to_string(), "v".to_string())]),
+                result: "success".to_string(),
+            },
+        )]),
+        matrix: BTreeMap::from([("x".to_string(), Value::Int(1))]),
+        secrets: BTreeMap::from([("k".to_string(), "v".to_string())]),
+        env: BTreeMap::from([("k".to_string(), "v".to_string())]),
+        ..Default::default()
+    };
+
+    // Go IsTruthy has no struct or pointer branch, so they are falsy; the
+    // `jobs` context is a pointer to a map and is therefore falsy too, while
+    // maps (`steps`, `needs`, `matrix`, `secrets`, `env`, `github.event`)
+    // stay truthy.
+    for input in [
+        "!github",
+        "!job",
+        "!steps.s",
+        "!needs.n",
+        "!jobs.call",
+        "!jobs",
+    ] {
+        assert_eq!(evaluate(&env, input).unwrap(), Value::Bool(true), "{input}");
+    }
+    for input in [
+        "!steps",
+        "!needs",
+        "!github.event",
+        "!matrix",
+        "!secrets",
+        "!env",
+    ] {
+        assert_eq!(
+            evaluate(&env, input).unwrap(),
+            Value::Bool(false),
+            "{input}"
+        );
+    }
+
+    // `&&` returns the falsy left operand (the struct/pointer itself) without
+    // evaluating the right side; `||` evaluates and returns 'right'.
+    let github_value = evaluate(&env, "github").unwrap();
+    assert_eq!(github_value, Value::from(&github_context));
+    assert_eq!(evaluate(&env, "github && 'right'").unwrap(), github_value);
+    assert_eq!(
+        evaluate(&env, "github || 'right'").unwrap(),
+        Value::from("right")
+    );
+    assert_eq!(evaluate(&env, "github && true").unwrap(), github_value);
+    assert_eq!(
+        evaluate(&env, "github || false").unwrap(),
+        Value::Bool(false)
+    );
+
+    let job_value = evaluate(&env, "job").unwrap();
+    assert_eq!(job_value, Value::from(&job_context));
+    assert_eq!(evaluate(&env, "job && 'right'").unwrap(), job_value);
+    assert_eq!(
+        evaluate(&env, "job || 'right'").unwrap(),
+        Value::from("right")
+    );
+
+    for expr in ["steps.s", "needs.n", "jobs.call", "jobs"] {
+        let value = evaluate(&env, expr).unwrap();
+        let and_expr = format!("{expr} && 'right'");
+        let or_expr = format!("{expr} || 'right'");
+        assert_eq!(evaluate(&env, &and_expr).unwrap(), value, "{and_expr}");
+        assert_eq!(
+            evaluate(&env, &or_expr).unwrap(),
+            Value::from("right"),
+            "{or_expr}"
+        );
+    }
+
+    // Go coerceToString + reflect.Value.String() spellings captured by the
+    // oracle probe (including anonymous struct tags for container/service).
+    let container_text =
+        r#"<struct { ID string "json:\"id\""; Network string "json:\"network\"" } Value>"#;
+    let service_text = r#"<struct { ID string "json:\"id\"" } Value>"#;
+    let expectations = [
+        ("github", "<*model.GithubContext Value>"),
+        ("job", "<*model.JobContext Value>"),
+        ("steps.s", "<model.StepResult Value>"),
+        ("needs.n", "<exprparser.Needs Value>"),
+        ("jobs.call", "<model.WorkflowCallResult Value>"),
+        ("job.container", container_text),
+        ("job.services.db", service_text),
+        ("steps", "Object"),
+        ("needs", "Object"),
+        ("jobs", "<*map[string]*model.WorkflowCallResult Value>"),
+    ];
+    for (expr, expected) in expectations {
+        let format_expr = format!("format('{{0}}', {expr})");
+        assert_eq!(string_value(&env, &format_expr), expected, "{format_expr}");
+        let join_expr = format!("join({expr}, ',')");
+        assert_eq!(string_value(&env, &join_expr), expected, "{join_expr}");
+    }
+    assert_eq!(string_value(&env, "format('{0}', github.action)"), "push");
+    assert_eq!(string_value(&env, "format('{0}', github.event)"), "Object");
+    assert_eq!(
+        evaluate(&env, "startsWith(github, '<*model')").unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        evaluate(&env, "contains(github, 'GithubContext')").unwrap(),
+        Value::Bool(false)
+    );
+
+    // Go reflect.Kind names in fromJSON errors.
+    for (input, kind) in [
+        ("fromJSON(job)", "ptr"),
+        ("fromJSON(github)", "ptr"),
+        ("fromJSON(steps.s)", "struct"),
+        ("fromJSON(needs.n)", "struct"),
+        ("fromJSON(jobs.call)", "struct"),
+        ("fromJSON(steps)", "map"),
+        ("fromJSON(jobs)", "ptr"),
+        ("fromJSON(env)", "map"),
+    ] {
+        assert_eq!(
+            error_message(&env, input),
+            format!("Cannot parse non-string type {kind} as JSON"),
+            "{input}"
+        );
+    }
+
+    // Nil `github`/`job` are typed nil pointers in Go: falsy, stringify as
+    // `<*T Value>`, property access yields null, JSON is null, and pointer
+    // comparisons keep Go's Kind rules.
+    let empty = EvalEnvironment::default();
+    assert_eq!(
+        string_value(&empty, "format('{0}', github)"),
+        "<*model.GithubContext Value>"
+    );
+    assert_eq!(
+        string_value(&empty, "format('{0}', job)"),
+        "<*model.JobContext Value>"
+    );
+    assert_eq!(evaluate(&empty, "!github").unwrap(), Value::Bool(true));
+    assert_eq!(evaluate(&empty, "!job").unwrap(), Value::Bool(true));
+    let nil_github = evaluate(&empty, "github").unwrap();
+    assert_eq!(evaluate(&empty, "github && 'right'").unwrap(), nil_github);
+    assert_eq!(
+        evaluate(&empty, "github || 'right'").unwrap(),
+        Value::from("right")
+    );
+    assert_eq!(evaluate(&empty, "github.action").unwrap(), Value::Null);
+    assert_eq!(string_value(&empty, "toJSON(github)"), "null");
+    assert_eq!(
+        evaluate(&empty, "fromJSON(github)")
+            .unwrap_err()
+            .to_string(),
+        "Cannot parse non-string type ptr as JSON"
+    );
+    assert_eq!(
+        evaluate(&empty, "github == null").unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        evaluate(&empty, "null == github").unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        error_message(&empty, "github == github"),
+        "Compare not implemented for types: left: ptr, right: ptr"
+    );
+    assert_eq!(
+        evaluate(&empty, "github != env").unwrap(),
+        Value::Bool(true)
     );
 }
 

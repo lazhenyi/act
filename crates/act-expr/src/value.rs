@@ -29,24 +29,45 @@ pub enum Value {
     /// Entries are sorted by key so evaluation and JSON output are
     /// deterministic where Go's map iteration order is unspecified.
     Object(BTreeMap<String, Value>),
-    /// Struct-like record with ordered fields, mirroring Go structs and
-    /// pointers to structs. Missing fields evaluate to `Value::String("")`
-    /// like Go `getPropertyValue`.
-    Struct(Vec<(String, Value)>),
+    /// Struct-like record with ordered fields, mirroring a Go struct value.
+    /// Missing fields evaluate to `Value::String("")` like Go
+    /// `getPropertyValue`, and `type_name` is the Go `reflect.Type.String()`
+    /// used by reflect's `.String()` (for example `model.StepResult`).
+    Struct {
+        /// Go type name without a leading `*` (e.g. `model.StepResult`).
+        type_name: String,
+        /// Ordered `(field, value)` pairs.
+        fields: Vec<(String, Value)>,
+    },
+    /// Go pointer value, or a typed nil pointer when `target` is `None`.
+    ///
+    /// Carries the pointer type name so Go's `coerceToString` fallback
+    /// (`reflect.Value.String()` → `<T Value>`) and Go's pointer truthiness
+    /// (pointers are falsy) match the interpreter. Property access
+    /// dereferences the target like `getPropertyValue`'s `reflect.Ptr` case,
+    /// and JSON encoding serializes the pointee (or `null` for a nil pointer).
+    Pointer {
+        /// Go type name including the leading `*` (e.g. `*model.GithubContext`).
+        type_name: String,
+        /// Pointed-to value; `None` is a typed nil pointer.
+        target: Option<Box<Value>>,
+    },
 }
 
 impl Value {
-    /// Truthiness rules of `IsTruthy` (`interpreter.go:531-556` @9ae6f10):
-    /// empty string, zero, NaN and null are falsy; arrays, objects and
-    /// structs are always truthy.
+    /// Truthiness rules of Go `IsTruthy` (`interpreter.go:531-556`
+    /// @9ae6f10): booleans use their value, strings are truthy when
+    /// non-empty, integers when non-zero, floats when non-NaN and non-zero,
+    /// and maps/slices are always truthy. Structs and pointers fall through
+    /// Go's `default` branch and are `false`.
     pub fn is_truthy(&self) -> bool {
         match self {
             Value::Bool(flag) => *flag,
             Value::String(string) => !string.is_empty(),
             Value::Int(int) => *int != 0,
             Value::Float(float) => !float.is_nan() && *float != 0.0,
-            Value::Array(_) | Value::Object(_) | Value::Struct(_) => true,
-            Value::Null => false,
+            Value::Array(_) | Value::Object(_) => true,
+            Value::Null | Value::Struct { .. } | Value::Pointer { .. } => false,
         }
     }
 
@@ -61,7 +82,8 @@ impl Value {
             Value::String(_) => "string",
             Value::Array(_) => "slice",
             Value::Object(_) => "map",
-            Value::Struct(_) => "struct",
+            Value::Struct { .. } => "struct",
+            Value::Pointer { .. } => "ptr",
         }
     }
 
@@ -70,8 +92,10 @@ impl Value {
     ///
     /// Integers render in decimal, floats with Go's `%.15G` (or
     /// `Infinity`/`-Infinity`), arrays as `Array`, and objects as `Object`.
-    /// Go returns the raw reflect value for structs (leaking a type
-    /// description); this port renders structs as `Object` instead.
+    /// Structs and pointers take Go's `default` branch, which returns the
+    /// `reflect.Value` itself; callers then call `.String()`, producing
+    /// `"<Type Value>"` (for example `<*model.GithubContext Value>` or
+    /// `<exprparser.Needs Value>`). `type_name` reproduces that Go type name.
     pub fn coerce_to_string(&self) -> String {
         match self {
             Value::Null => String::new(),
@@ -89,7 +113,10 @@ impl Value {
                 }
             }
             Value::Array(_) => "Array".to_string(),
-            Value::Object(_) | Value::Struct(_) => "Object".to_string(),
+            Value::Object(_) => "Object".to_string(),
+            Value::Struct { type_name, .. } | Value::Pointer { type_name, .. } => {
+                format!("<{type_name} Value>")
+            }
         }
     }
 
@@ -98,11 +125,12 @@ impl Value {
     ///
     /// * `Struct`: case-insensitive field lookup; a missing field yields `""`.
     /// * `Object`: case-insensitive key lookup; a missing key yields `null`.
+    /// * `Pointer`: dereferences the target; a nil pointer yields `null`.
     /// * `Array`: maps the lookup over every element.
     /// * Everything else: `null`.
     pub(crate) fn get_property(&self, property: &str) -> Value {
         match self {
-            Value::Struct(fields) => {
+            Value::Struct { fields, .. } => {
                 for (name, value) in fields {
                     if fold_eq(name, property) {
                         return value.clone();
@@ -118,6 +146,11 @@ impl Value {
                 }
                 Value::Null
             }
+            Value::Pointer {
+                target: Some(target),
+                ..
+            } => target.get_property(property),
+            Value::Pointer { target: None, .. } => Value::Null,
             Value::Array(items) => Value::Array(
                 items
                     .iter()
@@ -131,19 +164,22 @@ impl Value {
     /// Property access after `.*`, matching Go `getPropertyValueDereferenced`
     /// (`interpreter.go:319-345` @9ae6f10).
     ///
-    /// A map dereference only descends into struct-typed values, mirroring
-    /// Go's reflection where `map[string]interface{}` values have Kind
-    /// Interface and `getPropertyValue` ignores that kind (yielding `null`),
-    /// while `map[string]Needs` / `map[string]*StepResult` values are
-    /// structs and resolve normally.
+    /// A map dereference only descends into struct- and pointer-typed values,
+    /// mirroring Go's reflection where `map[string]interface{}` values have
+    /// Kind Interface and `getPropertyValue` ignores that kind (yielding
+    /// `null`), while `map[string]Needs` values are structs and resolve
+    /// normally. A pointer receiver follows Go's `reflect.Ptr` case and calls
+    /// `getPropertyValue` rather than dereferencing as a collection.
     pub(crate) fn get_property_dereferenced(&self, property: &str) -> Value {
         match self {
-            Value::Struct(_) => self.get_property(property),
+            Value::Struct { .. } | Value::Pointer { .. } => self.get_property(property),
             Value::Object(entries) => Value::Array(
                 entries
                     .values()
                     .map(|value| match value {
-                        Value::Struct(_) => value.get_property(property),
+                        Value::Struct { .. } | Value::Pointer { .. } => {
+                            value.get_property(property)
+                        }
                         _ => Value::Null,
                     })
                     .collect(),
@@ -381,7 +417,50 @@ mod tests {
         assert!(!Value::from("").is_truthy());
         assert!(Value::Array(Vec::new()).is_truthy());
         assert!(Value::Object(BTreeMap::new()).is_truthy());
-        assert!(Value::Struct(Vec::new()).is_truthy());
+        // Go IsTruthy has no struct or pointer cases; both hit `default: false`.
+        let struct_value = Value::Struct {
+            type_name: "model.StepResult".to_string(),
+            fields: Vec::new(),
+        };
+        assert!(!struct_value.is_truthy());
+        let pointer_value = Value::Pointer {
+            type_name: "*model.StepResult".to_string(),
+            target: Some(Box::new(struct_value)),
+        };
+        assert!(!pointer_value.is_truthy());
+        assert!(
+            !Value::Pointer {
+                type_name: "*model.GithubContext".to_string(),
+                target: None,
+            }
+            .is_truthy()
+        );
+    }
+
+    #[test]
+    fn struct_and_pointer_string_coercion_match_go_reflect() {
+        let struct_value = Value::Struct {
+            type_name: "exprparser.Needs".to_string(),
+            fields: Vec::new(),
+        };
+        assert_eq!(struct_value.coerce_to_string(), "<exprparser.Needs Value>");
+        let pointer_value = Value::Pointer {
+            type_name: "*model.GithubContext".to_string(),
+            target: Some(Box::new(struct_value)),
+        };
+        assert_eq!(
+            pointer_value.coerce_to_string(),
+            "<*model.GithubContext Value>"
+        );
+        assert_eq!(pointer_value.kind_name(), "ptr");
+        assert_eq!(
+            Value::Pointer {
+                type_name: "*model.JobContext".to_string(),
+                target: None,
+            }
+            .coerce_to_string(),
+            "<*model.JobContext Value>"
+        );
     }
 
     #[test]

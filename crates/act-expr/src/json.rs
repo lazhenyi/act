@@ -57,9 +57,16 @@ fn write_value(value: &Value, depth: usize, out: &mut String) -> Result<(), Stri
         Value::Object(entries) => {
             write_entries(entries.iter(), depth, out)?;
         }
-        Value::Struct(fields) => {
+        Value::Struct { fields, .. } => {
             write_entries(fields.iter().map(|(k, v)| (k, v)), depth, out)?;
         }
+        // Go's encoding/json dereferences pointers and encodes a nil pointer
+        // as `null`.
+        Value::Pointer {
+            target: Some(target),
+            ..
+        } => write_value(target, depth, out)?,
+        Value::Pointer { target: None, .. } => out.push_str("null"),
     }
     Ok(())
 }

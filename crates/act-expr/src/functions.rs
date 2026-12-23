@@ -89,8 +89,9 @@ impl Evaluator<'_> {
                 }
                 Ok(false)
             }
-            // Go's switch has no case for maps or structs and falls through.
-            Value::Object(_) | Value::Struct(_) => Ok(false),
+            // Go's switch has no case for maps, structs, or pointers and
+            // falls through to false.
+            Value::Object(_) | Value::Struct { .. } | Value::Pointer { .. } => Ok(false),
         }
     }
 
