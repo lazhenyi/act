@@ -436,6 +436,180 @@ fn run_job_applies_go_defaults_and_name_fallback() {
     );
 }
 
+fn yaml_with_job_if(if_line: Option<&str>) -> String {
+    let if_block = if_line.map_or_else(String::new, |line| format!("    {line}\n"));
+    format!(
+        "name: probe\non: push\njobs:\n  j:\n{if_block}    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+    )
+}
+
+// Captured from a Go oracle probe of Workflow.GetJob and Run.Job().If:
+// accepted forms keep their yaml.Node.Value, while only a missing `if`
+// (Value "") receives the `success()` default.
+struct IfCase {
+    label: &'static str,
+    if_line: Option<&'static str>,
+    raw_condition: RawValue,
+    explicit: bool,
+    raw_value: &'static str,
+    after_get_job: RawValue,
+    after_value: &'static str,
+    after_plan: RawValue,
+}
+
+#[test]
+fn go_probe_if_forms_match_parse_get_job_and_run_defaults() {
+    let accepted = [
+        IfCase {
+            label: "missing",
+            if_line: None,
+            raw_condition: RawValue::Null,
+            explicit: false,
+            raw_value: "",
+            after_get_job: RawValue::String("success()".to_owned()),
+            after_value: "success()",
+            after_plan: RawValue::String("success()".to_owned()),
+        },
+        IfCase {
+            label: "if-null",
+            if_line: Some("if: null"),
+            raw_condition: RawValue::Null,
+            explicit: true,
+            raw_value: "null",
+            after_get_job: RawValue::Null,
+            after_value: "null",
+            after_plan: RawValue::Null,
+        },
+        IfCase {
+            label: "if-quoted-null",
+            if_line: Some("if: 'null'"),
+            raw_condition: RawValue::String("null".to_owned()),
+            explicit: true,
+            raw_value: "null",
+            after_get_job: RawValue::String("null".to_owned()),
+            after_value: "null",
+            after_plan: RawValue::String("null".to_owned()),
+        },
+        IfCase {
+            label: "if-false",
+            if_line: Some("if: false"),
+            raw_condition: RawValue::Bool(false),
+            explicit: true,
+            raw_value: "false",
+            after_get_job: RawValue::Bool(false),
+            after_value: "false",
+            after_plan: RawValue::Bool(false),
+        },
+        IfCase {
+            label: "if-true",
+            if_line: Some("if: true"),
+            raw_condition: RawValue::Bool(true),
+            explicit: true,
+            raw_value: "true",
+            after_get_job: RawValue::Bool(true),
+            after_value: "true",
+            after_plan: RawValue::Bool(true),
+        },
+        IfCase {
+            label: "if-always",
+            if_line: Some("if: always()"),
+            raw_condition: RawValue::String("always()".to_owned()),
+            explicit: true,
+            raw_value: "always()",
+            after_get_job: RawValue::String("always()".to_owned()),
+            after_value: "always()",
+            after_plan: RawValue::String("always()".to_owned()),
+        },
+        IfCase {
+            label: "tag-null-null",
+            if_line: Some("if: !!null null"),
+            raw_condition: RawValue::Null,
+            explicit: true,
+            raw_value: "null",
+            after_get_job: RawValue::Null,
+            after_value: "null",
+            after_plan: RawValue::Null,
+        },
+        IfCase {
+            label: "tag-bool-false",
+            if_line: Some("if: !!bool false"),
+            raw_condition: RawValue::Bool(false),
+            explicit: true,
+            raw_value: "false",
+            after_get_job: RawValue::Bool(false),
+            after_value: "false",
+            after_plan: RawValue::Bool(false),
+        },
+        IfCase {
+            label: "tag-int-zero",
+            if_line: Some("if: !!int 0"),
+            raw_condition: RawValue::Number("0".to_owned()),
+            explicit: true,
+            raw_value: "0",
+            after_get_job: RawValue::Number("0".to_owned()),
+            after_value: "0",
+            after_plan: RawValue::Number("0".to_owned()),
+        },
+    ];
+
+    for case in accepted {
+        let label = case.label;
+        let yaml = yaml_with_job_if(case.if_line);
+        let workflow =
+            parse_workflow(&yaml, false).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let raw_job = &workflow.jobs["j"];
+        assert_eq!(
+            raw_job.if_condition, case.raw_condition,
+            "{label} raw condition"
+        );
+        assert_eq!(
+            raw_job.if_condition_explicit, case.explicit,
+            "{label} explicit flag"
+        );
+        assert_eq!(raw_job.if_value(), case.raw_value, "{label} raw if value");
+
+        let mut for_get_job = workflow.clone();
+        let job = for_get_job.get_job("j").expect("job");
+        assert_eq!(job.name, "j", "{label} name default");
+        assert_eq!(
+            job.if_condition, case.after_get_job,
+            "{label} get_job condition"
+        );
+        assert_eq!(job.if_value(), case.after_value, "{label} get_job value");
+
+        let planner = WorkflowPlanner::new(vec![workflow]);
+        let (plan, error) = planner.plan_event("push");
+        assert!(error.is_none(), "{label} plan error");
+        let run = &plan.stages[0].runs[0];
+        let run_job = run.job().expect("run job");
+        assert_eq!(run_job.name, "j", "{label} run job name");
+        assert_eq!(
+            run_job.if_condition, case.after_plan,
+            "{label} run if condition"
+        );
+        assert_eq!(run_job.if_value(), case.after_value, "{label} run if value");
+        assert_eq!(run.to_string(), "j", "{label} run string");
+    }
+
+    let rejected = [
+        ("empty-string", "if: \"\"", "Failed to parse"),
+        ("empty-value", "if:", "Failed to parse"),
+        ("null-upper", "if: NULL", "Unknown Variable Access null"),
+        ("null-title", "if: Null", "Unknown Variable Access null"),
+        ("tilde", "if: ~", "unexpected character '~'"),
+        ("tag-null-empty", "if: !!null \"\"", "Failed to parse"),
+        ("tag-null-tilde", "if: !!null ~", "unexpected character '~'"),
+    ];
+    for (label, if_line, expected_fragment) in rejected {
+        let yaml = yaml_with_job_if(Some(if_line));
+        let error = parse_workflow(&yaml, false).expect_err(label).to_string();
+        assert!(
+            error.contains(expected_fragment),
+            "{label}: expected {expected_fragment:?} in {error}"
+        );
+    }
+}
+
 #[test]
 fn max_run_name_len_counts_utf8_bytes_and_uses_fallback_ids() {
     let mut workflow = workflow("names", "names.yml", push_event());

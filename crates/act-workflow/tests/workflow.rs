@@ -721,6 +721,36 @@ fn fixture_job_id_validation_is_planner_facing() {
     }
 }
 
+// Mirrors pkg/model/workflow.go:726 @9ae6f10 GetJob: explicit `if: null` has
+// yaml.Node.Value "null" and must not receive the missing-if `success()`
+// default, while the Rust RawValue stays `Null`.
+#[test]
+fn job_if_presence_distinguishes_missing_and_explicit_null() {
+    let missing_yaml =
+        "on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+    let missing = parse_workflow(missing_yaml, false).expect("missing if parses");
+    let job = &missing.jobs["j"];
+    assert_eq!(job.if_condition, RawValue::Null);
+    assert!(!job.if_condition_explicit);
+    assert_eq!(job.if_value(), "");
+
+    let explicit_yaml = "on: push\njobs:\n  j:\n    if: null\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+    let mut workflow = parse_workflow(explicit_yaml, false).expect("explicit null parses");
+    let job = &workflow.jobs["j"];
+    assert_eq!(job.if_condition, RawValue::Null);
+    assert!(job.if_condition_explicit);
+    assert_eq!(job.if_value(), "null");
+
+    let job = workflow.get_job("j").expect("job");
+    assert_eq!(job.if_condition, RawValue::Null);
+    assert_eq!(job.if_value(), "null");
+
+    let mut missing_workflow = parse_workflow(missing_yaml, false).expect("missing parses");
+    let job = missing_workflow.get_job("j").expect("job");
+    assert_eq!(job.if_condition, RawValue::String("success()".to_owned()));
+    assert_eq!(job.if_value(), "success()");
+}
+
 #[test]
 fn fixture_empty_and_success_cases_match_go_expectations() {
     assert!(parse_workflow(&fixture("empty-workflow/push.yml"), false).is_err());

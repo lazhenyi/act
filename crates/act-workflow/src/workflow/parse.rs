@@ -131,12 +131,17 @@ fn decode_job(value: &RawValue) -> Result<Job, WorkflowError> {
         None => None,
     };
 
+    // Go's `yaml.Node.Value` is `"null"` for an explicit `if: null` but empty
+    // for a missing `if`; presence is kept so defaulting only applies to the
+    // empty Value case (pkg/model/workflow.go:726 @9ae6f10).
+    let if_node = get(entries, "if");
     Ok(Job {
         name: opt_string(entries, "name", "job")?,
         raw_needs: get(entries, "needs").cloned().unwrap_or(RawValue::Null),
         raw_runs_on,
         env,
-        if_condition: get(entries, "if").cloned().unwrap_or(RawValue::Null),
+        if_condition: if_node.cloned().unwrap_or(RawValue::Null),
+        if_condition_explicit: if_node.is_some(),
         steps,
         timeout_minutes: opt_string(entries, "timeout-minutes", "job")?,
         services,

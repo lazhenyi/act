@@ -207,7 +207,9 @@ impl Workflow {
         if job.name.is_empty() {
             job.name = job_id.to_owned();
         }
-        if scalar_text(&job.if_condition).is_none_or(|text| text.is_empty()) {
+        // Mirrors pkg/model/workflow.go:726 @9ae6f10: only an empty
+        // `yaml.Node.Value` (`if` missing) defaults to `success()`.
+        if job.if_value().is_empty() {
             job.if_condition = RawValue::String("success()".to_owned());
         }
         Some(job)
@@ -351,6 +353,12 @@ pub struct Job {
     pub env: RawValue,
     /// Raw `if` condition node (boolean or expression string).
     pub if_condition: RawValue,
+    /// Whether the `if` key was present in the YAML document.
+    ///
+    /// Go's `yaml.Node.Value` is empty for a missing `if` but `"null"` for an
+    /// explicit `if: null`, so this distinguishes the two without changing
+    /// [`Job::if_condition`] away from [`RawValue::Null`].
+    pub if_condition_explicit: bool,
     /// Ordered steps (`steps`).
     pub steps: Vec<Step>,
     /// Timeout in minutes as text (`timeout-minutes`).
@@ -384,6 +392,24 @@ pub struct Job {
 }
 
 impl Job {
+    /// Returns Go `Job.If.Value` text used for default checks and expressions.
+    ///
+    /// Mirrors `pkg/model/workflow.go:726 @9ae6f10`: a missing `if` yields
+    /// `""`, an explicit `if: null` yields `"null"` (despite staying
+    /// [`RawValue::Null`]), and scalar bool/number/string values keep their
+    /// YAML text.
+    #[must_use]
+    pub fn if_value(&self) -> String {
+        match &self.if_condition {
+            RawValue::Null if self.if_condition_explicit => "null".to_owned(),
+            RawValue::Null => String::new(),
+            RawValue::Bool(flag) => flag.to_string(),
+            RawValue::Number(number) => number.clone(),
+            RawValue::String(text) => text.clone(),
+            RawValue::Sequence(_) | RawValue::Mapping(_) => String::new(),
+        }
+    }
+
     /// Returns the `needs` list; a scalar yields one entry.
     #[must_use]
     pub fn needs(&self) -> Vec<String> {

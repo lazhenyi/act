@@ -319,8 +319,7 @@ impl WorkflowPlanner {
 
 fn defaulted_job<'a>(job: &'a Job, job_id: &str) -> Option<Cow<'a, Job>> {
     let needs_name = job.name.is_empty();
-    let needs_if =
-        crate::workflow::scalar_text(&job.if_condition).is_none_or(|text| text.is_empty());
+    let needs_if = job.if_value().is_empty();
     if !needs_name && !needs_if {
         return Some(Cow::Borrowed(job));
     }
