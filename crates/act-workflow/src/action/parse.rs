@@ -1,16 +1,24 @@
 //! Decoding of [`RawValue`] trees into action model types.
 
 use super::{Action, ActionError, ActionRuns, ActionRunsUsing, Branding, Input, Output};
+use crate::schema::Schema;
 use crate::workflow::WorkflowError;
 use crate::workflow::decode_step;
 use crate::workflow::parse_helpers::{decode_string_map, scalar_to_string};
-use crate::yaml::{RawValue, parse_yaml};
+use crate::yaml::{RawValue, parse_ast, resolve_aliases, value_from_ast};
 use std::collections::BTreeMap;
 
-// Mirrors pkg/model/action.go:133 @9ae6f10: ReadAction decodes then fills
-// pre-if/post-if with "always()" when absent.
+// Mirrors pkg/model/action.go:102-117 @9ae6f10: validate `action-root` before
+// decoding (aliases stay unresolved during schema validation in Go), then
+// fill pre-if/post-if with "always()" when absent.
 pub(crate) fn parse_action_impl(input: &str) -> Result<Action, ActionError> {
-    let value = parse_yaml(input)?;
+    let (ast, root) = parse_ast(input)?;
+    let schema = Schema::action()?;
+    if let Err(error) = schema.validate_action_ast(&ast, root) {
+        return Err(ActionError::Schema(error));
+    }
+    resolve_aliases(&ast, root)?;
+    let value = value_from_ast(&ast, root)?;
     let entries = expect_mapping(&value, "action")?;
 
     let inputs = match get(entries, "inputs") {
@@ -100,7 +108,7 @@ fn decode_runs(value: &RawValue) -> Result<ActionRuns, ActionError> {
         Some(RawValue::Sequence(items)) => {
             let mut steps = Vec::with_capacity(items.len());
             for item in items {
-                steps.push(decode_step(item, false).map_err(map_step_error)?);
+                steps.push(decode_step(item).map_err(map_step_error)?);
             }
             steps
         }

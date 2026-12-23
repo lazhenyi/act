@@ -5,6 +5,7 @@
 
 mod parse;
 
+use crate::schema::SchemaError;
 use crate::workflow::Step;
 use crate::yaml::YamlError;
 use std::collections::BTreeMap;
@@ -16,6 +17,9 @@ pub enum ActionError {
     /// Underlying YAML syntax, alias, or merge-key failure.
     #[error(transparent)]
     Yaml(#[from] YamlError),
+    /// Action metadata failed schema validation against `action-root`.
+    #[error(transparent)]
+    Schema(#[from] SchemaError),
     /// A field had a YAML shape the model cannot consume.
     #[error("expected {expected} for `{field}`")]
     Expected {
@@ -50,8 +54,9 @@ pub enum ActionError {
 ///
 /// # Errors
 ///
-/// Returns [`ActionError`] when YAML is malformed, `runs.using` is unknown,
-/// or a composite step does not define exactly one of `run`/`uses`.
+/// Returns [`ActionError`] when YAML is malformed, schema validation against
+/// `action-root` fails, `runs.using` is unknown, or a composite step does not
+/// define exactly one of `run`/`uses`.
 pub fn parse_action(input: &str) -> Result<Action, ActionError> {
     parse::parse_action_impl(input)
 }

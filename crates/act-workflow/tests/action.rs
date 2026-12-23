@@ -279,13 +279,11 @@ runs:
 }
 
 #[test]
-fn parse_inline_composite_and_post_if() {
+fn parse_inline_composite_defaults_pre_and_post_if() {
     let yaml = r"
 name: Composite Inline
 runs:
   using: composite
-  pre-if: github.ref == 'refs/heads/main'
-  post-if: always()
   steps:
     - run: echo hi
       shell: bash
@@ -294,7 +292,9 @@ runs:
         fetch-depth: 0
 ";
     let action = parse_action(yaml).expect("inline composite");
-    assert_eq!(action.runs.pre_if, "github.ref == 'refs/heads/main'");
+    // `action_schema.json` composite-runs rejects pre-if/post-if; decode fills
+    // the Go ReadAction defaults of always() for every action kind.
+    assert_eq!(action.runs.pre_if, "always()");
     assert_eq!(action.runs.post_if, "always()");
     assert_eq!(action.runs.steps.len(), 2);
     assert_eq!(action.runs.steps[0].run, "echo hi");
@@ -315,9 +315,13 @@ fn parse_action_errors() {
     let bad_using = "name: x\nruns:\n  using: ruby\n";
     assert!(parse_action(bad_using).is_err());
 
-    let bad_step = "runs:\n  using: composite\n  steps:\n    - uses: a/b@v1\n      run: echo\n";
+    let bad_step = "runs:\n  using: composite\n  steps:\n    - name: lonely\n";
     assert_eq!(
         parse_action(bad_step).unwrap_err().to_string(),
         "invalid step: expected exactly one of `run` or `uses`"
     );
+
+    let schema_bad_step =
+        "runs:\n  using: composite\n  steps:\n    - uses: a/b@v1\n      run: echo\n";
+    assert!(parse_action(schema_bad_step).is_err());
 }

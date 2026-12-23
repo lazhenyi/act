@@ -51,7 +51,10 @@ version = "0.2.91"
 name = "act-workflow"
 version = "0.2.91"
 dependencies = [
+ "act-expr",
  "saphyr-parser",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

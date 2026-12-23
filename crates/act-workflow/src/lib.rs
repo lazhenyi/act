@@ -7,15 +7,18 @@
 //! validates text and never starts containers, fetches actions, or touches
 //! the network.
 //!
-//! S03 implements the workflow and action YAML models plus their pure
-//! parsers ([`parse_workflow`] and [`parse_action`]). Full schema validation
-//! (S04), planning (S05), and expression evaluation (M2) are later steps.
+//! The workflow and action YAML models plus their pure parsers
+//! ([`parse_workflow`] and [`parse_action`]), backed by the embedded GitHub
+//! Actions schema definitions in [`schema`]. Planning and trigger matching
+//! are delivered by later steps.
 
 pub mod action;
+pub mod schema;
 pub mod workflow;
 pub mod yaml;
 
 pub use action::{Action, ActionError, ActionRuns, ActionRunsUsing, Input, Output, parse_action};
+pub use schema::{Schema, SchemaError};
 pub use workflow::{
     ContainerSpec, Defaults, Job, JobType, Step, StepType, Strategy, Workflow, WorkflowError,
     parse_workflow,

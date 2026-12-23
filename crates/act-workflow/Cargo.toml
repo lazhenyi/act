@@ -9,5 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+act-expr = { path = "../act-expr" }
 saphyr-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

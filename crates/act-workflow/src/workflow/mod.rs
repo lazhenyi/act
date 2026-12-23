@@ -3,9 +3,8 @@
 //! The types mirror `pkg/model/workflow.go` at `9ae6f10` and keep raw YAML
 //! nodes wherever Go keeps `yaml.Node` or `interface{}`. Parsing is a pure
 //! text-to-model operation: no file, environment, clock, or network access.
-//! Full GitHub Actions schema validation and job planning are delivered by
-//! later steps; this module enforces only the structural rules the model
-//! tests depend on.
+//! Schema validation ([`crate::schema`]) runs on the YAML AST before decoding,
+//! matching Go `Workflow.UnmarshalYAML`.
 
 mod parse;
 
@@ -32,23 +31,31 @@ pub enum WorkflowError {
         /// Human-readable expectation such as `a mapping`.
         expected: &'static str,
     },
-    /// Strict mode encountered a field not part of the model.
-    #[error("unknown field `{field}` in {context}")]
-    UnknownField {
-        /// Unknown key as written in the document.
-        field: String,
-        /// Mapping where the key appeared.
-        context: String,
-    },
     /// A step defined neither or both of `run` and `uses`.
     #[error("invalid step: expected exactly one of `run` or `uses`")]
     InvalidStep,
-    /// Strict mode saw an event name outside GitHub's supported set.
-    #[error("unknown workflow event `{event}`")]
-    UnknownEvent {
-        /// Event name from the `on` block.
-        event: String,
+    /// Schema validation failed in lenient mode.
+    ///
+    /// The message mirrors Go's `errors.Join` output: the validator detail
+    /// followed by the schema guidance suffix.
+    #[error(
+        "{detail}\nActions YAML Schema Validation Error detected:\nFor more information, see: https://nektosact.com/usage/schema.html"
+    )]
+    SchemaValidation {
+        /// Validator error text before the guidance suffix.
+        detail: String,
     },
+    /// Schema validation failed in strict mode.
+    #[error(
+        "{detail}\nActions YAML Strict Schema Validation Error detected:\nFor more information, see: https://nektosact.com/usage/schema.html"
+    )]
+    StrictSchemaValidation {
+        /// Validator error text before the guidance suffix.
+        detail: String,
+    },
+    /// The embedded schema asset could not be decoded.
+    #[error("{0}")]
+    Schema(#[from] crate::schema::SchemaError),
     /// A job id does not satisfy GitHub's job-name grammar.
     #[error(
         "workflow is not valid. '{workflow_name}': Job name '{job_id}' is invalid. Names must start with a letter or '_' and contain only alphanumeric characters, '-', or '_'"
@@ -81,14 +88,15 @@ pub enum WorkflowError {
 ///
 /// Mirrors `ReadWorkflow` from `pkg/model/workflow.go:714 @9ae6f10`. Job id
 /// validation is intentionally not performed here; Go performs it in the
-/// planner's `validateJobName` (`pkg/model/planner.go:186 @9ae6f10`), and S05
-/// calls [`Workflow::validate_job_names`] for that stage.
+/// planner's `validateJobName` (`pkg/model/planner.go:186 @9ae6f10`), and the
+/// planner stage calls [`Workflow::validate_job_names`] for that check.
 ///
 /// # Errors
 ///
 /// Returns [`WorkflowError`] when the YAML is malformed, has unresolved or
-/// cyclic aliases, violates strict field/event checks, or defines a step
-/// without exactly one of `run`/`uses`.
+/// cyclic aliases, violates the workflow schema (`workflow-root` or
+/// `workflow-root-strict`), or defines a step without exactly one of
+/// `run`/`uses`.
 pub fn parse_workflow(input: &str, strict: bool) -> Result<Workflow, WorkflowError> {
     parse::parse_workflow_impl(input, strict)
 }
@@ -217,7 +225,7 @@ impl Workflow {
     /// Validates job ids against GitHub's job-name grammar.
     ///
     /// Mirrors `validateJobName` from `pkg/model/planner.go:186 @9ae6f10`;
-    /// exposed here for the S05 planner to call after parsing.
+    /// exposed here for the planner to call after parsing.
     ///
     /// # Errors
     ///

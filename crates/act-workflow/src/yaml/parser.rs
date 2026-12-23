@@ -6,9 +6,7 @@
 //! `resolveAliases`.
 
 use super::YamlError;
-use super::anchors::resolve_aliases;
 use super::ast::{Ast, NodeId, NodeKind};
-use super::value::{RawValue, value_from_ast};
 use saphyr_parser::{Event, Parser, Tag};
 use std::collections::HashMap;
 
@@ -50,13 +48,6 @@ pub(crate) fn parse_ast(input: &str) -> Result<(Ast, NodeId), YamlError> {
     Ok((ast, root))
 }
 
-/// Parses YAML text into an owned value after validating all aliases.
-pub(crate) fn parse_yaml(input: &str) -> Result<RawValue, YamlError> {
-    let (ast, root) = parse_ast(input)?;
-    resolve_aliases(&ast, root)?;
-    value_from_ast(&ast, root)
-}
-
 fn build_node(
     events: &[(Event<'_>, saphyr_parser::Span)],
     index: &mut usize,
@@ -67,23 +58,35 @@ fn build_node(
     if depth > MAX_AST_DEPTH {
         return Err(YamlError::DepthExceeded);
     }
-    let Some((event, _)) = events.get(*index).cloned() else {
+    let Some((event, span)) = events.get(*index).cloned() else {
         return Err(YamlError::Syntax(
             "unexpected end of YAML document".to_owned(),
         ));
     };
     *index += 1;
+    // saphyr markers are one-based lines and zero-based character columns;
+    // Go yaml.v3 reports one-based columns, so add one.
+    let line = span.start.line();
+    let column = span.start.col() + 1;
+    let set_position = |ast: &mut Ast, node: NodeId| {
+        let slot = ast.node_mut(node);
+        slot.line = line;
+        slot.column = column;
+    };
 
     match event {
         Event::Alias(anchor_id) => {
             let target = anchors.get(&anchor_id).copied();
-            Ok(ast.alloc(NodeKind::Alias(target)))
+            let node = ast.alloc(NodeKind::Alias(target));
+            set_position(ast, node);
+            Ok(node)
         }
         Event::Scalar(value, style, anchor_id, tag) => {
             let node = ast.alloc(NodeKind::Scalar {
                 value: value.into_owned(),
                 style,
             });
+            set_position(ast, node);
             if let Some(tag) = tag {
                 ast.node_mut(node).tag = Some(format_tag(&tag));
             }
@@ -94,6 +97,7 @@ fn build_node(
         }
         Event::SequenceStart(anchor_id, tag) => {
             let node = ast.alloc(NodeKind::Sequence(Vec::new()));
+            set_position(ast, node);
             if let Some(tag) = tag {
                 ast.node_mut(node).tag = Some(format_tag(&tag));
             }
@@ -116,6 +120,7 @@ fn build_node(
         }
         Event::MappingStart(anchor_id, tag) => {
             let node = ast.alloc(NodeKind::Mapping(Vec::new()));
+            set_position(ast, node);
             if let Some(tag) = tag {
                 ast.node_mut(node).tag = Some(format_tag(&tag));
             }

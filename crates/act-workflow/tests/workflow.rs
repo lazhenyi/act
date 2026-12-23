@@ -628,7 +628,7 @@ on: push #*trigger
 }
 
 #[test]
-fn strict_unknown_fields_fail_but_lenient_ignores_them() {
+fn unknown_fields_fail_schema_in_both_modes() {
     let root_unknown = r"
 name: x
 on: push
@@ -639,8 +639,14 @@ jobs:
     steps:
       - run: echo
 ";
-    assert!(parse_workflow(root_unknown, true).is_err());
-    assert!(parse_workflow(root_unknown, false).is_ok());
+    assert_eq!(
+        parse_workflow(root_unknown, false).unwrap_err().to_string(),
+        "Line: 4 Column 1: Unknown Property extra\nActions YAML Schema Validation Error detected:\nFor more information, see: https://nektosact.com/usage/schema.html"
+    );
+    assert_eq!(
+        parse_workflow(root_unknown, true).unwrap_err().to_string(),
+        "Line: 4 Column 1: Unknown Property extra\nActions YAML Strict Schema Validation Error detected:\nFor more information, see: https://nektosact.com/usage/schema.html"
+    );
 
     let job_unknown = r"
 on: push
@@ -651,8 +657,12 @@ jobs:
     steps:
       - run: echo
 ";
-    assert!(parse_workflow(job_unknown, true).is_err());
-    assert!(parse_workflow(job_unknown, false).is_ok());
+    for strict in [false, true] {
+        let error = parse_workflow(job_unknown, strict).unwrap_err().to_string();
+        assert!(error.starts_with(
+            "Line: 5 Column 5: Failed to match job-factory: Line: 6 Column 5: Unknown Property extra\nLine: 5 Column 5: Failed to match workflow-job: Line: 5 Column 5: Unknown Property runs-on\nLine: 6 Column 5: Unknown Property extra\nLine: 7 Column 5: Unknown Property steps\n"
+        ));
+    }
 
     let step_unknown = r"
 on: push
@@ -663,8 +673,14 @@ jobs:
       - run: echo
         extra: value
 ";
-    assert!(parse_workflow(step_unknown, true).is_err());
-    assert!(parse_workflow(step_unknown, false).is_ok());
+    for strict in [false, true] {
+        let error = parse_workflow(step_unknown, strict)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with(
+            "Line: 5 Column 5: Failed to match job-factory: Line: 7 Column 9: Failed to match run-step: Line: 8 Column 9: Unknown Property extra\nLine: 7 Column 9: Failed to match regular-step: Line: 7 Column 9: Unknown Property run\nLine: 8 Column 9: Unknown Property extra\nLine: 5 Column 5: Failed to match workflow-job: Line: 5 Column 5: Unknown Property runs-on\nLine: 6 Column 5: Unknown Property steps\n"
+        ));
+    }
 }
 
 // Mirrors the layering of pkg/model/planner_test.go:17 @9ae6f10 TestPlanner:
@@ -725,7 +741,7 @@ fn fixture_empty_and_success_cases_match_go_expectations() {
 }
 
 #[test]
-fn anchors_and_merge_keys_work() {
+fn merge_keys_fail_workflow_schema_like_go() {
     let yaml = r"
 on: push
 env: &base_env
@@ -747,14 +763,12 @@ jobs:
     steps:
       - run: echo merged
 ";
-    let workflow = parse_workflow(yaml, false).expect("anchors and merge keys should parse");
-    let merged = &workflow.jobs["merged"];
-    assert_eq!(merged.name, "merged");
-    assert_eq!(merged.runs_on(), vec!["ubuntu-latest".to_owned()]);
-    assert_eq!(merged.steps.len(), 1);
-    assert_eq!(merged.steps[0].run, "echo base");
-    assert_eq!(workflow.jobs["merged_env"].env_map()["A"], "1");
-    assert_eq!(workflow.jobs["merged_env"].env_map()["B"], "3");
+    for strict in [false, true] {
+        let error = parse_workflow(yaml, strict).unwrap_err().to_string();
+        assert!(error.starts_with(
+            "Line: 12 Column 5: Failed to match job-factory: Line: 12 Column 5: Unknown Property <<\nLine: 12 Column 5: Failed to match workflow-job: Line: 12 Column 5: Unknown Property <<\nLine: 15 Column 5: Failed to match job-factory: Line: 3 Column 6: Expected a scalar got mapping\nLine: 15 Column 5: Failed to match workflow-job: Line: 15 Column 5: Unknown Property runs-on\nLine: 16 Column 5: Unknown Property env\nLine: 19 Column 5: Unknown Property steps\n"
+        ));
+    }
 
     let sequence_merge = r"
 on: push
@@ -766,11 +780,7 @@ jobs:
     steps:
       - run: echo
 ";
-    let workflow = parse_workflow(sequence_merge, false).expect("sequence merge");
-    let env = workflow.jobs["a"].env_map();
-    assert_eq!(env["A"], "1");
-    assert_eq!(env["B"], "2");
-    assert_eq!(env["C"], "3");
+    assert!(parse_workflow(sequence_merge, false).is_err());
 }
 
 #[test]
@@ -838,7 +848,8 @@ jobs:
         username: u
         password: p
     services:
-      redis: redis:7
+      redis:
+        image: redis:7
       db:
         image: postgres:16
         env:
@@ -856,9 +867,14 @@ jobs:
           fetch-depth: 0
         env:
           E: 1
+        continue-on-error: true
+      - id: s2
+        run: echo hi
         shell: bash
         working-directory: sub
         timeout-minutes: 2
+        env:
+          E2: 2
         continue-on-error: true
   b:
     uses: ./.github/workflows/other.yml
@@ -938,8 +954,15 @@ jobs:
     assert_eq!(step.with["fetch-depth"], "0");
     assert_eq!(step.env_map()["E"], "1");
     assert_eq!(step.raw_continue_on_error, "true");
-    assert_eq!(step.timeout_minutes, "2");
     assert_eq!(step.get_env()["INPUT_FETCH-DEPTH"], "0");
+    let run_step = &job.steps[1];
+    assert_eq!(run_step.id, "s2");
+    assert_eq!(run_step.run, "echo hi");
+    assert_eq!(run_step.shell, "bash");
+    assert_eq!(run_step.working_directory, "sub");
+    assert_eq!(run_step.env_map()["E2"], "2");
+    assert_eq!(run_step.raw_continue_on_error, "true");
+    assert_eq!(run_step.timeout_minutes, "2");
 
     let reusable = &workflow.jobs["b"];
     assert_eq!(reusable.job_type(), Ok(JobType::ReusableWorkflowLocal));

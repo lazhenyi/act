@@ -5,12 +5,14 @@
 //! owned [`RawValue`] tree. It performs no file or network I/O.
 
 mod anchors;
-mod ast;
+pub(crate) mod ast;
 mod parser;
 mod value;
 
-pub(crate) use parser::parse_yaml;
+pub(crate) use anchors::resolve_aliases;
+pub(crate) use parser::parse_ast;
 pub use value::RawValue;
+pub(crate) use value::value_from_ast;
 
 /// Errors raised while parsing YAML syntax, aliases, or raw values.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
