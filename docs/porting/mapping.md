@@ -29,8 +29,29 @@ paths on the right are relative to this workspace.
 | `pkg/runner/logger.go:147-294` (masking) | `crates/act-core/src/mask.rs` (`mask_values`), `crates/act-cli/src/format.rs` (field masking) | Dedup, empty skip, length-descending + lexicographic tie-break, single-pass `***` replacement; strings inside structured/matrix values are masked. |
 | `pkg/runner/logger.go:305-398` (`jobLogFormatter` non-colored path, `isColored`) | `crates/act-cli/src/format.rs` (`TextFormatter`), `crates/act-cli/src/format.rs` (`JsonFormatter`) | Plain text format, `--log-prefix-job-id`, `[DEBUG] `, `*DRYRUN*`, raw-output gutter; ANSI colors and `sanitizeTerminal` are deferred to the log-parity step. |
 
+## Step S03: workflow and action YAML models and parsing
+
+| Go source | Rust target | Notes |
+| --- | --- | --- |
+| `pkg/model/workflow.go:19-104` (`Workflow`, `On`, `OnEvent`, `UnmarshalYAML`, `WorkflowStrict`) | `crates/act-workflow/src/workflow/mod.rs`, `crates/act-workflow/src/workflow/parse.rs` | Pure `parse_workflow(input, strict) -> Result<Workflow, WorkflowError>`. `RawOn` becomes `RawValue`; `on()`/`on_event()` helpers mirror Go accessors. |
+| `pkg/model/workflow.go:105-193` (`WorkflowDispatch*`, `WorkflowCall*`, config methods) | `crates/act-workflow/src/workflow/mod.rs`, `crates/act-workflow/src/workflow/parse.rs` | `workflow_dispatch_config()` / `workflow_call_config()` mirror the Go shapes; `WorkflowCallInput.default` stays a raw value. |
+| `pkg/model/workflow.go:195-398` (`Job`, `Strategy`, `Defaults`, `ContainerSpec`, `Container`, `Needs`, `RunsOn`, `Secrets`, `Matrix`, `GetMatrixes`) | `crates/act-workflow/src/workflow/mod.rs`, `crates/act-workflow/src/workflow/parse.rs` | Full job surface; `matrixes()` reproduces Cartesian product, exclude validation, include merging, and default `max-parallel`/`fail-fast`. Added `permissions`, `concurrency`, `environment`, `continue-on-error` fields expected by the schema surface. |
+| `pkg/model/workflow.go:500-552` (`JobType`, `Job.Type`) | `crates/act-workflow/src/workflow/mod.rs` (`JobType`, `Job::job_type`) | Same local/remote path rules and error text. |
+| `pkg/model/workflow.go:554-711` (`ContainerSpec`, `Step`, `ShellCommand`, `StepType`, `Step.Type`) | `crates/act-workflow/src/workflow/mod.rs` | `shell_command()`, `step_type()`, `display_name()`, `get_env()`, `env_map()`. |
+| `pkg/model/workflow.go:713-762` (`ReadWorkflow`, `GetJob`, `GetJobIDs`, decode helpers) | `crates/act-workflow/src/workflow/mod.rs` (`parse_workflow`, `get_job`, `job_ids`) | Job-id validation from `pkg/model/planner.go:186-194` runs eagerly for S03 fixture expectations. |
+| `pkg/model/anchors.go` (`resolveAliases`) | `crates/act-workflow/src/yaml/anchors.rs`, `crates/act-workflow/src/yaml/parser.rs` | `saphyr-parser` event AST keeps anchor targets; unresolved alias and circular-alias checks match Go; `<<` merge keys expand in the value decoder. |
+| `pkg/model/workflow_test.go` (all workflow cases) | `crates/act-workflow/tests/workflow.rs` | 19 Go test scenarios mapped one-to-one plus fixture/strict/merge-key coverage. |
+| `pkg/model/anchors_test.go` | `crates/act-workflow/src/yaml/anchors.rs` unit tests | `test_verify_nil_alias_error`, `test_verify_no_recursion`. |
+| `pkg/model/action.go` (`Action`, `ActionRuns`, `ActionRunsUsing`, `Input`, `Output`, `ReadAction`) | `crates/act-workflow/src/action/mod.rs`, `crates/act-workflow/src/action/parse.rs` | Pure `parse_action`; case-insensitive `runs.using` with Go error text; `pre-if`/`post-if` default to `always()`. |
+| `pkg/model/action.go` fixtures | `crates/act-workflow/tests/action.rs` | Node, Docker, and Composite action fixtures under `tests/fixtures/go/pkg/runner/testdata/`. |
+| `pkg/model/step_result.go` (`stepStatus`, `StepResult`) | Deferred to runner step-result step | JSON status enum used at runtime, not needed for YAML model parsing. |
+
 ## Deferred to later steps
 
+- Full schema validation from `pkg/schema` (`schema.go`, `workflow_schema.json`, `action_schema.json`): S04. S03 enforces structural decode rules, strict unknown-field rejection, strict event names, step run/uses exclusivity, and job-id grammar only.
+- Planner (`pkg/model/planner.go`, `TestPlanner`, `TestWorkflow`): S05. S03 exposes model accessors and eager job-id validation.
+- Expression evaluation (`${{ }}`) and `${{ insert }}` handling in schema contexts: M2.
+- `StepResult` / `stepStatus` JSON serialization (`pkg/model/step_result.go`): runner step-result step.
 - `readEnvsEx` / `readProjectEnvs` and `.env` / YAML secrets/vars/inputs file loading (`cmd/root.go:329-367`, `cmd/project_files.go:39-45`).
 - Interactive secret prompting (`cmd/secrets.go:27-35`).
 - `GetOutboundIP` interface-enumeration fallback (`pkg/common/outbound_ip.go:21-72`).
