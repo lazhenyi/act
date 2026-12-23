@@ -765,7 +765,10 @@ impl<'a> Validator<'a> {
     fn check_number(&self, id: NodeId) -> Result<(), String> {
         let node = self.node(id);
         match self.resolve_scalar(node)? {
-            ResolvedScalar::Null | ResolvedScalar::Int(_) | ResolvedScalar::Float(_) => Ok(()),
+            ResolvedScalar::Null
+            | ResolvedScalar::Int(_)
+            | ResolvedScalar::Uint(_)
+            | ResolvedScalar::Float(_) => Ok(()),
             _ => Err(self.decode_error(node, "float64")),
         }
     }
@@ -786,6 +789,7 @@ impl<'a> Validator<'a> {
         match self.resolve_scalar(node)? {
             ResolvedScalar::Null => Ok(()),
             ResolvedScalar::Int(value) if (0..=255).contains(&value) => Ok(()),
+            ResolvedScalar::Uint(value) if value <= 255 => Ok(()),
             ResolvedScalar::Float(value) if uint8_accepts_float(value) => Ok(()),
             _ => Err(self.decode_error(node, "uint8")),
         }
@@ -821,6 +825,8 @@ impl<'a> Validator<'a> {
             }
             "!!float" => match resolved {
                 ResolvedScalar::Float(_) => Ok(resolved),
+                // go-yaml's resolve defer converts only signed int/int64 to
+                // float64; uint64 values are rejected as `!!int` mismatches.
                 ResolvedScalar::Int(number) => Ok(ResolvedScalar::Float(number as f64)),
                 _ => Err(cannot_decode_scalar(&resolved, value, tag)),
             },
@@ -865,6 +871,7 @@ enum ResolvedScalar {
     Null,
     Bool,
     Int(i128),
+    Uint(u64),
     Float(f64),
     Str,
     Timestamp,
@@ -876,7 +883,7 @@ impl ResolvedScalar {
         match self {
             Self::Null => "!!null",
             Self::Bool => "!!bool",
-            Self::Int(_) => "!!int",
+            Self::Int(_) | Self::Uint(_) => "!!int",
             Self::Float(_) => "!!float",
             Self::Str => "!!str",
             Self::Timestamp => "!!timestamp",
@@ -962,7 +969,10 @@ fn resolve_plain_non_map(value: &str, allow_timestamp: bool) -> ResolvedScalar {
             }
             let plain = value.replace('_', "");
             if let Some(number) = parse_go_int(&plain) {
-                return ResolvedScalar::Int(number);
+                return match number {
+                    ParsedInteger::Signed(value) => ResolvedScalar::Int(value),
+                    ParsedInteger::Unsigned(value) => ResolvedScalar::Uint(value),
+                };
             }
             if is_yaml_style_float(&plain)
                 && let Ok(number) = plain.parse::<f64>()
@@ -975,9 +985,15 @@ fn resolve_plain_non_map(value: &str, allow_timestamp: bool) -> ResolvedScalar {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ParsedInteger {
+    Signed(i128),
+    Unsigned(u64),
+}
+
 // Mirrors Go `strconv.ParseInt(plain, 0, 64)` / `ParseUint(plain, 0, 64)`
 // acceptance in go-yaml v3 `resolve.go` for the common integer spellings.
-fn parse_go_int(value: &str) -> Option<i128> {
+fn parse_go_int(value: &str) -> Option<ParsedInteger> {
     let (negative, body) = match value.as_bytes().first() {
         Some(b'-') => (true, &value[1..]),
         Some(b'+') => (false, &value[1..]),
@@ -1000,7 +1016,11 @@ fn parse_go_int(value: &str) -> Option<i128> {
     };
     if digits.is_empty() {
         // "0" itself was split into an empty legacy-octal body.
-        return if body == "0" { Some(0) } else { None };
+        return if body == "0" {
+            Some(ParsedInteger::Signed(0))
+        } else {
+            None
+        };
     }
     if !digits.chars().all(|c| c.is_digit(radix)) {
         return None;
@@ -1010,12 +1030,13 @@ fn parse_go_int(value: &str) -> Option<i128> {
         if magnitude > i128::from(i64::MAX) as u128 + 1 {
             return None;
         }
-        Some(-(magnitude as i128))
+        Some(ParsedInteger::Signed(-(magnitude as i128)))
+    } else if magnitude <= i128::from(i64::MAX) as u128 {
+        Some(ParsedInteger::Signed(magnitude as i128))
+    } else if magnitude <= u64::MAX as u128 {
+        Some(ParsedInteger::Unsigned(magnitude as u64))
     } else {
-        if magnitude > u64::MAX as u128 {
-            return None;
-        }
-        Some(magnitude as i128)
+        None
     }
 }
 
@@ -1110,7 +1131,7 @@ fn is_valid_timestamp(value: &str) -> bool {
     if hour > 23 || minute > 59 || second > 59 {
         return false;
     }
-    if index < bytes.len() && bytes[index] == b'.' {
+    if index < bytes.len() && matches!(bytes[index], b'.' | b',') {
         index += 1;
         let fraction_start = index;
         while index < bytes.len() && bytes[index].is_ascii_digit() {
@@ -1130,10 +1151,17 @@ fn is_valid_timestamp(value: &str) -> bool {
         b'Z' => index + 1 == bytes.len(),
         b'+' | b'-' => {
             index += 1;
-            if read_fixed_digits(bytes, &mut index, 2).is_none()
-                || !consume_byte(bytes, &mut index, b':')
-                || read_fixed_digits(bytes, &mut index, 2).is_none()
-            {
+            let Some(zone_hour) = read_fixed_digits(bytes, &mut index, 2) else {
+                return false;
+            };
+            if !consume_byte(bytes, &mut index, b':') {
+                return false;
+            }
+            let Some(zone_minute) = read_fixed_digits(bytes, &mut index, 2) else {
+                return false;
+            };
+            // Go time.Parse checks hour and minute bounds separately.
+            if zone_hour > 24 || zone_minute > 60 {
                 return false;
             }
             index == bytes.len()

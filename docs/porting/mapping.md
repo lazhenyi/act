@@ -86,7 +86,7 @@ commit `9ae6f10`:
 | `pkg/schema/schema.go:113-235` (`Node`, `FunctionInfo`, `checkSingleExpression`, `GetFunctions`, `checkExpression`, `AddFunction`) | `crates/act-workflow/src/schema/mod.rs` (`Validator::check_single_expression`, `get_functions`, `check_expression`, `parse_context_function`) | Reuses `act-expr::{parse_expression_prefix, Expr, LiteralKind}`; scans every `${{` in scalar/key strings; built-in function limits and context `name(min,max\|MAX)` specs; case-insensitive callee/variable matching; actionlint-compatible parse errors, missing/extra parameter text, unknown function/variable text, and `expressions are not allowed here`. |
 | `pkg/schema/schema.go:237-306` (`UnmarshalYAML`, `checkString`) | `crates/act-workflow/src/schema/mod.rs` (`Validator::validate`, `check_string`) | Expression scan short-circuits type checks; dispatch order Mapping → Sequence → OneOf → scalar; String constant and `is-expression` parsing via `parse_expression_prefix(val + "}}")`. |
 | `pkg/schema/schema.go:308-405` (`checkOneOf`, `getStringKind`, `checkSequence`, `formatLocation`, `checkMapping`) | `crates/act-workflow/src/schema/mod.rs` (`check_one_of`, `kind_name`, `check_sequence`, `location`, `check_mapping`) | Context accumulation matches Go's `parent ++ child definition context`; mapping key insert directive (`\${{\s*insert\s*}}`) allowed only when context is non-empty; loose-value-type fallback; per-node errors joined with `\n` like Go `errors.Join`; `Line: X Column Y: ` prefixes match yaml.v3 positions. |
-| `pkg/schema/schema.go` scalar decode of `number`/`boolean`/`null` via yaml.v3 | `crates/act-workflow/src/schema/mod.rs` (`check_number`, `check_boolean`, `check_null`, `resolve_plain_scalar`, scalar decode error formatting) | Reproduces go-yaml v3 scalar resolution (`true/false`, null forms, Go integer/float syntax, YAML 1.1 bool compatibility for `yes`/`on`, `uint8` range checks for `null`) and its `yaml: unmarshal errors:\n  line N: cannot unmarshal ...` messages. |
+| `pkg/schema/schema.go` scalar decode of `number`/`boolean`/`null` via yaml.v3 | `crates/act-workflow/src/schema/mod.rs` (`check_number`, `check_boolean`, `check_null`, `resolve_scalar`, `cannot_decode_scalar`, `resolve_implicit_scalar`, `resolve_plain_non_map`, `parse_go_int`, `uint8_accepts_float`, `is_valid_timestamp`, `days_in_month`, scalar decode error formatting) | Reproduces go-yaml v3 scalar resolution (`true/false`, null forms, Go signed/unsigned integer/float syntax, YAML 1.1 bool compatibility for `yes`/`on`, `uint8` range/truncation rules for `null`), explicit tag compatibility errors (`yaml: cannot decode ...`), and its `yaml: unmarshal errors:\n  line N: cannot unmarshal ...` messages. Explicit `!!float` converts signed int/int64 to float64 but rejects `uint64` values like `18446744073709551615`; timestamps follow `allowedTimestampFormats` including comma fractional separators and Go's timezone bounds (offset hour <= 24, minute <= 60). |
 | `pkg/schema/workflow_schema.json`, `pkg/schema/action_schema.json` | `crates/act-workflow/assets/workflow_schema.json`, `crates/act-workflow/assets/action_schema.json` | Byte-identical `@9ae6f10` assets embedded with `include_str!`; no runtime filesystem access. |
 | `pkg/schema/schema_test.go` (4 tests) | `crates/act-workflow/tests/schema.rs` (`additional_functions`, `additional_functions_failure`, `additional_functions_steps`, `additional_functions_steps_expr_syntax`) plus unit tests in `schema/mod.rs` | Equivalent coverage through `parse_workflow(..., true)` / `Schema::validate_workflow(..., true)` and internal definition tests for built-ins, allowed-values, context function regex, insert regex. |
 | `pkg/model/workflow.go:71-103` (`Workflow.UnmarshalYAML`, `WorkflowStrict.UnmarshalYAML`) | `crates/act-workflow/src/workflow/parse.rs` (`parse_workflow_impl`), `crates/act-workflow/src/workflow/mod.rs` (`WorkflowError`) | Resolve aliases first, validate `workflow-root`/`workflow-root-strict`, wrap failures with Go's `Actions YAML [Strict ]Schema Validation Error detected:` suffix, then decode. S03 handwritten unknown-field/event checks were removed; see test adjustments below. |
@@ -97,7 +97,7 @@ commit `9ae6f10`:
 
 ### Known differences between Rust parsing and Go `ReadWorkflow`/`ReadAction`
 
-- `parse_action` validates `schema.azure` / `action-root` like Go, but its
+- `parse_action` validates `action-root` like Go, but its
   decode pass still rejects metadata without `runs` (`ActionError::Expected
   { field: "runs", expected: "a mapping" }`) and without `runs.using`
   (`ActionError::MissingRunsUsing`). Go `ReadAction` returns a zero-valued
@@ -109,13 +109,25 @@ commit `9ae6f10`:
   fail schema validation (one-of `run-step`/`uses-step`) like Go.
 - YAML scalar decode (explicit tags `!!bool`/`!!int`/`!!float`/`!!null`/
   `!!timestamp`/`!!str`, go-yaml `yaml: cannot decode ...` errors), the schema
-  `null` definition (`*byte`/`uint8` range and float truncation rules), and
-  timestamp recognition (`allowedTimestampFormats` validation) are aligned with
-  go-yaml v3 via Go probe tests in `crates/act-workflow/tests/schema.rs` and
-  `crates/act-workflow/src/schema/mod.rs`.
+  `null` definition (`*byte`/`uint8` range and float truncation rules; floats
+  truncate toward zero so `-0.5` passes and `-1.0`/`256.0` fail), explicit
+  `!!float` integer boundaries (signed `i64` converts, `u64` values remain
+  `!!int` and fail), and timestamp recognition (`allowedTimestampFormats`
+  validation including `.`/`,` fractional separators and offset bounds
+  `hour <= 24`, `minute <= 60`) are aligned with go-yaml v3 for the probed
+  boundaries via tests in `crates/act-workflow/tests/schema.rs` and
+  `crates/act-workflow/src/schema/mod.rs`. Remaining unprobed edges: explicit
+  `!!binary` base64 validation errors and custom non-standard tags are
+  approximated.
 - Empty YAML input: `YamlError::EmptyDocument` renders `EOF`, matching Go
-  `ReadWorkflow`/`ReadAction` for empty/whitespace input. A document containing
-  only `---` (no content) returns `nil` in Go but an `EOF` error in Rust.
+  `ReadWorkflow`/`ReadAction` for empty/whitespace input. Document-marker-only
+  inputs (`---`, `---\n`, `--- \n`, `---\n# comment\n`) return a zero-valued
+  `Workflow`/`Action` with `nil` error in Go; Rust's YAML arena builds an
+  implicit empty scalar, so schema validation returns
+  `Line: N Column 1: Expected a mapping got scalar` (workflow adds the schema
+  suffix; action has no suffix), where N is the line of the implicit scalar
+  (2, 2, 2, 3 respectively). An indented `"  ---"` is a scalar in both Go and
+  Rust: schema error `Line: 1 Column 3: Expected a mapping got scalar`.
 
 ## Deferred to later steps
 

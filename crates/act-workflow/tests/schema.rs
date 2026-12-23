@@ -174,6 +174,77 @@ fn explicit_tags_and_null_definition_match_go_yaml() {
             .contains("yaml: cannot decode !!str `nope` as a !!timestamp")
     );
 
+    // Explicit `!!float` integer boundaries: go-yaml converts signed int/int64
+    // to float64, but uint64 values remain `!!int` and fail tag compatibility.
+    for accepted in [
+        "!!float 9223372036854775807",
+        "!!float 18446744073709551616",
+        "!!float -9223372036854775808",
+        "!!float -9223372036854775809",
+        "!!float 1",
+        "!!float 5",
+        "!!float 1.5",
+        "!!float -5",
+        "!!float 0x10",
+        "!!int 18446744073709551615",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775809",
+    ] {
+        parse_workflow(&wf_num(accepted), false)
+            .unwrap_or_else(|error| panic!("expected ok for {accepted}: {error}"));
+    }
+    for (rejected, needle) in [
+        (
+            "!!float 9223372036854775808",
+            "yaml: cannot decode !!int `9223372036854775808` as a !!float",
+        ),
+        (
+            "!!float 18446744073709551615",
+            "yaml: cannot decode !!int `18446744073709551615` as a !!float",
+        ),
+        (
+            "!!int 18446744073709551616",
+            "yaml: cannot decode !!float `18446744073709551616` as a !!int",
+        ),
+    ] {
+        let error = workflow_error(&wf_num(rejected), false);
+        assert!(
+            error.contains(needle),
+            "value={rejected}: expected {needle:?} in {error}"
+        );
+    }
+
+    // Same `!!float` boundary through the strict `null`/`uint8` path.
+    let create_float = |value: &str| {
+        format!(
+            "on:\n  create: !!float {value}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+        )
+    };
+    for accepted in ["1", "255", "-0.5"] {
+        parse_workflow(&create_float(accepted), true).expect("accepted uint8 float");
+    }
+    assert!(
+        workflow_error(&create_float("9223372036854775807"), true)
+            .contains("cannot unmarshal !!float `9223372...` into uint8")
+    );
+    assert!(
+        workflow_error(&create_float("9223372036854775808"), true)
+            .contains("cannot decode !!int `9223372036854775808` as a !!float")
+    );
+    assert!(
+        workflow_error(&create_float("18446744073709551615"), true)
+            .contains("cannot decode !!int `18446744073709551615` as a !!float")
+    );
+    assert!(
+        workflow_error(&create_float("18446744073709551616"), true)
+            .contains("cannot unmarshal !!float `1844674...` into uint8")
+    );
+    assert!(
+        workflow_error(&create_float("256"), true)
+            .contains("cannot unmarshal !!float `256` into uint8")
+    );
+
     let create = |value: &str| {
         format!(
             "on:\n  create: {value}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
@@ -224,7 +295,19 @@ fn timestamp_detection_matches_go_yaml() {
         "2020-01-01 12:30:45.1234567899",
         "2020-01-01T12:30:45-05:30",
         "2020-01-01T12:30:45+24:00",
+        "2020-01-01T12:30:45-24:00",
+        "2020-01-01T12:30:45+24:01",
+        "2020-01-01T12:30:45+23:60",
+        "2020-01-01T12:30:45+23:59",
         "2020-01-01T12:30:45+00:60",
+        "2020-01-01T12:30:45-00:00",
+        "2020-01-01T12:30:45+00:00",
+        "2020-01-01 12:30:45,5",
+        "2020-01-01T12:30:45,5Z",
+        "2020-01-01t12:30:45,5Z",
+        "2020-01-01T12:30:45,5+02:00",
+        "2020-01-01 12:30:45,123456789",
+        "2020-01-01 12:30:45,1234567899",
     ];
     for value in valid_timestamps {
         let error = workflow_error(&timeout(value), false);
@@ -246,12 +329,56 @@ fn timestamp_detection_matches_go_yaml() {
         "2020-01-01T12:30:45",
         "2020-01-01T12:30:45z",
         "2020-01-01 12:30",
+        "2020-01-01T12:30:45+25:00",
+        "2020-01-01T12:30:45-25:00",
+        "2020-01-01T12:30:45+00:61",
+        "2020-01-01T12:30:45+2:00",
+        "2020-01-01T12:30:45+0200",
+        "2020-01-01 12:30:45,",
+        "2020-01-01 12:30:45,.",
+        "2020-01-01 12:30:45.",
+        "2020-01-01 12:30:45,,5",
+        "2020-01-01 12:30:45, 5",
+        "2020-01-01T12:30:45,5+25:00",
+        "2020-01-01T12:30:45,5z",
     ];
     for value in invalid_dates {
         let error = workflow_error(&timeout(value), false);
         assert!(
             error.contains("cannot unmarshal !!str `"),
             "expected string fallback for {value}: {error}"
+        );
+    }
+
+    let explicit_timestamp = |value: &str| {
+        format!(
+            "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: !!timestamp {value}\n    steps:\n      - run: echo\n"
+        )
+    };
+    for value in [
+        "2020-01-01 12:30:45,5",
+        "2020-01-01T12:30:45,5Z",
+        "2020-01-01T12:30:45+24:00",
+        "2020-01-01T12:30:45,5+02:00",
+    ] {
+        let error = workflow_error(&explicit_timestamp(value), false);
+        assert!(
+            error.contains("cannot unmarshal !!timestamp `"),
+            "expected explicit timestamp for {value}: {error}"
+        );
+    }
+    for value in [
+        "2020-01-01T12:30:45+25:00",
+        "2020-01-01T12:30:45+00:61",
+        "2020-13-99",
+        "2020-01-01 12:30:45,",
+    ] {
+        let error = workflow_error(&explicit_timestamp(value), false);
+        assert!(
+            error.contains(&format!(
+                "yaml: cannot decode !!str `{value}` as a !!timestamp"
+            )),
+            "expected explicit timestamp rejection for {value}: {error}"
         );
     }
 }
