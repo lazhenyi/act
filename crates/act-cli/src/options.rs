@@ -1,7 +1,7 @@
 //! Command-line option metadata, clap command construction, and
 //! `--list-options` rendering.
 //!
-//! The [`OPTIONS`](crate::options::OPTIONS) table is the single source of truth
+//! The [`OPTIONS`] table is the single source of truth
 //! for flags; clap, `.actrc` parsing, and `--list-options` all read it so the
 //! surface cannot drift between them.
 

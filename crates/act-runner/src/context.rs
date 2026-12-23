@@ -570,10 +570,12 @@ impl RunContext {
         Ok(!self.platform_image().is_empty())
     }
 
-    /// Builds the `github` context using no git information.
+    /// Builds the `github` context using local repository git information.
     ///
     /// Convenience wrapper equivalent to
-    /// [`RunContext::get_github_context_with`] passing [`NoGitInfo`].
+    /// [`RunContext::get_github_context_with`] passing the runner's
+    /// `RepositoryGitInfo` implementation, which reads the checked-out ref,
+    /// revision, and remote slug through `gix`.
     #[must_use]
     pub fn get_github_context(&self) -> GithubContext {
         self.get_github_context_with(&crate::git_info::RepositoryGitInfo)

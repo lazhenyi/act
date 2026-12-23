@@ -6,7 +6,7 @@
 //! async/await, `JoinSet`, and `Semaphore` instead of Go's executor chain.
 //! Container jobs and service containers are wired through
 //! [`crate::container`]; action steps through `action.rs` and `act-actions`;
-//! reusable workflow calls through [`crate::reusable`].
+//! reusable workflow calls through the `reusable` module.
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -84,7 +84,7 @@ pub fn load_workflow_planner(
 ///
 /// # Errors
 ///
-/// Same as [`load_workflow_planner`].
+/// Same as `load_workflow_planner`.
 pub(crate) fn load_workflow_planner_with_logger(
     path: impl AsRef<Path>,
     no_workflow_recurse: bool,
