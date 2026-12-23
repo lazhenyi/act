@@ -1,0 +1,11 @@
+name: s13-boundary
+on: push
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: show-cache-url
+        shell: bash
+        run: |
+          echo "CACHE_URL=$ACTIONS_CACHE_URL"
+          echo "KEY cache_shape=$(case "$ACTIONS_CACHE_URL" in http://*:[0-9]*/[0-9a-f]*) echo yes;; *) echo no;; esac)"

@@ -80,6 +80,7 @@ jobs:
         log_output: true,
         action_cache_dir: cache.to_string_lossy().into_owned(),
         action_offline_mode: true,
+        no_cache_server: true,
         ..Config::default()
     };
     config.local_repositories.insert(

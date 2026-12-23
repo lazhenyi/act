@@ -56,6 +56,7 @@ fn base_config(workdir: &str) -> Config {
         event_name: "push".to_owned(),
         container_daemon_socket: "unix:///tmp/act-test-docker.sock".to_owned(),
         container_network_mode: "host".to_owned(),
+        no_cache_server: true,
         ..Config::default()
     }
 }

@@ -39,6 +39,7 @@ async fn docker_action_runs_with_real_daemon() {
         container_network_mode: "host".to_owned(),
         action_cache_dir: cache.path().to_string_lossy().into_owned(),
         log_output: true,
+        no_cache_server: true,
         ..Config::default()
     };
     let runner = Runner::new(config.clone())

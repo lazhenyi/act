@@ -1,11 +1,13 @@
 //! Artifact and cache service lifecycle around a plan execution.
 //!
 //! Mirrors the service wiring in `cmd/root.go:682-710 @9ae6f10`: the artifact
-//! server starts when `ArtifactServerPath` is configured, the cache server
+//! server starts when `ArtifactServerPath` is non-empty, the cache server
 //! starts unless `NoCacheServer` is set or `ACTIONS_CACHE_URL` is already
 //! provided, and both stop when the plan finishes (success, failure, or
-//! cancellation). Dry runs start neither service. When the cache server
-//! starts, its `<external URL>/` is injected as `ACTIONS_CACHE_URL` for jobs.
+//! cancellation). Empty cache flags are passed through so the cache server
+//! resolves Go's defaults (`<home>/.cache/actcache` and the outbound IP).
+//! Dry runs start neither service. When the cache server starts, its
+//! `<external URL>/` is injected as `ACTIONS_CACHE_URL` for jobs.
 
 use std::path::PathBuf;
 
@@ -47,14 +49,11 @@ impl RunningServices {
             })?;
             services.artifact = Some(server);
         }
-        let cache_configured = !config.cache_server_path.is_empty()
-            || !config.cache_server_addr.is_empty()
-            || config.cache_server_port != 0;
         let cache_url_present = config
             .env
             .get("ACTIONS_CACHE_URL")
             .is_some_and(|value| !value.is_empty());
-        if !config.no_cache_server && !cache_url_present && cache_configured {
+        if !config.no_cache_server && !cache_url_present {
             let server = start_cache_server(CacheServerConfig {
                 dir: PathBuf::from(&config.cache_server_path),
                 custom_external_url: config.cache_server_external_url.clone(),
@@ -149,14 +148,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_config_starts_nothing_and_overrides_are_honored() {
-        let (services, cache_url) = RunningServices::start(&Config::default())
-            .await
-            .expect("start");
-        assert!(services.artifact.is_none());
-        assert!(services.cache.is_none());
-        assert!(cache_url.is_none());
-
+    async fn overrides_are_honored_and_empty_cache_url_still_starts() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config = Config {
             env: std::collections::BTreeMap::from([(
@@ -169,6 +161,21 @@ mod tests {
         assert!(services.artifact.is_some());
         assert!(services.cache.is_none());
         assert!(cache_url.is_none());
+        services.shutdown().await;
+
+        // An empty ACTIONS_CACHE_URL is treated as unset, like Go
+        // cmd/root.go:686 `envs[cacheURLKey] == ""`.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = Config {
+            env: std::collections::BTreeMap::from([(
+                "ACTIONS_CACHE_URL".to_owned(),
+                String::new(),
+            )]),
+            ..service_config(dir.path())
+        };
+        let (services, cache_url) = RunningServices::start(&config).await.expect("start");
+        assert!(services.cache.is_some());
+        assert!(cache_url.is_some());
         services.shutdown().await;
 
         let dir = tempfile::tempdir().expect("tempdir");

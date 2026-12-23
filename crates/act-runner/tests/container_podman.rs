@@ -102,6 +102,7 @@ jobs:
         force_pull: false,
         log_output: true,
         action_cache_dir: dir.path().to_string_lossy().into_owned(),
+        no_cache_server: true,
         ..Config::default()
     };
     let runner = Runner::new(config.clone())

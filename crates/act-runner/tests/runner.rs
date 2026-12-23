@@ -146,6 +146,7 @@ fn config_for(workdir: &str) -> Config {
         event_name: "push".to_owned(),
         platforms: BTreeMap::from([("ubuntu-latest".to_owned(), "-self-hosted".to_owned())]),
         log_output: true,
+        no_cache_server: true,
         ..Config::default()
     }
 }
