@@ -46,12 +46,36 @@ paths on the right are relative to this workspace.
 | `pkg/model/action.go` fixtures | `crates/act-workflow/tests/action.rs` | Node, Docker, and Composite action fixtures under `tests/fixtures/go/pkg/runner/testdata/`. |
 | `pkg/model/step_result.go` (`stepStatus`, `StepResult`) | Deferred to runner step-result step | JSON status enum used at runtime, not needed for YAML model parsing. |
 
+## Step S04: GitHub Actions expression engine
+
+Plan order was adjusted so the expression engine lands before schema
+validation, because `pkg/schema/schema.go` parses expressions with actionlint
+and reuses the same syntax/AST surface.
+
+| Go source | Rust target | Notes |
+| --- | --- | --- |
+| actionlint v1.7.7 `expr_lexer.go`, `expr_parser.go`, `expr_ast.go` (grammar and AST used by `pkg/exprparser`) | `crates/act-expr/src/lexer.rs`, `crates/act-expr/src/parser.rs`, `crates/act-expr/src/ast.rs` | Pure-Rust lexer/parser with actionlint-compatible node set, precedence/associativity, literal rules, and diagnostics. `parse_expression` mirrors Go `Evaluate` preprocessing (`${{` trim, appended `}}`); `parse_expression_prefix` returns consumed bytes for the S05 schema interpolation scanner. AST exposes `Expr::visit`, `function_calls`, `variables`, `literal_kind`. |
+| `pkg/exprparser/interpreter.go:14-33` (`EvaluationEnvironment`, `Needs`) | `crates/act-expr/src/env.rs` | `EvalEnvironment`, `GithubContext`, `JobContext`, `StepResult`/`StepStatus`, `Needs`, `WorkflowCallResult` as pure data. `Jobs` is `Option` to mirror the nil `*map` availability check; the Go `HashFiles` callback is replaced by `HashFilesSource` on `Config`. |
+| `pkg/exprparser/interpreter.go:35-118` (`Config`, `DefaultStatusCheck`, `Evaluate`) | `crates/act-expr/src/env.rs`, `crates/act-expr/src/eval.rs` | `Config` fields `working_dir`/`context`/`run`; `DefaultStatusCheck` injection wraps `<check>() && <expr>` only when no status call exists; empty input becomes `success()`. Job-level `Config.Run` is `JobRunStatus` (`results`, `current_job_needs`, `needs`). |
+| `pkg/exprparser/interpreter.go:120-345` (node dispatch, variables, index/object/array deref, `getPropertyValue*`) | `crates/act-expr/src/eval.rs`, `crates/act-expr/src/value.rs` | `Value` enum distinguishes `Int`/`Float`/`Object`/`Struct` (Go struct semantics: missing field yields `""`, map missing key yields `null`, dereferenced map only descends into struct values). Case-insensitive context keys and properties use Go `EqualFold`-style folding. |
+| `pkg/exprparser/interpreter.go:355-609` (not, comparisons, coercion, `IsTruthy`, `getSafeValue`, logical operators) | `crates/act-expr/src/eval.rs`, `crates/act-expr/src/value.rs` | Exact Go coercion order, string re-evaluation in `coerceToNumber`, case-insensitive string compare, `null` equals anything-null rule, `&&`/`||` return operands, float zero normalized to int zero, Go `%.15G` formatting. |
+| `pkg/exprparser/interpreter.go:611-655` (`evaluateFuncCall` dispatch) | `crates/act-expr/src/functions.rs` | Case-insensitive callee dispatch after eager argument evaluation; unknown function keeps Go's `TODO: '<name>' not implemented` text. |
+| `pkg/exprparser/functions.go:22-59` (`contains`, `startsWith`, `endsWith`) | `crates/act-expr/src/functions.rs` | Array `contains` uses `compareValues` equality; string-family functions coerce and lowercase both operands. |
+| `pkg/exprparser/functions.go:67-138` (`format`) | `crates/act-expr/src/functions.rs` | Same state machine, int32 placeholder index parsing, and error wording. |
+| `pkg/exprparser/functions.go:140-181` (`join`, `toJSON`, `fromJSON`) | `crates/act-expr/src/functions.rs`, `crates/act-expr/src/json.rs`, `crates/act-expr/src/value.rs` | Hand-written `json.MarshalIndent(value, "", "  ")` equivalent (sorted map keys, HTML/U+2028 escapes, Go float format, 2-space indent). `fromJSON` decodes via `serde_json` with Go-style numbers (all `float64`) and translated diagnostics. |
+| `pkg/exprparser/functions.go:183-241` (`hashFiles`) | `crates/act-expr/src/functions.rs`, `crates/act-expr/src/gitignore.rs`, `crates/act-expr/src/sha256.rs`, `crates/act-expr/src/env.rs` | `./`/`!./` cleanup, go-git v5 gitignore pattern matching and walk-order hashing ported as pure logic. I/O goes through the `HashFilesSource` trait (`walk`/`read`); production filesystem adapter is deferred to the `act-runner` integration step. |
+| `pkg/exprparser/functions.go:244-295` (transitive needs, `always`, `success`, `failure`, `cancelled`) | `crates/act-expr/src/functions.rs` | Step context reads `job.status`; job context expands transitive needs from `JobRunStatus` with a cycle guard. |
+| `pkg/exprparser/functions_test.go` (9 tests, 76 cases) | `crates/act-expr/tests/functions.rs` | `TestFunctionContains`, `StartsWith`, `EndsWith`, `Join`, `ToJSON`, `FromJSON`, `HashFiles` (fixture adapter), `Format`, `TestMapContains`. |
+| `pkg/exprparser/interpreter_test.go` (5 tests, 356 cases) | `crates/act-expr/tests/interpreter.rs` | `TestLiterals`, `TestOperators`, `TestOperatorsCompare`, `TestOperatorsBooleanEvaluation`, `TestContexts`. |
+| — (parser/AST/status/edge coverage) | `crates/act-expr/tests/parser.rs`, `crates/act-expr/tests/extras.rs` | Lexer/parser precedence, errors with positions, AST query helpers for S05, default status-check injection, job/step status functions, synthetic `hashFiles` port cases, Go JSON comparison cases. |
+
 ## Deferred to later steps
 
-- Full schema validation from `pkg/schema` (`schema.go`, `workflow_schema.json`, `action_schema.json`): S04. S03 enforces structural decode rules, strict unknown-field rejection, strict event names, step run/uses exclusivity, and job-id grammar only.
-- Planner (`pkg/model/planner.go`, `TestPlanner`, `TestWorkflow`): S05. S03 exposes model accessors and `Workflow::validate_job_names` whose error text matches `validateJobName`; S05 Planner calls it after `parse_workflow`.
-- Expression evaluation (`${{ }}`) and `${{ insert }}` handling in schema contexts: M2.
-- `StepResult` / `stepStatus` JSON serialization (`pkg/model/step_result.go`): runner step-result step.
+- Full schema validation from `pkg/schema` (`schema.go`, `workflow_schema.json`, `action_schema.json`): next schema step after S04. S03 enforces structural decode rules, strict unknown-field rejection, strict event names, step run/uses exclusivity, and job-id grammar only. The schema step reuses `act-expr::{parse_expression_prefix, Expr}` instead of a separate parser.
+- Planner (`pkg/model/planner.go`, `TestPlanner`, `TestWorkflow`): S05/S06. S03 exposes model accessors and `Workflow::validate_job_names` whose error text matches `validateJobName`; the planner calls it after `parse_workflow`.
+- `${{ insert }}` handling in schema contexts and expression interpolation in the schema scanner: schema step (the expression parser itself is delivered in S04).
+- Production `HashFilesSource` adapter backed by the real filesystem (`act-runner` integration step) and the runner's container-based `hashFiles` override.
+- `StepResult` / `stepStatus` JSON serialization (`pkg/model/step_result.go`): runner step-result step. The expression-facing `StepStatus`/`StepResult` shapes are already available in `crates/act-expr/src/env.rs`.
 - `readEnvsEx` / `readProjectEnvs` and `.env` / YAML secrets/vars/inputs file loading (`cmd/root.go:329-367`, `cmd/project_files.go:39-45`).
 - Interactive secret prompting (`cmd/secrets.go:27-35`).
 - `GetOutboundIP` interface-enumeration fallback (`pkg/common/outbound_ip.go:21-72`).

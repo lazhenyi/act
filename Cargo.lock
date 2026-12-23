@@ -38,6 +38,10 @@ dependencies = [
 [[package]]
 name = "act-expr"
 version = "0.2.91"
+dependencies = [
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "act-runner"
