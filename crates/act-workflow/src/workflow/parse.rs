@@ -150,7 +150,7 @@ pub(crate) fn parse_workflow_impl(input: &str, strict: bool) -> Result<Workflow,
         Some(_) => return Err(expected("jobs", "a mapping")),
     }
 
-    let workflow = Workflow {
+    Ok(Workflow {
         file: String::new(),
         name,
         raw_on,
@@ -160,9 +160,7 @@ pub(crate) fn parse_workflow_impl(input: &str, strict: bool) -> Result<Workflow,
         run_name,
         permissions,
         concurrency,
-    };
-    workflow.validate_job_names()?;
-    Ok(workflow)
+    })
 }
 
 fn validate_strict_events(raw_on: &RawValue) -> Result<(), WorkflowError> {

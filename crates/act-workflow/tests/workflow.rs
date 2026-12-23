@@ -667,17 +667,26 @@ jobs:
     assert!(parse_workflow(step_unknown, false).is_ok());
 }
 
+// Mirrors the layering of pkg/model/planner_test.go:17 @9ae6f10 TestPlanner:
+// ReadWorkflow parses these fixtures, and the planner-facing
+// Workflow::validate_job_names reproduces validateJobName's errors.
 #[test]
-fn fixture_job_name_validation_matches_planner_expectations() {
+fn fixture_job_id_validation_is_planner_facing() {
     let invalid_one = fixture("invalid-job-name/invalid-1.yml");
-    let error = parse_workflow(&invalid_one, false).expect_err("invalid-1 must be rejected");
+    let workflow = parse_workflow(&invalid_one, false).expect("ReadWorkflow accepts invalid-1");
+    let error = workflow
+        .validate_job_names()
+        .expect_err("invalid-1 must fail planner validation");
     assert_eq!(
         error.to_string(),
         "workflow is not valid. 'invalid-job-name-1': Job name 'invalid-JOB-Name-v1.2.3-docker_hub' is invalid. Names must start with a letter or '_' and contain only alphanumeric characters, '-', or '_'"
     );
 
     let invalid_two = fixture("invalid-job-name/invalid-2.yml");
-    let error = parse_workflow(&invalid_two, false).expect_err("invalid-2 must be rejected");
+    let workflow = parse_workflow(&invalid_two, false).expect("ReadWorkflow accepts invalid-2");
+    let error = workflow
+        .validate_job_names()
+        .expect_err("invalid-2 must fail planner validation");
     assert_eq!(
         error.to_string(),
         "workflow is not valid. 'invalid-job-name-2': Job name '1234invalid-JOB-Name-v123-docker_hub' is invalid. Names must start with a letter or '_' and contain only alphanumeric characters, '-', or '_'"
@@ -690,6 +699,9 @@ fn fixture_job_name_validation_matches_planner_expectations() {
         let yaml = fixture(valid);
         let workflow = parse_workflow(&yaml, false).unwrap_or_else(|e| panic!("{valid}: {e}"));
         assert_eq!(workflow.jobs.len(), 1);
+        workflow
+            .validate_job_names()
+            .unwrap_or_else(|e| panic!("{valid}: {e}"));
     }
 }
 

@@ -38,7 +38,7 @@ paths on the right are relative to this workspace.
 | `pkg/model/workflow.go:195-398` (`Job`, `Strategy`, `Defaults`, `ContainerSpec`, `Container`, `Needs`, `RunsOn`, `Secrets`, `Matrix`, `GetMatrixes`) | `crates/act-workflow/src/workflow/mod.rs`, `crates/act-workflow/src/workflow/parse.rs` | Full job surface; `matrixes()` reproduces Cartesian product, exclude validation, include merging, and default `max-parallel`/`fail-fast`. Added `permissions`, `concurrency`, `environment`, `continue-on-error` fields expected by the schema surface. |
 | `pkg/model/workflow.go:500-552` (`JobType`, `Job.Type`) | `crates/act-workflow/src/workflow/mod.rs` (`JobType`, `Job::job_type`) | Same local/remote path rules and error text. |
 | `pkg/model/workflow.go:554-711` (`ContainerSpec`, `Step`, `ShellCommand`, `StepType`, `Step.Type`) | `crates/act-workflow/src/workflow/mod.rs` | `shell_command()`, `step_type()`, `display_name()`, `get_env()`, `env_map()`. |
-| `pkg/model/workflow.go:713-762` (`ReadWorkflow`, `GetJob`, `GetJobIDs`, decode helpers) | `crates/act-workflow/src/workflow/mod.rs` (`parse_workflow`, `get_job`, `job_ids`) | Job-id validation from `pkg/model/planner.go:186-194` runs eagerly for S03 fixture expectations. |
+| `pkg/model/workflow.go:713-762` (`ReadWorkflow`, `GetJob`, `GetJobIDs`, decode helpers) | `crates/act-workflow/src/workflow/mod.rs` (`parse_workflow`, `get_job`, `job_ids`) | Parse only; job-id validation from `pkg/model/planner.go:186-194` stays out of `parse_workflow` and is exposed as `Workflow::validate_job_names` for S05 Planner to call, matching Go's layering. |
 | `pkg/model/anchors.go` (`resolveAliases`) | `crates/act-workflow/src/yaml/anchors.rs`, `crates/act-workflow/src/yaml/parser.rs` | `saphyr-parser` event AST keeps anchor targets; unresolved alias and circular-alias checks match Go; `<<` merge keys expand in the value decoder. |
 | `pkg/model/workflow_test.go` (all workflow cases) | `crates/act-workflow/tests/workflow.rs` | 19 Go test scenarios mapped one-to-one plus fixture/strict/merge-key coverage. |
 | `pkg/model/anchors_test.go` | `crates/act-workflow/src/yaml/anchors.rs` unit tests | `test_verify_nil_alias_error`, `test_verify_no_recursion`. |
@@ -49,7 +49,7 @@ paths on the right are relative to this workspace.
 ## Deferred to later steps
 
 - Full schema validation from `pkg/schema` (`schema.go`, `workflow_schema.json`, `action_schema.json`): S04. S03 enforces structural decode rules, strict unknown-field rejection, strict event names, step run/uses exclusivity, and job-id grammar only.
-- Planner (`pkg/model/planner.go`, `TestPlanner`, `TestWorkflow`): S05. S03 exposes model accessors and eager job-id validation.
+- Planner (`pkg/model/planner.go`, `TestPlanner`, `TestWorkflow`): S05. S03 exposes model accessors and `Workflow::validate_job_names` whose error text matches `validateJobName`; S05 Planner calls it after `parse_workflow`.
 - Expression evaluation (`${{ }}`) and `${{ insert }}` handling in schema contexts: M2.
 - `StepResult` / `stepStatus` JSON serialization (`pkg/model/step_result.go`): runner step-result step.
 - `readEnvsEx` / `readProjectEnvs` and `.env` / YAML secrets/vars/inputs file loading (`cmd/root.go:329-367`, `cmd/project_files.go:39-45`).

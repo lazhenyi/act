@@ -79,15 +79,16 @@ pub enum WorkflowError {
 
 /// Parses a workflow YAML document into the model.
 ///
-/// Mirrors `ReadWorkflow` from `pkg/model/workflow.go:714 @9ae6f10`, with the
-/// S03 addition that job ids are validated eagerly like the planner's
-/// `validateJobName` (`pkg/model/planner.go:186 @9ae6f10`).
+/// Mirrors `ReadWorkflow` from `pkg/model/workflow.go:714 @9ae6f10`. Job id
+/// validation is intentionally not performed here; Go performs it in the
+/// planner's `validateJobName` (`pkg/model/planner.go:186 @9ae6f10`), and S05
+/// calls [`Workflow::validate_job_names`] for that stage.
 ///
 /// # Errors
 ///
 /// Returns [`WorkflowError`] when the YAML is malformed, has unresolved or
-/// cyclic aliases, violates strict field/event checks, defines a step without
-/// exactly one of `run`/`uses`, or contains an invalid job id.
+/// cyclic aliases, violates strict field/event checks, or defines a step
+/// without exactly one of `run`/`uses`.
 pub fn parse_workflow(input: &str, strict: bool) -> Result<Workflow, WorkflowError> {
     parse::parse_workflow_impl(input, strict)
 }
@@ -214,6 +215,9 @@ impl Workflow {
     }
 
     /// Validates job ids against GitHub's job-name grammar.
+    ///
+    /// Mirrors `validateJobName` from `pkg/model/planner.go:186 @9ae6f10`;
+    /// exposed here for the S05 planner to call after parsing.
     ///
     /// # Errors
     ///
