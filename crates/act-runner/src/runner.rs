@@ -983,13 +983,13 @@ async fn execute_job(
     let complete_logger = logger.with_pseudo_step("--complete-job", "Complete job");
     complete_logger.info("\u{2b50} Run Complete job");
     if config.auto_remove || job_error.is_none() {
-        logger.info(format!("Cleaning up container for job {}", rc.job_name));
+        complete_logger.info(format!("Cleaning up container for job {}", rc.job_name));
         if let Some(host) = &rc.host_env {
             host.remove();
         }
         if let Some(container) = rc.container_env.clone() {
             container
-                .cleanup(&logger, &rc.job_name, config.reuse_containers)
+                .cleanup(&complete_logger, &rc.job_name, config.reuse_containers)
                 .await;
         }
     }

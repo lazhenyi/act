@@ -2,25 +2,40 @@
 //!
 //! This crate is the only place where library crates are wired together:
 //! loading `.actrc` and environment defaults, parsing arguments with `clap`,
-//! and formatting log events as text or `--json`. It presents results and owns
-//! no business logic; anything worth asserting in a test belongs in a library
-//! crate.
+//! implementing Go's `--list`/`--graph`/`--validate`/`--watch`/`--bug-report`/
+//! `--man-page` operations, loading project files, and formatting log events
+//! as text or `--json`. It presents results and owns no business logic;
+//! anything worth asserting in a test belongs in a library crate.
 //!
 //! Dependencies point inward: `act-cli` may depend on any `act-*` library, and
 //! nothing depends on `act-cli`.
 
 mod actrc;
+mod bug_report;
+mod error;
 mod format;
+mod graph;
+mod list;
+mod logging;
+mod man_page;
+mod notices;
 mod options;
 mod options_table;
+mod project_files;
 mod run;
+mod secrets;
+mod watch;
 mod workflow_loader;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 
 use crate::actrc::load_args;
+use crate::error::CliError;
+use crate::logging::RootLogger;
+use crate::notices::NoticeLoader;
 use crate::options::{RuntimeDefaults, build_command, flag_table, get_bool, list_options_json};
 
 /// Workspace version, kept in sync with `[workspace.package]` in the root
@@ -33,12 +48,13 @@ fn main() -> ExitCode {
     let command = build_command(&defaults);
     let table = flag_table();
     let merged = load_args(&cli_args, &table);
+    let actrc_logger = RootLogger::new(false, false);
     for warning in &merged.loaded.warnings {
-        eprintln!("{}", actrc::format_warning(warning));
+        actrc_logger.warn(actrc::format_warning(warning));
     }
     let argv = std::iter::once("act".to_owned()).chain(merged.loaded.args);
     match command.try_get_matches_from(argv) {
-        Ok(matches) => run(&matches, &defaults),
+        Ok(matches) => run_command(&matches, &defaults),
         Err(error) => report_clap_error(error),
     }
 }
@@ -57,41 +73,41 @@ fn report_clap_error(error: clap::Error) -> ExitCode {
     }
 }
 
-fn run(matches: &clap::ArgMatches, defaults: &RuntimeDefaults) -> ExitCode {
+fn run_command(matches: &clap::ArgMatches, defaults: &RuntimeDefaults) -> ExitCode {
     if get_bool(matches, "version") {
         println!("act version {VERSION}");
         return ExitCode::SUCCESS;
     }
+    let json = get_bool(matches, "json");
+    let verbose = get_bool(matches, "verbose");
+    let logger = RootLogger::new(json, verbose);
+
     if get_bool(matches, "list-options") {
         println!("{}", list_options_json(defaults));
         return ExitCode::SUCCESS;
     }
-    if let Some(operation) = requested_operation(matches) {
-        eprintln!(
-            "act: {operation} is not implemented yet in the Rust port (arguments parsed successfully)"
-        );
-        return ExitCode::from(1);
-    }
-    match run::execute(matches, defaults) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+    let notices = NoticeLoader::start();
+    let result = if get_bool(matches, "bug-report") {
+        bug_report::run_bug_report()
+    } else if get_bool(matches, "man-page") {
+        man_page::generate_man_page(defaults).and_then(|page| {
+            std::io::stdout()
+                .lock()
+                .write_all(page.as_bytes())
+                .map_err(|error| CliError::message(error.to_string()))
+        })
+    } else {
+        run::execute(matches, defaults, &logger)
+    };
+    match result {
+        Ok(()) => {
+            notices.display(false, json, &logger);
+            ExitCode::SUCCESS
+        }
+        Err(CliError::Message(message)) => {
             eprintln!("Error: {message}");
             ExitCode::from(1)
         }
+        Err(CliError::Exit1) => ExitCode::from(1),
     }
-}
-
-fn requested_operation(matches: &clap::ArgMatches) -> Option<&'static str> {
-    let flags = [
-        ("watch", "--watch"),
-        ("validate", "--validate"),
-        ("list", "--list"),
-        ("graph", "--graph"),
-        ("bug-report", "--bug-report"),
-        ("man-page", "--man-page"),
-    ];
-    flags
-        .iter()
-        .find(|(name, _)| get_bool(matches, name))
-        .map(|(_, label)| *label)
 }

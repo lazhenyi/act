@@ -26,6 +26,7 @@ pub use runtime::{ContainerRuntime, EnsureImageRequest};
 pub use types::{
     BuildImageRequest, CancellationToken, ContainerId, ContainerInfo, ContainerName, ContainerPath,
     ContainerSpec, ContainerSummary, DaemonInfo, ExecRequest, ExitCode, FileEntry, Health,
-    ImageInfo, ImageRef, LogSink, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName, Platform,
-    PortBinding, PullImageRequest, RegistryAuth, RemoveContainerRequest, VolumeName, log_sink,
+    HostInfo, ImageInfo, ImageRef, LogSink, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName,
+    Platform, PortBinding, PullImageRequest, RegistryAuth, RemoveContainerRequest, VolumeName,
+    log_sink,
 };

@@ -18,6 +18,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::logging::RootLogger;
+
 /// Errors raised while discovering or loading workflow files.
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -66,15 +68,36 @@ struct WorkflowFile {
 /// [`LoadError::InvalidWorkflow`] when parsing or schema validation fails;
 /// and [`LoadError::Validation`] when a job id is invalid.
 // Mirrors pkg/model/planner.go:59 @9ae6f10: NewWorkflowPlanner.
+#[cfg(test)]
 pub fn load_workflow_planner(
     path: impl AsRef<Path>,
     no_workflow_recurse: bool,
     strict: bool,
 ) -> Result<WorkflowPlanner, LoadError> {
+    load_workflow_planner_with_logger(path, no_workflow_recurse, strict, None)
+}
+
+/// Loads workflows and emits the planner's debug diagnostics.
+///
+/// Mirrors the `log.Debugf` statements in `NewWorkflowPlanner`
+/// (`pkg/model/planner.go:59-158` @9ae6f10) when a logger is supplied.
+///
+/// # Errors
+///
+/// Same as [`load_workflow_planner`].
+pub(crate) fn load_workflow_planner_with_logger(
+    path: impl AsRef<Path>,
+    no_workflow_recurse: bool,
+    strict: bool,
+    logger: Option<&RootLogger>,
+) -> Result<WorkflowPlanner, LoadError> {
     let path = std::path::absolute(path.as_ref())?;
     let metadata = fs::metadata(&path)?;
 
     let files = if metadata.is_dir() {
+        if let Some(logger) = logger {
+            logger.debug(format!("Loading workflows from '{}'", path.display()));
+        }
         if no_workflow_recurse {
             read_dir_sorted(&path)?
                 .into_iter()
@@ -84,11 +107,17 @@ pub fn load_workflow_planner(
                 })
                 .collect()
         } else {
+            if let Some(logger) = logger {
+                logger.debug("Loading workflows recursively");
+            }
             let mut files = Vec::new();
-            collect_recursive(&path, &mut files)?;
+            collect_recursive(&path, &mut files, logger)?;
             files
         }
     } else {
+        if let Some(logger) = logger {
+            logger.debug(format!("Loading workflow '{}'", path.display()));
+        }
         let name = path
             .file_name()
             .ok_or_else(|| {
@@ -107,7 +136,11 @@ pub fn load_workflow_planner(
         if !has_workflow_extension(&file.name) {
             continue;
         }
-        let contents = fs::read_to_string(file.dir.join(&file.name))?;
+        let full_path = file.dir.join(&file.name);
+        if let Some(logger) = logger {
+            logger.debug(format!("Reading workflow '{}'", full_path.display()));
+        }
+        let contents = fs::read_to_string(&full_path)?;
         workflows.push(parse_loaded_workflow(&file.name, &contents, strict)?);
     }
     Ok(WorkflowPlanner::new(workflows))
@@ -144,13 +177,24 @@ fn read_dir_sorted(dir: &Path) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
-fn collect_recursive(dir: &Path, files: &mut Vec<WorkflowFile>) -> io::Result<()> {
+fn collect_recursive(
+    dir: &Path,
+    files: &mut Vec<WorkflowFile>,
+    logger: Option<&RootLogger>,
+) -> io::Result<()> {
     for name in read_dir_sorted(dir)? {
         let child = dir.join(&name);
         let file_type = fs::symlink_metadata(&child)?.file_type();
         if file_type.is_dir() {
-            collect_recursive(&child, files)?;
+            collect_recursive(&child, files, logger)?;
         } else {
+            if let Some(logger) = logger {
+                logger.debug(format!(
+                    "Found workflow '{}' in '{}'",
+                    name.to_string_lossy(),
+                    child.display()
+                ));
+            }
             files.push(WorkflowFile {
                 dir: dir.to_path_buf(),
                 name,

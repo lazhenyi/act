@@ -83,6 +83,17 @@ impl Timestamp {
     pub fn to_rfc3339(&self) -> String {
         self.0.to_rfc3339_opts(SecondsFormat::Secs, true)
     }
+
+    /// Formats the timestamp in the local timezone as RFC 3339 with second
+    /// precision.
+    ///
+    /// Mirrors Go's `time.Time.Format(time.RFC3339)` on a local timestamp as
+    /// used by logrus `TextFormatter` and `JSONFormatter`.
+    pub fn to_local_rfc3339(&self) -> String {
+        self.0
+            .with_timezone(&chrono::Local)
+            .to_rfc3339_opts(SecondsFormat::Secs, true)
+    }
 }
 
 impl From<DateTime<Utc>> for Timestamp {

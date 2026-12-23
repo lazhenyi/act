@@ -489,6 +489,43 @@ pub struct ContainerInfo {
     pub labels: BTreeMap<String, String>,
 }
 
+/// Docker daemon information reported by `--bug-report`.
+///
+/// Mirrors the subset of Moby's `system.Info` printed by `bugReport`
+/// (`cmd/root.go:220-246` @9ae6f10). Strings are empty when the daemon omits
+/// them, matching Go's zero values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostInfo {
+    /// Daemon server version.
+    pub server_version: String,
+    /// Default container runtime.
+    pub default_runtime: String,
+    /// Cgroup version reported by the daemon.
+    pub cgroup_version: String,
+    /// Cgroup driver reported by the daemon.
+    pub cgroup_driver: String,
+    /// Storage driver.
+    pub storage_driver: String,
+    /// Registry index server address.
+    pub registry_uri: String,
+    /// Operating system reported by the daemon.
+    pub operating_system: String,
+    /// Operating system type (for example `linux`).
+    pub os_type: String,
+    /// Operating system version.
+    pub os_version: String,
+    /// Architecture reported by the daemon.
+    pub architecture: String,
+    /// Kernel version.
+    pub kernel_version: String,
+    /// Logical CPU count.
+    pub ncpus: i64,
+    /// Total memory in bytes.
+    pub memory_total: i64,
+    /// Enabled security options.
+    pub security_options: Vec<String>,
+}
+
 /// Summary row returned by listing containers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerSummary {

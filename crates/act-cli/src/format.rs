@@ -51,6 +51,7 @@ fn mask_json(value: &Value, secrets: &[String], masks: &[String]) -> Value {
 pub struct JsonFormatter {
     secrets: Vec<String>,
     masks: Vec<String>,
+    local_time: bool,
 }
 
 impl JsonFormatter {
@@ -63,6 +64,13 @@ impl JsonFormatter {
     pub fn with_masks(mut self, secrets: Vec<String>, masks: Vec<String>) -> Self {
         self.secrets = secrets;
         self.masks = masks;
+        self
+    }
+
+    /// Formats timestamps in the local timezone with its RFC 3339 offset,
+    /// matching logrus's `time.RFC3339` formatting of a local `Entry.Time`.
+    pub fn with_local_time(mut self, local_time: bool) -> Self {
+        self.local_time = local_time;
         self
     }
 
@@ -83,10 +91,12 @@ impl JsonFormatter {
             "msg".to_owned(),
             Value::String(mask_text(&event.message, secrets, masks)),
         );
-        map.insert(
-            "time".to_owned(),
-            Value::String(event.timestamp.to_rfc3339()),
-        );
+        let time = if self.local_time {
+            event.timestamp.to_local_rfc3339()
+        } else {
+            event.timestamp.to_rfc3339()
+        };
+        map.insert("time".to_owned(), Value::String(time));
         map.insert("dryrun".to_owned(), Value::Bool(event.dryrun));
         if let Some(job) = &event.job {
             map.insert(
@@ -107,8 +117,20 @@ impl JsonFormatter {
             );
         }
         if !event.step_id.is_empty() {
+            // Mirrors pkg/runner/job_executor.go:133,148 @9ae6f10: setup and
+            // complete job pseudo steps carry the lowercase `stepid` key,
+            // while regular steps use `stepID` (logger.go:132,139).
+            let key = if event
+                .step_id
+                .iter()
+                .any(|id| id == "--setup-job" || id == "--complete-job")
+            {
+                "stepid"
+            } else {
+                "stepID"
+            };
             map.insert(
-                "stepID".to_owned(),
+                key.to_owned(),
                 Value::Array(
                     event
                         .step_id
@@ -146,6 +168,7 @@ pub struct TextFormatter {
     log_prefix_job_id: bool,
     secrets: Vec<String>,
     masks: Vec<String>,
+    color: Option<u8>,
 }
 
 impl TextFormatter {
@@ -156,6 +179,7 @@ impl TextFormatter {
             log_prefix_job_id,
             secrets: Vec::new(),
             masks: Vec::new(),
+            color: None,
         }
     }
 
@@ -163,6 +187,16 @@ impl TextFormatter {
     pub fn with_masks(mut self, secrets: Vec<String>, masks: Vec<String>) -> Self {
         self.secrets = secrets;
         self.masks = masks;
+        self
+    }
+
+    /// Enables ANSI colored output with the given SGR foreground code.
+    ///
+    /// Mirrors `jobLogFormatter.printColored` in
+    /// `pkg/runner/logger.go:323-348` @9ae6f10; without a color the
+    /// non-colored `print` branch is used.
+    pub fn with_color(mut self, color: u8) -> Self {
+        self.color = Some(color);
         self
     }
 
@@ -191,6 +225,18 @@ impl TextFormatter {
         } else {
             ""
         };
+        if let Some(color) = self.color {
+            let line = if event.raw_output {
+                format!("\x1b[{color}m|\x1b[0m {message}")
+            } else if event.dryrun {
+                format!(
+                    "\x1b[1m\x1b[37m\x1b[7m*DRYRUN*\x1b[0m \x1b[{color}m[{job}] \x1b[0m{debug_flag}{message}"
+                )
+            } else {
+                format!("\x1b[{color}m[{job}] \x1b[0m{debug_flag}{message}")
+            };
+            return format!("{line}\n");
+        }
         let line = if event.raw_output {
             format!("[{job}]   | {message}")
         } else if event.dryrun {
@@ -391,6 +437,19 @@ mod tests {
         assert_eq!(output, "[build]   | *** \u{1b}[32mgreen\u{1b}[0m\n");
         assert!(!output.contains("pwned"));
         assert!(!output.contains("topsecret"));
+    }
+
+    #[test]
+    fn json_setup_and_complete_job_use_lowercase_stepid_like_go() {
+        let mut event = LogEvent::new(timestamp(), LogLevel::Info, "Run Set up job");
+        event.job = Some("Probe/probe".to_owned());
+        event.job_id = Some("probe".to_owned());
+        event.step = Some("Set up job".to_owned());
+        event.step_id = vec!["--setup-job".to_owned()];
+        let line = JsonFormatter::new().format(&event);
+        let parsed: Value = serde_json::from_str(&line).expect("valid json");
+        assert_eq!(parsed["stepid"], serde_json::json!(["--setup-job"]));
+        assert!(parsed.get("stepID").is_none());
     }
 
     #[test]

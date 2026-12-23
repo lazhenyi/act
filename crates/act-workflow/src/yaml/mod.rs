@@ -14,6 +14,52 @@ pub(crate) use parser::parse_ast;
 pub use value::RawValue;
 pub(crate) use value::value_from_ast;
 
+/// Parses a YAML mapping of scalar values into a string map.
+///
+/// Mirrors `yaml.Unmarshal` into `map[string]string` as used by
+/// `readYamlFile` (`cmd/root.go:329-339` @9ae6f10): an empty document yields
+/// an empty map, keys keep their scalar text, scalar values convert to their
+/// source text, and non-mapping roots or nested collections are rejected.
+///
+/// # Errors
+///
+/// Returns [`YamlError`] when the YAML is malformed, aliases fail to resolve,
+/// or the document is not a string map.
+pub fn parse_string_map_yaml(
+    input: &str,
+) -> Result<std::collections::BTreeMap<String, String>, YamlError> {
+    let (ast, root) = match parse_ast(input) {
+        Ok(parsed) => parsed,
+        Err(YamlError::EmptyDocument) => return Ok(std::collections::BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    resolve_aliases(&ast, root)?;
+    let value = value_from_ast(&ast, root)?;
+    match value {
+        RawValue::Null => Ok(std::collections::BTreeMap::new()),
+        RawValue::Mapping(entries) => {
+            let mut out = std::collections::BTreeMap::new();
+            for (key, value) in entries {
+                let text = match value {
+                    RawValue::String(text) | RawValue::Number(text) => text,
+                    RawValue::Bool(flag) => flag.to_string(),
+                    RawValue::Null => String::new(),
+                    RawValue::Sequence(_) | RawValue::Mapping(_) => {
+                        return Err(YamlError::Syntax(
+                            "cannot unmarshal collection into string".to_owned(),
+                        ));
+                    }
+                };
+                out.insert(key, text);
+            }
+            Ok(out)
+        }
+        _ => Err(YamlError::Syntax(
+            "cannot unmarshal non-mapping into string map".to_owned(),
+        )),
+    }
+}
+
 /// Errors raised while parsing YAML syntax, aliases, or raw values.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum YamlError {

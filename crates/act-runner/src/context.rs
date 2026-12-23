@@ -53,6 +53,12 @@ pub struct Config {
     pub platforms: BTreeMap<String, String>,
     /// GitHub instance host (`github.com` or a GHES hostname).
     pub github_instance: String,
+    /// Action repositories fetched from github.com instead of the configured
+    /// GitHub Enterprise instance (`ReplaceGheActionWithGithubCom`).
+    pub replace_ghe_action_with_github_com: Vec<String>,
+    /// Token used when replacement fetches from github.com
+    /// (`ReplaceGheActionTokenWithGithubCom`).
+    pub replace_ghe_action_token_with_github_com: String,
     /// Git remote name used for repository discovery.
     pub remote_name: String,
     /// Artifact server storage path; non-empty enables runtime URLs.

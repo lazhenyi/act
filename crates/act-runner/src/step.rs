@@ -594,7 +594,7 @@ pub async fn run_step(
             let extra = BTreeMap::from([
                 (
                     "executionTime".to_owned(),
-                    json!(format_go_duration(execution_time)),
+                    json!(execution_time.as_nanos() as i64),
                 ),
                 ("stepResult".to_owned(), json!(step_result.outcome.as_str())),
             ]);
@@ -628,7 +628,7 @@ pub async fn run_step(
             let extra = BTreeMap::from([
                 (
                     "executionTime".to_owned(),
-                    json!(format_go_duration(execution_time)),
+                    json!(execution_time.as_nanos() as i64),
                 ),
                 ("stepResult".to_owned(), json!(step_result.outcome.as_str())),
             ]);

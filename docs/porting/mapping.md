@@ -501,3 +501,105 @@ Empty cache flags oracle boundary (`run-boundary.sh`, temp HOME): both Rust and 
 - Artifact server startup/shutdown events are not emitted as LogEvents (Go logs `Start server on ...` via logrus); CLI service logs remain presentation-only in `act-cli`/runner events where already covered; dryrun intentionally starts neither service per S13 requirements (Go root.go starts them before setting dryrun).
 - Containers reach host services via Linux host-network loopback (as bind.go chooses): `--network host` works under rootless podman in WSL. Bridge-networked containers rely on the CLI's outbound-IP bind address plus host reachability; no special `host.containers.internal` injection is added beyond Go's behavior.
 - `--action-cache-path`/other S14 CLI operations remain unchanged; `--watch` and other unimplemented operations still report clearly without panicking.
+
+## Step S14: CLI operations, config loading, and output parity with Go 0.2.91
+
+Implemented full command-line alignment in `crates/act-cli` (+ pure logic in `act-core`/`act-workflow`, logging fields in `act-runner`, Docker info in `act-container`). All six former placeholder operations are real implementations; no `is not implemented yet` path remains.
+
+### Source mapping
+
+| Go source @9ae6f10 | Rust implementation |
+| --- | --- |
+| `cmd/root.go` flags/Dispatch/newRunCommand/bugReport/generateManPage/listOptions/readArgsFile/watchAndRun | `act-cli/src/main.rs`, `run.rs`, `options.rs`, `options_table.rs`, `bug_report.rs`, `man_page.rs`, `watch.rs` |
+| `cmd/list.go:printList` | `act-cli/src/list.rs` |
+| `cmd/graph.go:drawGraph`, `pkg/common/draw.go` | `act-cli/src/graph.rs` |
+| `cmd/input.go:resolve` | `act-cli/src/project_files.rs` (`resolve_workdir`, `resolve_input_path`) |
+| `cmd/secrets.go:newSecrets` + `golang.org/x/term.ReadPassword` behavior | `act-cli/src/secrets.rs` (prompt/duplicate/non-TTY errors; `rpassword` hidden read) |
+| `cmd/project_files.go:escapesWorkdir/readProjectEnvs`, `cmd/root.go:readEnvsEx` | `act-core/src/config/project_files.rs`, `act-cli/src/project_files.rs`, `act-workflow/src/yaml/mod.rs:parse_string_map_yaml` |
+| godotenv v1.5.1 `parser.go` | `act-core/src/config/dotenv.rs` |
+| `cmd/platforms.go:newPlatforms` | `act-core/src/config/values.rs` (`parse_platforms`, `platforms_with_defaults`) |
+| `cmd/notices.go` | `act-cli/src/notices.rs` (`ACT_DISABLE_VERSION_CHECK=1`, etag, 1s display wait, level fallback) |
+| `pkg/runner/logger.go` `jobLogFormatter`/`maskedFormatter`/`JSONFormatter` | `act-cli/src/format.rs` (+ `with_color`, local RFC3339, lowercase `stepid`) and `act-cli/src/logging.rs` (logrus root TextFormatter/JSONFormatter) |
+| `pkg/runner/job_executor.go:133,148` (`stepid`) + `action.rs`/`step.rs` execution time | `act-cli/src/format.rs` (`stepid` key for `--setup-job`/`--complete-job`), `act-runner/src/{action,step,runner}.rs` (`executionTime` nanoseconds, cleanup under complete logger) |
+| logrus v1.9.4 `text_formatter.go`/`json_formatter.go` | `act-cli/src/logging.rs` (`time=... level=... msg=...`, quoting, TTY color, CLICOLOR/CLICOLOR_FORCE, notices formatter) |
+| cobra v1.10.1 `doc/man_docs.go` + md2man output | `act-cli/src/man_page.rs` (roff output, `SOURCE_DATE_EPOCH`, defaults escaping) |
+| go-fswatch v1.0.0 + sabhiram/go-gitignore | `act-cli/src/watch.rs` (2s poll, check-before-sleep, `.gitignore`, SIGINT/SIGTERM cancellation) |
+| `pkg/container/docker_socket.go` (`os.Lstat`) | `act-container/src/socket.rs` callers in `act-cli/src/run.rs` and `bollard_runtime.rs` use `symlink_metadata` |
+| `pkg/container/docker_run.go:GetHostInfo` | `act-container/src/types.rs:HostInfo`, `bollard_runtime.rs:host_info`, `act-cli/src/bug_report.rs` |
+| `pkg/runner/step_action_remote.go:60-65` ReplaceGhe | `act-runner/src/context.rs:Config` fields + `action.rs:prepare_remote` |
+
+### Operations behavior
+
+- `--list`: Go `printList` table (left-aligned widths from byte lengths, `+2` spacers except Events, duplicate-job warning order), filters by positional event / `--detect-event` / `-j` / `PlanAll` exactly like `root.go:477-514`; always returns planner error after printing.
+- `--graph`: `Pen` single-line box/arrow drawing, SGR `96;49`/`97`/`49`, `CLICOLOR=0` zero colors, centering against max width across stages.
+- `--validate`: runs after Docker socket resolution and project-file/secret/matrix/planner loading, returns before filter/plan; YAML/schema and missing-path errors match Go text; exit 1 on failure.
+- `--bug-report`: 24-column log fields, Docker host states, socket `Lstat`/broken detection, config file lines expanded by `readArgsFile(c,false)`, Rust build metadata, optional Docker Engine fields, report printed before Docker error, exit 1 when `GetHostInfo` fails.
+- `--man-page`: byte-compatible cobra/md2man roff output for fixed date/defaults (`SOURCE_DATE_EPOCH`), `.nh/.TH`, NAME/SYNOPSIS/DESCRIPTION/OPTIONS/HISTORY, shorthand/Go `%q` defaults and roff escaping.
+- `--watch`: runs once, watches `os.Getwd()` (not `--directory`), compiles `./.gitignore`, polls 2s with Go fswatch change rules (new/moved/modified within interval), reruns the plan, exits 0 on first SIGINT/SIGTERM cancelling the run (`CancellationToken`).
+
+### Config, project files, secrets, inputs
+
+- Input precedence matches Go: CLI `--env`/`--input` parsed first, project files fill only missing keys (`case_sensitive` for env/input/vars, uppercase keys for `.secrets`); YAML `.yml/.yaml` uses string-map decode (literal blocks keep trailing newline); other extensions use godotenv parser; symlink escape outside workdir is rejected with `Ignoring <path>: it links to a file outside <workdir>` warning; explicit paths outside workdir are trusted.
+- Secret/var resolution: uppercase keys, duplicate check `ToUpper(existing)==key` logs `Secret NAME is already defined (secrets are case insensitive)`, explicit `=` wins, bare name reads non-empty env, otherwise prints `Provide value for 'KEY': `, reads hidden input, prints newline; non-TTY error matches Go per OS (`The handle is invalid.` Windows / `inappropriate ioctl for device` Unix), logs `failed to read input: ...`, exits 1. `--insecure-secrets` disables masking. GitHub token fallback runs `gh auth token` like Go 0.2.91 and inserts empty key on failure.
+- Resolve uses Go `Input.resolve` semantics (empty stays empty, relative joins absolute workdir + clean); Docker socket resolution sets `DOCKER_HOST` in `Config.process_env`, logs debug/info/warning exactly like `GetSocketAndHost` + `newRunCommand`; platform survey runs when no platform flag/actrc entries exist (non-TTY fatal path; TTY line prompt simplified, see differences).
+- `.actrc` project warnings render through logrus root text format before clap parses flags; `.actrc`/env/CLI precedence unchanged from S02.
+
+### Logging/JSON parity
+
+- Job text formatter: masked → trailing newline stripped → `sanitize_terminal`; non-colored `[job]   | ` raw, `*DRYRUN*`, `[DEBUG] `; colored branch matches `printColored` ANSI (`\x1b[1m\x1b[37m\x1b[7m*DRYRUN*`, per-job colors cycling `[31,33,32,35,31,37,36]` starting yellow after first job) with `CLICOLOR_FORCE`/`CLICOLOR`/stdout TTY detection. Root CLI/runner root events go to stderr through logrus text (`time="<local RFC3339>" level=warning msg=...` quoting, TTY color on non-Windows) or `--json` sorted JSON lines. Notices use `DisableTimestamp/DisableQuote/PadLevelText`.
+- JSON job events: masked object fields, local-time `time` RFC3339, `dryrun`, `matrix` when present, `job`/`jobID`, `step`, `stepID` for regular steps and lowercase `stepid` for setup/complete pseudo steps, `stepResult`, `raw_output`, `executionTime` integer nanoseconds; existing S08–S13 unit tests preserved.
+
+### Tests added / ported (467 total = 422 baseline + 45 new; 0 failed/ignored)
+
+| Go test/source | Rust test(s) |
+| --- | --- |
+| `cmd/root_test.go:TestReadSecrets/TestReadEnv` | `project_files.rs: yaml_project_file_uppercases_secrets_and_keeps_env_case`, `memory_file_loader_matches_yaml_literal_fixture` |
+| `TestListOptions` | existing `options.rs:list_options_json_matches_oracle_shape` (68 options unchanged) |
+| `TestReadArgsFile` | existing `actrc.rs` legal lines/env-expansion/split tests + `act-core/src/config/args_file.rs` tests (S02) |
+| `TestFlags` graph/list/man-page/bug-report | `tests/cli_alignment.rs: list_graph_and_validate_match_go_behavior`, `man_page_is_deterministic_with_source_date_epoch`, `bug_report_prints_header_and_docker_error` |
+| `TestRun`, `TestRunPush`, `TestRunPushJsonLogger` (host subset) | `tests/cli_alignment.rs: project_files_flags_masking_json_and_secret_prompt` (host execution, JSON parse, masking/insecure, prompt/duplicate) + existing S08–S13 host tests |
+| `TestPlanHasServiceContainers` | `run.rs: plan_has_service_containers_matches_go` |
+| `TestArtifactServerAddrDefaultIsLoopback` | existing options/list-options default tests + `tests/cache_defaults.rs` |
+| `cmd/execute_test.go` help/no-args | `compare-cli-surface.ps1` help/exit checks + `cli_alignment` no-args exit 1 |
+| `cmd/actrc_test.go` project rules | existing `actrc.rs` tests (S02) + `cli_alignment: actrc_project_warning_matches_go_logrus_format` |
+| `cmd/project_files_test.go` | `act-core/src/config/project_files.rs` 3 tests (outside link rejected, inside link accepted, explicit outside trusted, missing false) |
+| `cmd/secrets.go` prompt/duplicate | `secrets.rs` fake-reader tests + `cli_alignment` non-TTY prompt + duplicate log + `--insecure-secrets` |
+| `cmd/list.go`/`cmd/graph.go`/`pkg/common/draw.go` | `list.rs: renders_go_table_columns_widths_and_duplicate_warning`, `graph.rs` 2 tests + Windows/WSL oracle diff |
+| `cmd/notices.go` | `notices.rs` level fallback, deserialization, list-options suppression tests |
+| godotenv v1.5.1 parser | `dotenv.rs` 4 tests (assignments/comments/export/quotes/escapes/expansion/CRLF/errors) |
+| `pkg/runner/logger.go` formatter/masks/color | existing `format.rs` tests + `format.rs: json_setup_and_complete_job_use_lowercase_stepid_like_go`, `logging.rs` 6 tests |
+| `cmd/root.go:watchAndRun` + fswatch/gitignore | `watch.rs`: `watch_runs_initial_then_reruns_on_new_file_and_cancels`, `gitignore_patterns_match_common_forms`, `glob_matching_handles_stars_and_question_marks`, `change_details_reports_new_moved_and_recent_modified` + WSL Go/Rust signal/rerun diff |
+| `cmd/root.go:generateManPage` | `man_page.rs` unit test + SOURCE_DATE_EPOCH oracle diff |
+| `cmd/root.go:bugReport` | `bug_report.rs` 3 unit tests + Windows/WSL oracle diff |
+| `pkg/runner/step_action_remote_test.go` ReplaceGhe | implemented in `action.rs` (URL/token switch); no network fetch test (deferred) |
+
+### 68-flag audit
+
+All 68 flags exist unchanged in `--list-options`/`--help`/man page; none return placeholders. Behavior audit (all names from `options_table.rs`):
+
+| Flags | Status |
+| --- | --- |
+| `action-cache-path`, `action-offline-mode`, `actor`, `artifact-server-addr`, `artifact-server-path`, `artifact-server-port`, `bind`, `cache-server-addr`, `cache-server-external-url`, `cache-server-path`, `cache-server-port`, `concurrent-jobs`, `container-architecture`, `container-cap-add`, `container-cap-drop`, `container-daemon-socket`, `container-options`, `container-options-policy`, `defaultbranch`, `detect-event`, `directory`, `dryrun`, `env`, `env-file`, `eventpath`, `github-instance`, `input`, `input-file`, `insecure-secrets`, `job`, `local-repository`, `log-prefix-job-id`, `matrix`, `network`, `no-cache-server`, `no-recurse`, `no-skip-checkout`, `platform`, `privileged`, `pull`, `quiet`, `rebuild`, `remote-name`, `reuse`, `rm`, `secret`, `secret-file`, `strict`, `use-gitignore`, `userns`, `var`, `var-file`, `verbose`, `watch`, `workflows` | Parsed and wired to Config/CLI/runner (project loading, runner settings, artifact/cache servers, masking, dryrun, concurrency, networks, options policy, deprecation warnings, watch loop, etc.); verified by unit tests/oracle diffs where applicable. |
+| `list`, `graph`, `validate`, `bug-report`, `man-page`, `list-options`, `help`, `version`, `trust-project-actrc`, `json` | Real operations/modes implemented (no placeholders); `list-options`/`help`/`version` surface matches baseline and Go oracle; project actrc trust rules from S02. |
+| `replace-ghe-action-with-github-com`, `replace-ghe-action-token-with-github-com` | Implemented in `act-runner/src/action.rs:prepare_remote` matching `step_action_remote.go:60-65` (case-insensitive `org/repo`, URL switches to `https://github.com`, token switches for fetch); wired from run.rs Config. |
+| `use-new-action-cache` | Parsed; Rust always uses the `GoGitActionCache` implementation (+ offline/local repository wrappers) from S11, so enabling/disabling the legacy-cache branch has no observable effect here. Known difference: legacy Go action cache is not ported. |
+
+### Oracle differential evidence (real runs)
+
+Normalization used below: timestamps (`time="..."`, `"time":"..."`, `time=...`) replaced by `<TIME>`; step duration brackets/`executionTime` numeric masked; harness executable-name prefix on PowerShell stderr stripped; environment isolated with temporary HOME/USERPROFILE/XDG_CONFIG_HOME/XDG_CACHE_HOME, `ACT_DISABLE_VERSION_CHECK=1`, `CLICOLOR=0`, `DOCKER_HOST` unset (or set explicitly for bug-report/watch tests).
+
+- Windows (`cargo build -p act-cli`; `.oracle/act-go-windows-amd64.exe` vs `target\debug\act.exe`): `--list -W wf1.yml`, `--graph -W wf1.yml`, `--validate -W wf1.yml`, `--validate -W bad.yml`, `--validate -W nope.yml`, `--list -W nope.yml`, `--man-page` with `SOURCE_DATE_EPOCH=0`, `--validate -W wf1.yml --secret MISSING_SECRET` (stdin closed), project `.actrc` restricted warning: exit code + normalized stdout + normalized stderr all **exact matches** (0/0, 1/1 as appropriate). Host run in a temp git repo: plain, `--env/--input` override, `-q`, `--insecure-secrets`, `CLICOLOR_FORCE=1` colored output stdout exact matches (stderr content identical apart from shell's executable prefix). JSON output fields match after fixes (sorted keys, local time, lowercase `stepid` on setup/complete pseudo steps, `executionTime` integer nanoseconds, cleanup step fields). `--bug-report` header up to `Build info:` and Docker error line (`npipe:////./pipe/docker_engine`) exact, exit 1.
+- WSL (act-verify; `CARGO_TARGET_DIR=/home/act-verify/target-action/workspace cargo build -p act-cli`; `.oracle/act-go-linux-amd64` vs `/home/act-verify/target-action/workspace/debug/act`; temp `/tmp/act-s14-wsl*`, trap cleaned): `list-wf1`, `graph-wf1`, `validate-ok`, `validate-bad`, `validate-missing`, `secret-nontty`, `actrc-warn`, `man-page` (`SOURCE_DATE_EPOCH=0`): **8/8 exact exit/stdout/stderr matches**. Host run in temp git repo: plain, env override, `-q`, `--insecure-secrets`, `CLICOLOR_FORCE=1` color stdout+stderr exact; `--json` exact after timestamp/duration/executionTime normalization. `--bug-report` with `DOCKER_HOST=unix:///tmp/act-s14-nonexistent.sock`: header before Build info exact and error `failed to connect to the docker API at unix:///tmp/act-s14-nonexistent.sock ... dial unix ... no such file or directory` exact, exit 1. `--watch`: started Go and Rust with `-P ubuntu-latest=-self-hosted --no-cache-server`; both produced initial `Job succeeded`, reran after workflow edit (`c3=2`), and exited **0** after `SIGINT` (process received signal directly via `exec`). Watch-locus check-before-sleep now mirrors go-fswatch (a freshly created `.gitignore` also triggers the same initial modified-event as Go; ignored-file matching covered by unit tests; WSL temp resources cleaned, shared `alpine:3.20` untouched).
+- `scripts/compare-cli-surface.ps1`: `--version`/baseline, `--list-options` 68 fields, `--help/-h`, invalid flag/extra positional exit codes all pass.
+
+### Known differences and deferred items (S14)
+
+- `--bug-report` `Build info:` uses Rust package/version/target/profile metadata instead of Go's `debug.ReadBuildInfo` (Go version/module path/VCS build settings have no Rust runtime equivalent); all sections before it and Docker Engine fields/error paths match.
+- Docker connection error text for an existing-but-inaccessible/special socket comes from moby client wording in Go; Rust synthesizes the common `npipe` missing, `unix` nonexistent (`dial unix ... no such file or directory`), and generic connect failures. Default Windows npipe and explicit missing `DOCKER_HOST` cases match byte-for-byte (verified).
+- `--verbose` enables debug for CLI/planner/socket/input/matrix diagnostics matching Go messages (verified `Loading environment/action inputs/secrets/vars`, `Evaluated matrix inclusions`, `Loading workflow`, `Reading workflow`, `Using ... event`, `Preparing/Planning ...`, socket debug lines). The runner still emits fewer internal debug events than Go's `pkg/runner` Debugf calls (pre-existing S08–S13 instrumentation scope); formatting/level gating is aligned.
+- `--use-new-action-cache` cannot toggle the legacy Go action cache because only the new cache implementation was ported (S11); flag is accepted for surface compatibility.
+- Image-selection survey when no `-P`/platform config exists uses a simplified line-based TTY prompt; non-TTY fatal follows Go's observed Windows `Incorrect function.` and Unix non-TTY error path, while survey's full arrow-key UI is not replicated.
+- Notices HTTP fetch is implemented with etag/timeouts/1s display wait, but tests/diffs set `ACT_DISABLE_VERSION_CHECK=1` (no external network dependency); display/level/JSON formatting are unit tested.
+- Root JSON uses serde_json escaping (does not escape `<`, `>`, `&` as `\u003c` etc. like Go's encoding/json HTML escaping); observed act logs contain none, field/key semantics match.
+- Go's `--list`/`--graph` stage-run order inside a stage depends on Go map iteration; Rust planner uses deterministic sorted job order (S06 note). Single-workflow diffs match exactly; multi-workflow order is deterministic but may differ from a particular Go run.
+- Replace-GHE action URL/token switch is wired but not network-tested against a GHES oracle; legacy action-cache parity remains deferred as above.

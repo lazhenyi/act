@@ -7,7 +7,9 @@
 //! working directories without touching the real user profile.
 
 pub mod args_file;
+pub mod dotenv;
 pub mod env_expand;
 pub mod host_platform;
 pub mod paths;
+pub mod project_files;
 pub mod values;

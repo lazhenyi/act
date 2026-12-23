@@ -36,8 +36,8 @@ use crate::socket::{COMMON_SOCKET_LOCATIONS, get_socket_and_host};
 use crate::types::{
     BuildImageRequest, ContainerId, ContainerInfo, ContainerSpec,
     ContainerSummary as DomainContainerSummary, DaemonInfo, ExecRequest, ExitCode, Health,
-    ImageInfo, ImageRef, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName, Platform,
-    PullImageRequest, RemoveContainerRequest, VolumeName,
+    HostInfo, ImageInfo, ImageRef, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName,
+    Platform, PullImageRequest, RemoveContainerRequest, VolumeName,
 };
 
 /// Docker API version pinned for compatibility with Docker 25+ and Podman 5.
@@ -129,7 +129,7 @@ impl BollardRuntime {
     /// See [`Self::from_environment`].
     pub fn from_environment_with(timeout: Duration) -> Result<Self, ContainerError> {
         let env = |key: &str| std::env::var(key).ok();
-        let exists = |path: &str| Path::new(path).exists();
+        let exists = |path: &str| std::fs::symlink_metadata(path).is_ok();
         let resolved = get_socket_and_host("-", &env, &exists, COMMON_SOCKET_LOCATIONS)?;
         if resolved.host.is_empty() {
             return Err(ContainerError::invalid_argument(
@@ -137,6 +137,45 @@ impl BollardRuntime {
             ));
         }
         Self::connect(&resolved.host, timeout)
+    }
+
+    /// Fetches daemon information for `--bug-report`.
+    ///
+    /// Mirrors `GetHostInfo` (`pkg/container/docker_run.go:243-257` @9ae6f10)
+    /// by calling Docker's `/info` endpoint and flattening the fields act
+    /// reports.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContainerError::Daemon`] when the daemon request fails.
+    pub async fn host_info(&self) -> Result<HostInfo, ContainerError> {
+        let info = self
+            .docker
+            .info()
+            .await
+            .map_err(|err| map_error("info", "daemon", "", err))?;
+        Ok(HostInfo {
+            server_version: info.server_version.unwrap_or_default(),
+            default_runtime: info.default_runtime.unwrap_or_default(),
+            cgroup_version: info
+                .cgroup_version
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            cgroup_driver: info
+                .cgroup_driver
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            storage_driver: info.driver.unwrap_or_default(),
+            registry_uri: info.index_server_address.unwrap_or_default(),
+            operating_system: info.operating_system.unwrap_or_default(),
+            os_type: info.os_type.unwrap_or_default(),
+            os_version: info.os_version.unwrap_or_default(),
+            architecture: info.architecture.unwrap_or_default(),
+            kernel_version: info.kernel_version.unwrap_or_default(),
+            ncpus: info.ncpu.unwrap_or_default(),
+            memory_total: info.mem_total.unwrap_or_default(),
+            security_options: info.security_options.unwrap_or_default(),
+        })
     }
 
     /// Resolves pull credentials for a docker config directory.

@@ -418,6 +418,15 @@ impl ActionStep {
         let github = rc.get_github_context();
         let mut remote = remote;
         remote.url = github.server_url.clone();
+        let mut fetch_token = github.token.clone();
+        // Mirrors pkg/runner/step_action_remote.go:60-65 @9ae6f10: matching
+        // GHE actions are fetched from github.com with the configured token.
+        for action in &rc.config.replace_ghe_action_with_github_com {
+            if format!("{}/{}", remote.org, remote.repo).eq_ignore_ascii_case(action) {
+                remote.url = "https://github.com".to_owned();
+                fetch_token = rc.config.replace_ghe_action_token_with_github_com.clone();
+            }
+        }
         if remote.is_checkout()
             && is_local_checkout(&github, &self.step)
             && !rc.config.no_skip_checkout
@@ -429,7 +438,7 @@ impl ActionStep {
         let repo_url = format!("{}/{}", remote.url, cache_dir);
         let cache = self.cache(rc, logger);
         let sha = cache
-            .fetch(&cache_dir, &repo_url, &remote.ref_, &github.token)
+            .fetch(&cache_dir, &repo_url, &remote.ref_, &fetch_token)
             .map_err(|error| RunnerError::Message {
                 message: format!(
                     "failed to fetch \"{repo_url}\" version \"{}\": {error}",
@@ -680,7 +689,7 @@ impl ActionStep {
                 let extra = BTreeMap::from([
                     (
                         "executionTime".to_owned(),
-                        serde_json::json!(format_go_duration(execution_time)),
+                        serde_json::json!(execution_time.as_nanos() as i64),
                     ),
                     (
                         "stepResult".to_owned(),
@@ -722,7 +731,7 @@ impl ActionStep {
                 let extra = BTreeMap::from([
                     (
                         "executionTime".to_owned(),
-                        serde_json::json!(format_go_duration(execution_time)),
+                        serde_json::json!(execution_time.as_nanos() as i64),
                     ),
                     (
                         "stepResult".to_owned(),
@@ -2680,7 +2689,7 @@ async fn run_guarded_docker_url(
             let extra = BTreeMap::from([
                 (
                     "executionTime".to_owned(),
-                    serde_json::json!(format_go_duration(execution_time)),
+                    serde_json::json!(execution_time.as_nanos() as i64),
                 ),
                 ("stepResult".to_owned(), serde_json::json!("success")),
             ]);
@@ -2713,7 +2722,7 @@ async fn run_guarded_docker_url(
             let extra = BTreeMap::from([
                 (
                     "executionTime".to_owned(),
-                    serde_json::json!(format_go_duration(execution_time)),
+                    serde_json::json!(execution_time.as_nanos() as i64),
                 ),
                 ("stepResult".to_owned(), serde_json::json!("failure")),
             ]);

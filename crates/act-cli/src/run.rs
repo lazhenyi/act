@@ -1,36 +1,46 @@
-//! Minimal workflow run path for the `act` binary.
+//! Workflow run path mirroring `cmd/root.go:newRunCommand`.
 //!
-//! Mirrors the non-container portions of `cmd/root.go:newRunCommand`
-//! (`cmd/root.go:369-720 @9ae6f10`): workflow loading through the S06 loader,
-//! event/job planning, runner configuration assembly, event rendering, and
-//! exit-status reporting. Docker connection setup, artifact/cache services,
-//! `.env`/YAML project files, interactive secret prompts, and interactive
-//! image selection are deferred.
+//! Mirrors `newRunCommand` (`cmd/root.go:387-717` @9ae6f10) after the early
+//! operations handled in `main`: Docker socket resolution and diagnostics,
+//! project file loading (`.env`, `.input`, `.secrets`, `.vars`), GitHub token
+//! lookup, matrix parsing, workflow planning, `--validate`/`--list`/`--graph`
+//! short-circuits, platform survey, runner configuration assembly, and the
+//! `--watch` loop.
 
-use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{IsTerminal, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use act_container::{
-    BollardRuntime, ContainerRuntime, DEFAULT_TIMEOUT, socket::COMMON_SOCKET_LOCATIONS,
-    socket::get_socket_and_host,
+    BollardRuntime, ContainerError, ContainerRuntime, DEFAULT_TIMEOUT,
+    socket::{COMMON_SOCKET_LOCATIONS, get_socket_and_host},
 };
+use act_core::config::paths::{PlatformOs, config_home_dir, config_locations, user_home_dir};
+use act_core::config::values::{parse_envs, parse_matrix, platforms_with_defaults};
 use act_core::logging::{EventSink, LogEvent, LogLevel};
 use act_runner::{Config, MaskRegistry, Runner, RuntimeEnvironment};
-use act_workflow::PlannerError;
 use act_workflow::planner::Plan;
 use clap::ArgMatches;
 use clap::parser::ValueSource;
+use tokio_util::sync::CancellationToken;
 
+use crate::error::CliError;
 use crate::format::{JsonFormatter, TextFormatter};
+use crate::graph::draw_graph;
+use crate::list::print_list;
+use crate::logging::RootLogger;
 use crate::options::{RuntimeDefaults, get_bool, get_event, get_int, get_string, get_string_array};
-use crate::workflow_loader::load_workflow_planner;
+use crate::project_files::{read_project_envs, resolve_input_path, resolve_workdir};
+use crate::secrets::{TerminalPasswordReader, go_matrix_debug, resolve_secret_values};
+use crate::watch::watch_and_run;
+use crate::workflow_loader::{LoadError, load_workflow_planner_with_logger};
 
 /// Reports whether any planned job declares service containers.
 ///
-/// Mirrors `planHasServiceContainers` (`cmd/root.go:732-751 @9ae6f10`).
+/// Mirrors `planHasServiceContainers` (`cmd/root.go:732-751` @9ae6f10).
 fn plan_has_service_containers(plan: &Plan) -> bool {
     plan.stages.iter().any(|stage| {
         stage
@@ -47,11 +57,68 @@ struct CliEventSink {
     secrets: Vec<String>,
     masks: MaskRegistry,
     insecure_secrets: bool,
+    colored: bool,
+    logger: RootLogger,
+    colors: Mutex<HashMap<String, u8>>,
+    next_color: AtomicU32,
+}
+
+impl CliEventSink {
+    fn job_color(&self, event: &LogEvent) -> u8 {
+        const COLORS: [u8; 7] = [31, 33, 32, 35, 31, 37, 36];
+        let key = event
+            .job_id
+            .as_deref()
+            .or(event.job.as_deref())
+            .unwrap_or("")
+            .to_owned();
+        if let Ok(mut colors) = self.colors.lock() {
+            if let Some(color) = colors.get(&key) {
+                return *color;
+            }
+            let next = self.next_color.fetch_add(1, Ordering::SeqCst) + 1;
+            let color = COLORS[(next as usize) % COLORS.len()];
+            colors.insert(key, color);
+            return color;
+        }
+        33
+    }
+}
+
+fn is_root_event(event: &LogEvent) -> bool {
+    event.job.is_none()
+        && event.job_id.is_none()
+        && event.step.is_none()
+        && event.stage.is_none()
+        && event.matrix.is_none()
+        && event.step_id.is_empty()
+        && !event.raw_output
+}
+
+fn job_is_colored() -> bool {
+    let mut colored = std::io::stdout().is_terminal();
+    match std::env::var("CLICOLOR_FORCE") {
+        Ok(force) if force != "0" => colored = true,
+        Ok(_) => colored = false,
+        Err(_) => {
+            if std::env::var("CLICOLOR").is_ok_and(|value| value == "0") {
+                colored = false;
+            }
+        }
+    }
+    colored
 }
 
 impl EventSink for CliEventSink {
     fn emit(&self, event: &LogEvent) {
-        if !self.verbose && matches!(event.level, LogLevel::Debug | LogLevel::Trace) {
+        if matches!(event.level, LogLevel::Debug) && !self.verbose {
+            return;
+        }
+        if event.level == LogLevel::Trace {
+            return;
+        }
+        if is_root_event(event) {
+            self.logger.emit_event(event);
             return;
         }
         let (secrets, masks) = if self.insecure_secrets {
@@ -62,11 +129,15 @@ impl EventSink for CliEventSink {
         let rendered = if self.json {
             JsonFormatter::new()
                 .with_masks(secrets, masks)
+                .with_local_time(true)
                 .format(event)
         } else {
-            TextFormatter::new(self.log_prefix_job_id)
-                .with_masks(secrets, masks)
-                .format(event)
+            let mut formatter =
+                TextFormatter::new(self.log_prefix_job_id).with_masks(secrets, masks);
+            if self.colored {
+                formatter = formatter.with_color(self.job_color(event));
+            }
+            formatter.format(event)
         };
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(rendered.as_bytes());
@@ -78,186 +149,268 @@ fn string_arg(matches: &ArgMatches, name: &str) -> String {
     get_string(matches, name).unwrap_or_default()
 }
 
-fn resolve_from(workdir: &Path, path: &str) -> String {
-    if path.is_empty() {
-        return String::new();
-    }
-    let candidate = Path::new(path);
-    if candidate.is_absolute() {
-        path.to_owned()
-    } else {
-        workdir.join(candidate).to_string_lossy().into_owned()
+fn gh_token() -> String {
+    let output = std::process::Command::new("gh")
+        .args(["auth", "token"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
     }
 }
 
-fn parse_envs(values: &[String]) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
-    for entry in values {
-        match entry.split_once('=') {
-            Some((key, value)) => {
-                env.insert(key.to_owned(), value.to_owned());
-            }
-            None => {
-                env.insert(entry.clone(), String::new());
-            }
-        }
-    }
-    env
+struct LoadedInputs {
+    envs: BTreeMap<String, String>,
+    inputs: BTreeMap<String, String>,
+    secrets: BTreeMap<String, String>,
+    vars: BTreeMap<String, String>,
 }
 
-fn parse_secrets_or_vars(
-    values: &[String],
+fn load_input_data(
+    matches: &ArgMatches,
+    workdir: &Path,
     process_env: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut secrets = BTreeMap::new();
-    for entry in values {
-        let (key, value) = match entry.split_once('=') {
-            Some((key, value)) => (key.to_uppercase(), value.to_owned()),
-            None => {
-                let key = entry.to_uppercase();
-                match process_env.get(&key) {
-                    Some(value) if !value.is_empty() => (key, value.clone()),
-                    _ => {
-                        return Err(format!(
-                            "Provide value for '{key}' (interactive secret prompting is not implemented yet)"
-                        ));
-                    }
-                }
+    logger: &RootLogger,
+) -> Result<LoadedInputs, CliError> {
+    let env_path = resolve_input_path(workdir, &string_arg(matches, "env-file"));
+    logger.debug(format!("Loading environment from {}", env_path.display()));
+    let mut envs = parse_envs(&get_string_array(matches, "env"));
+    read_project_envs(workdir, &env_path, &mut envs, false, logger)?;
+
+    let input_path = resolve_input_path(workdir, &string_arg(matches, "input-file"));
+    logger.debug(format!(
+        "Loading action inputs from {}",
+        input_path.display()
+    ));
+    let mut inputs = parse_envs(&get_string_array(matches, "input"));
+    read_project_envs(workdir, &input_path, &mut inputs, false, logger)?;
+
+    let secret_path = resolve_input_path(workdir, &string_arg(matches, "secret-file"));
+    logger.debug(format!("Loading secrets from {}", secret_path.display()));
+    let lookup = |key: &str| process_env.get(key).cloned();
+    let mut reader = TerminalPasswordReader;
+    let mut secrets = resolve_secret_values(
+        &get_string_array(matches, "secret"),
+        &lookup,
+        logger,
+        &mut reader,
+    )?;
+    read_project_envs(workdir, &secret_path, &mut secrets, true, logger)?;
+    if !secrets.contains_key("GITHUB_TOKEN") {
+        let token = gh_token();
+        secrets.insert("GITHUB_TOKEN".to_owned(), token);
+    }
+
+    let var_path = resolve_input_path(workdir, &string_arg(matches, "var-file"));
+    logger.debug(format!("Loading vars from {}", var_path.display()));
+    let mut vars = resolve_secret_values(
+        &get_string_array(matches, "var"),
+        &lookup,
+        logger,
+        &mut reader,
+    )?;
+    read_project_envs(workdir, &var_path, &mut vars, false, logger)?;
+
+    Ok(LoadedInputs {
+        envs,
+        inputs,
+        secrets,
+        vars,
+    })
+}
+
+fn go_io_error(path: &Path, error: &std::io::Error) -> String {
+    let raw = error.raw_os_error();
+    if cfg!(windows) {
+        let message = if error.kind() == std::io::ErrorKind::NotFound {
+            if raw == Some(3) {
+                "The system cannot find the path specified."
+            } else {
+                "The system cannot find the file specified."
+            }
+        } else {
+            let text = error.to_string();
+            let cleaned = text.split(" (os error").next().unwrap_or(&text);
+            return format!("GetFileAttributesEx {}: {cleaned}", path.display());
+        };
+        format!("GetFileAttributesEx {}: {message}", path.display())
+    } else {
+        let message = match error.kind() {
+            std::io::ErrorKind::NotFound => "no such file or directory",
+            std::io::ErrorKind::PermissionDenied => "permission denied",
+            _ => {
+                let text = error.to_string();
+                return format!(
+                    "stat {}: {}",
+                    path.display(),
+                    text.split(" (os error").next().unwrap_or(&text)
+                );
             }
         };
-        secrets.insert(key, value);
+        format!("stat {}: {message}", path.display())
     }
-    Ok(secrets)
 }
 
-fn parse_matrix(values: &[String]) -> Result<BTreeMap<String, BTreeMap<String, bool>>, String> {
-    let mut matrixes: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
-    for entry in values {
-        let Some((key, value)) = entry.split_once(':') else {
-            return Err(format!("Invalid matrix format. Failed to parse {entry}"));
-        };
-        matrixes
-            .entry(key.to_owned())
-            .or_default()
-            .insert(value.to_owned(), true);
-    }
-    Ok(matrixes)
+fn load_planner(
+    workflows_path: &Path,
+    no_recurse: bool,
+    strict: bool,
+    logger: &RootLogger,
+) -> Result<act_workflow::WorkflowPlanner, CliError> {
+    load_workflow_planner_with_logger(workflows_path, no_recurse, strict, Some(logger)).map_err(
+        |error| match &error {
+            LoadError::Io(io_error) => CliError::Message(go_io_error(workflows_path, io_error)),
+            _ => CliError::Message(error.to_string()),
+        },
+    )
 }
 
-fn parse_platforms(values: &[String]) -> BTreeMap<String, String> {
-    let mut platforms: BTreeMap<String, String> = BTreeMap::from([
-        ("ubuntu-latest".to_owned(), "node:16-buster-slim".to_owned()),
-        (
-            "ubuntu-22.04".to_owned(),
-            "node:16-bullseye-slim".to_owned(),
-        ),
-        ("ubuntu-20.04".to_owned(), "node:16-buster-slim".to_owned()),
-        ("ubuntu-18.04".to_owned(), "node:16-buster-slim".to_owned()),
-    ]);
-    for entry in values {
-        let parts: Vec<&str> = entry.split('=').collect();
-        if parts.len() == 2 {
-            platforms.insert(parts[0].to_lowercase(), parts[1].to_owned());
+fn survey_question(actrc: &Path) -> String {
+    format!(
+        "Please choose the default image you want to use with act:\n  - Large size image: ca. 17GB download + 53.1GB storage, you will need 75GB of free disk space, snapshots of GitHub Hosted Runners without snap and pulled docker images\n  - Medium size image: ~500MB, includes only necessary tools to bootstrap actions and aims to be compatible with most actions\n  - Micro size image: <200MB, contains only NodeJS required to bootstrap actions, doesn't work with all actions\n\nDefault image and other options can be changed manually in {} (please refer to https://nektosact.com/usage/index.html?highlight=configur#configuration-file for additional information about file structure)",
+        actrc.display()
+    )
+}
+
+fn default_image_survey(actrc: &Path, logger: &RootLogger) -> Result<Vec<String>, CliError> {
+    use std::io::BufRead;
+    println!("? {}", survey_question(actrc));
+    println!("  Large");
+    println!("> Medium");
+    println!("  Micro");
+    let _ = std::io::stdout().flush();
+    if !std::io::stdin().is_terminal() {
+        logger.fatal(if cfg!(windows) {
+            "Incorrect function."
+        } else {
+            "inappropriate ioctl for device"
+        });
+        return Err(CliError::Exit1);
+    }
+    let mut answer = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut answer);
+    let option = match answer.trim().to_ascii_lowercase().as_str() {
+        "large" | "l" | "1" => {
+            "-P ubuntu-latest=catthehacker/ubuntu:full-latest\n-P ubuntu-22.04=catthehacker/ubuntu:full-22.04\n-P ubuntu-20.04=catthehacker/ubuntu:full-20.04\n-P ubuntu-18.04=catthehacker/ubuntu:full-18.04\n"
+        }
+        "micro" | "m" | "3" => {
+            "-P ubuntu-latest=node:16-buster-slim\n-P ubuntu-22.04=node:16-bullseye-slim\n-P ubuntu-20.04=node:16-buster-slim\n-P ubuntu-18.04=node:16-buster-slim\n"
+        }
+        _ => {
+            "-P ubuntu-latest=catthehacker/ubuntu:act-latest\n-P ubuntu-22.04=catthehacker/ubuntu:act-22.04\n-P ubuntu-20.04=catthehacker/ubuntu:act-20.04\n-P ubuntu-18.04=catthehacker/ubuntu:act-18.04\n"
+        }
+    };
+    if let Some(parent) = actrc.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = std::fs::write(actrc, option) {
+        logger.fatal(error.to_string());
+        return Err(CliError::Exit1);
+    }
+    Ok(option
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(_, value)| value.to_owned()))
+        .collect())
+}
+
+fn socket_error_message(error: &ContainerError) -> String {
+    match error {
+        ContainerError::InvalidArgument { message } => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn log_socket_resolution(
+    process_env: &BTreeMap<String, String>,
+    requested_socket: &str,
+    resolved: Option<&act_container::socket::SocketAndHost>,
+    logger: &RootLogger,
+) {
+    if requested_socket.is_empty() {
+        if let Some(resolved) = resolved {
+            if resolved.host.is_empty() {
+                logger.debug(format!(
+                    "Defaulting container socket to default '{}'",
+                    resolved.socket
+                ));
+            } else {
+                logger.debug("Defaulting container socket to DOCKER_HOST");
+            }
+        } else {
+            logger.debug("Defaulting container socket to default ''");
+        }
+        return;
+    }
+    if let Some(resolved) = resolved {
+        if !resolved.socket.is_empty()
+            && !act_container::socket::is_docker_host_uri(&resolved.socket)
+            && resolved.socket != "-"
+        {
+            logger.debug(format!(
+                "DOCKER_HOST is set, but socket is invalid '{}'",
+                resolved.socket
+            ));
+        } else if resolved.host == resolved.socket && !process_env.contains_key("DOCKER_HOST") {
+            logger.debug(format!(
+                "Setting DOCKER_HOST to container socket '{}'",
+                resolved.socket
+            ));
         }
     }
-    platforms
 }
 
-/// Executes the configured workflow run for the parsed CLI arguments.
+/// Executes the configured run/validate/list/graph/watch operation.
 ///
 /// # Errors
 ///
-/// Returns a user-facing diagnostic for invalid flags/files, planner errors,
-/// or workflow execution failures.
-pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Result<(), String> {
+/// Returns [`CliError::Message`] for cobra-visible failures (planner,
+/// validation, runner errors) and [`CliError::Exit1`] after already logging a
+/// fatal diagnostic like Go's `log.Fatalf`.
+pub(crate) fn execute(
+    matches: &ArgMatches,
+    defaults: &RuntimeDefaults,
+    logger: &RootLogger,
+) -> Result<(), CliError> {
     let directory = string_arg(matches, "directory");
-    let workdir = std::path::absolute(if directory.is_empty() {
-        PathBuf::from(".")
-    } else {
-        PathBuf::from(&directory)
-    })
-    .map_err(|error| error.to_string())?;
-    let workflows_arg = string_arg(matches, "workflows");
-    let workflows_path = resolve_from(&workdir, &workflows_arg);
-    let planner = load_workflow_planner(
-        &workflows_path,
-        get_bool(matches, "no-recurse"),
-        get_bool(matches, "strict"),
-    )
-    .map_err(|error| error.to_string())?;
+    let workdir = resolve_workdir(&directory, logger)?;
+    let mut process_env: BTreeMap<String, String> = std::env::vars().collect();
 
-    let events = planner.get_events();
-    let job_id = string_arg(matches, "job");
-    let event_arg = get_event(matches);
-    let event_name = if let Some(event) = &event_arg {
-        event.clone()
-    } else if (events.len() == 1 || get_bool(matches, "detect-event"))
-        && events.first().is_some_and(|event| !event.is_empty())
-    {
-        events[0].clone()
-    } else {
-        "push".to_owned()
-    };
-
-    let (mut plan, planner_error): (Plan, Option<PlannerError>) = if !job_id.is_empty() {
-        planner.plan_job(&job_id)
-    } else {
-        planner.plan_event(&event_name)
-    };
-    let mut planner_message: Option<String> = planner_error.map(|error| error.to_string());
-    if plan.stages.is_empty() {
-        planner_message = Some("Could not find any stages to run. View the valid jobs with `act --list`. Use `act --help` to find how to filter by Job ID/Workflow/Event Name".to_owned());
-    }
-    if plan.stages.is_empty() && planner_message.is_some() {
-        return Err(planner_message.unwrap_or_default());
-    }
-
-    let process_env: BTreeMap<String, String> = std::env::vars().collect();
-    let envs = parse_envs(&get_string_array(matches, "env"));
-    let inputs = parse_envs(&get_string_array(matches, "input"));
-    let secrets = parse_secrets_or_vars(&get_string_array(matches, "secret"), &process_env)?;
-    let vars = parse_secrets_or_vars(&get_string_array(matches, "var"), &process_env)?;
-    let matrix = parse_matrix(&get_string_array(matches, "matrix"))?;
-    let platforms = parse_platforms(&get_string_array(matches, "platform"));
-    let token = secrets
-        .get("GITHUB_TOKEN")
-        .cloned()
-        .or_else(|| {
-            process_env
-                .get("GITHUB_TOKEN")
-                .filter(|value| !value.is_empty())
-                .cloned()
-        })
-        .unwrap_or_default();
-    let event_path = resolve_from(&workdir, &string_arg(matches, "eventpath"));
-    let masks = MaskRegistry::new();
-    let dryrun = get_bool(matches, "dryrun");
-    let quiet = get_bool(matches, "quiet");
-    let json = get_bool(matches, "json");
-    let verbose = get_bool(matches, "verbose");
-    let log_prefix_job_id = get_bool(matches, "log-prefix-job-id");
-    let insecure_secrets = get_bool(matches, "insecure-secrets");
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or_default();
-    let action_cache_dir = get_string(matches, "action-cache-path")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| defaults.action_cache_path.clone());
-
-    // Mirrors cmd/root.go:405-412 @9ae6f10: resolve the daemon socket/host
-    // pair and expose the resolved socket URI to the runner.
+    logger.debug("Handling container host and socket");
     let requested_socket = string_arg(matches, "container-daemon-socket");
     let env_lookup = |key: &str| process_env.get(key).cloned();
-    let exists = |path: &str| Path::new(path).exists();
+    // Mirrors os.Lstat in socketLocation (pkg/container/docker_socket.go:29
+    // @9ae6f10): a dangling symlink still counts as a discovered socket.
+    let exists = |path: &str| std::fs::symlink_metadata(path).is_ok();
+    let resolution = get_socket_and_host(
+        &requested_socket,
+        &env_lookup,
+        &exists,
+        COMMON_SOCKET_LOCATIONS,
+    );
+    match &resolution {
+        Ok(resolved) => {
+            log_socket_resolution(&process_env, &requested_socket, Some(resolved), logger);
+            logger.info(format!(
+                "Using docker host '{}', and daemon socket '{}'",
+                resolved.host, resolved.socket
+            ));
+        }
+        Err(error) => {
+            log_socket_resolution(&process_env, &requested_socket, None, logger);
+            logger.warn(format!(
+                "Couldn't get a valid docker connection: {}",
+                socket_error_message(error)
+            ));
+        }
+    }
     let (container_daemon_socket, container_runtime): (String, Option<Arc<dyn ContainerRuntime>>) =
-        match get_socket_and_host(
-            &requested_socket,
-            &env_lookup,
-            &exists,
-            COMMON_SOCKET_LOCATIONS,
-        ) {
+        match resolution {
             Ok(resolved) => {
+                process_env.insert("DOCKER_HOST".to_owned(), resolved.host.clone());
                 let runtime = if resolved.host.is_empty() {
                     None
                 } else {
@@ -267,13 +420,171 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
                 };
                 (resolved.socket, runtime)
             }
-            Err(_) => (requested_socket, None),
+            Err(_) => (requested_socket.clone(), None),
         };
-    let force_pull = !get_bool(matches, "action-offline-mode") && get_bool(matches, "pull");
 
-    // Mirrors prepareArtifactServer (cmd/root.go:719-730 @9ae6f10): an absent
-    // artifact path leaves the server unconfigured; otherwise a fresh auth key
-    // is generated and the bind address depends on the plan and network.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && string_arg(matches, "container-architecture").is_empty()
+    {
+        logger.warn(" \u{26a0} You are using Apple M-series chip and you have not specified container architecture, you might encounter issues while running act. If so, try running it with '--container-architecture linux/amd64'. \u{26a0} ");
+    }
+
+    let inputs = load_input_data(matches, &workdir, &process_env, logger)?;
+    let matrix = match parse_matrix(&get_string_array(matches, "matrix")).map(|parsed| {
+        parsed
+            .into_iter()
+            .map(|(key, values)| {
+                (
+                    key,
+                    values
+                        .into_iter()
+                        .map(|value| (value, true))
+                        .collect::<BTreeMap<String, bool>>(),
+                )
+            })
+            .collect::<BTreeMap<String, BTreeMap<String, bool>>>()
+    }) {
+        Ok(matrix) => matrix,
+        Err(error) => {
+            logger.fatal(error.to_string());
+            return Err(CliError::Exit1);
+        }
+    };
+    logger.debug(format!(
+        "Evaluated matrix inclusions: {}",
+        go_matrix_debug(&matrix)
+    ));
+
+    let workflows_path = resolve_input_path(&workdir, &string_arg(matches, "workflows"));
+    let planner = load_planner(
+        &workflows_path,
+        get_bool(matches, "no-recurse"),
+        get_bool(matches, "strict"),
+        logger,
+    )?;
+
+    let job_id = string_arg(matches, "job");
+    if get_bool(matches, "validate") {
+        return Ok(());
+    }
+    let events = planner.get_events();
+    let event_arg = get_event(matches);
+    let detect_event = get_bool(matches, "detect-event");
+
+    let filter_event_name = if let Some(event) = &event_arg {
+        logger.debug(format!(
+            "Using first passed in arguments event for filtering: {event}"
+        ));
+        Some(event.clone())
+    } else if detect_event && events.first().is_some_and(|event| !event.is_empty()) {
+        logger.debug(format!(
+            "Using first detected workflow event for filtering: {}",
+            events[0]
+        ));
+        Some(events[0].clone())
+    } else {
+        None
+    };
+
+    let (filter_plan, mut planner_message): (Plan, Option<String>) = if !job_id.is_empty() {
+        logger.debug(format!("Preparing plan with a job: {job_id}"));
+        let (plan, error) = planner.plan_job(&job_id);
+        (plan, error.map(|error| error.to_string()))
+    } else if let Some(event) = &filter_event_name {
+        logger.debug(format!("Preparing plan for a event: {event}"));
+        let (plan, error) = planner.plan_event(event);
+        (plan, error.map(|error| error.to_string()))
+    } else {
+        logger.debug("Preparing plan with all jobs");
+        let (plan, error) = planner.plan_all();
+        (plan, error.map(|error| error.to_string()))
+    };
+    if filter_plan.stages.is_empty() && planner_message.is_some() {
+        planner_message = None;
+    }
+    if get_bool(matches, "list") {
+        print_list(&filter_plan)?;
+        return planner_message.map_or(Ok(()), |message| Err(CliError::Message(message)));
+    }
+    if get_bool(matches, "graph") {
+        draw_graph(&filter_plan)?;
+        return planner_message.map_or(Ok(()), |message| Err(CliError::Message(message)));
+    }
+
+    let event_name = if let Some(event) = &event_arg {
+        logger.debug(format!("Using first passed in arguments event: {event}"));
+        event.clone()
+    } else if events.len() == 1 && !events[0].is_empty() {
+        logger.debug(format!(
+            "Using the only detected workflow event: {}",
+            events[0]
+        ));
+        events[0].clone()
+    } else if detect_event && events.first().is_some_and(|event| !event.is_empty()) {
+        logger.debug(format!(
+            "Using first detected workflow event: {}",
+            events[0]
+        ));
+        events[0].clone()
+    } else {
+        logger.debug("Using default workflow event: push");
+        "push".to_owned()
+    };
+
+    let (mut plan, plan_error): (Plan, Option<String>) = if !job_id.is_empty() {
+        logger.debug(format!("Planning job: {job_id}"));
+        let (plan, error) = planner.plan_job(&job_id);
+        (plan, error.map(|error| error.to_string()))
+    } else {
+        logger.debug(format!("Planning jobs for event: {event_name}"));
+        let (plan, error) = planner.plan_event(&event_name);
+        (plan, error.map(|error| error.to_string()))
+    };
+    planner_message = plan_error;
+    if plan.stages.is_empty() {
+        planner_message = Some("Could not find any stages to run. View the valid jobs with `act --list`. Use `act --help` to find how to filter by Job ID/Workflow/Event Name".to_owned());
+    }
+    if plan.stages.is_empty() && planner_message.is_some() {
+        return Err(CliError::Message(planner_message.unwrap_or_default()));
+    }
+
+    let default_branch = string_arg(matches, "defaultbranch");
+
+    let platform_values = get_string_array(matches, "platform");
+    let platforms = if platform_values.is_empty() {
+        let home =
+            user_home_dir(PlatformOs::CURRENT, &|key| std::env::var(key).ok()).unwrap_or_default();
+        let config_home =
+            config_home_dir(PlatformOs::CURRENT, &home, &|key| std::env::var(key).ok());
+        let locations = config_locations(&home, Some(&config_home));
+        let platforms = default_image_survey(&locations[0], logger)?;
+        platforms_with_defaults(&platforms)
+    } else {
+        platforms_with_defaults(&platform_values)
+    };
+
+    let deprecation_warning = |name: &str, options: &str| {
+        logger.warn(format!(
+            "--{name} is deprecated and will be removed soon, please switch to cli: `--container-options \"{options}\"` or `.actrc`: `--container-options {options}`."
+        ));
+    };
+    if get_bool(matches, "privileged") {
+        deprecation_warning("privileged", "--privileged");
+    }
+    let userns = string_arg(matches, "userns");
+    if !userns.is_empty() {
+        deprecation_warning("userns", &format!("--userns={userns}"));
+    }
+    let cap_add = get_string_array(matches, "container-cap-add");
+    if !cap_add.is_empty() {
+        deprecation_warning("container-cap-add", &format!("--cap-add={cap_add:?}"));
+    }
+    let cap_drop = get_string_array(matches, "container-cap-drop");
+    if !cap_drop.is_empty() {
+        deprecation_warning("container-cap-drop", &format!("--cap-drop={cap_drop:?}"));
+    }
+
+    let force_pull = !get_bool(matches, "action-offline-mode") && get_bool(matches, "pull");
     let artifact_server_path = string_arg(matches, "artifact-server-path");
     let requested_artifact_addr = string_arg(matches, "artifact-server-addr");
     let explicit_artifact_addr =
@@ -292,34 +603,51 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         (addr, key)
     };
 
-    // Go's flag default falls back to the outbound address; `"<nil>"` is the
-    // CLI-surface placeholder when no outbound route exists, so pass an empty
-    // address to let the cache server report its own resolution error.
     let mut cache_server_addr = string_arg(matches, "cache-server-addr");
     if cache_server_addr == "<nil>" {
         cache_server_addr.clear();
     }
-    let cache_server_path = string_arg(matches, "cache-server-path");
-    let cache_server_external_url = string_arg(matches, "cache-server-external-url");
-    let cache_server_port = matches
-        .get_one::<u16>("cache-server-port")
-        .copied()
-        .unwrap_or(0);
-    let no_cache_server = get_bool(matches, "no-cache-server");
-
+    let token = inputs
+        .secrets
+        .get("GITHUB_TOKEN")
+        .cloned()
+        .unwrap_or_default();
+    let dryrun = get_bool(matches, "dryrun");
+    let quiet = get_bool(matches, "quiet");
+    let json = get_bool(matches, "json");
+    let verbose = get_bool(matches, "verbose");
+    let log_prefix_job_id = get_bool(matches, "log-prefix-job-id");
+    let insecure_secrets = get_bool(matches, "insecure-secrets");
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or_default();
+    let action_cache_dir = get_string(matches, "action-cache-path")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| defaults.action_cache_path.clone());
     let config = Config {
         actor: string_arg(matches, "actor"),
         workdir: workdir.to_string_lossy().into_owned(),
         event_name,
-        event_path,
-        default_branch: string_arg(matches, "defaultbranch"),
-        env: envs,
-        inputs,
-        secrets: secrets.clone(),
-        vars,
+        event_path: resolve_input_path(&workdir, &string_arg(matches, "eventpath"))
+            .to_string_lossy()
+            .into_owned(),
+        default_branch,
+        env: inputs.envs,
+        inputs: inputs.inputs,
+        secrets: inputs.secrets.clone(),
+        vars: inputs.vars,
         token,
         platforms,
         github_instance: string_arg(matches, "github-instance"),
+        replace_ghe_action_with_github_com: get_string_array(
+            matches,
+            "replace-ghe-action-with-github-com",
+        ),
+        replace_ghe_action_token_with_github_com: string_arg(
+            matches,
+            "replace-ghe-action-token-with-github-com",
+        ),
         remote_name: string_arg(matches, "remote-name"),
         log_output: !quiet,
         insecure_secrets,
@@ -330,7 +658,7 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         process_env,
         runtime: RuntimeEnvironment::from_process(now_unix),
         action_cache_dir,
-        masks: masks.clone(),
+        masks: MaskRegistry::new(),
         bind_workdir: get_bool(matches, "bind"),
         force_pull,
         reuse_containers: get_bool(matches, "reuse"),
@@ -338,9 +666,9 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         container_daemon_socket,
         container_network_mode: string_arg(matches, "network"),
         privileged: get_bool(matches, "privileged"),
-        userns_mode: string_arg(matches, "userns"),
-        container_cap_add: get_string_array(matches, "container-cap-add"),
-        container_cap_drop: get_string_array(matches, "container-cap-drop"),
+        userns_mode: userns,
+        container_cap_add: cap_add,
+        container_cap_drop: cap_drop,
         container_options: string_arg(matches, "container-options"),
         container_options_policy: string_arg(matches, "container-options-policy"),
         action_offline_mode: get_bool(matches, "action-offline-mode"),
@@ -358,39 +686,123 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         artifact_server_addr,
         artifact_server_port: string_arg(matches, "artifact-server-port"),
         artifact_server_auth_key,
-        cache_server_path,
-        cache_server_external_url,
+        cache_server_path: string_arg(matches, "cache-server-path"),
+        cache_server_external_url: string_arg(matches, "cache-server-external-url"),
         cache_server_addr,
-        cache_server_port,
-        no_cache_server,
+        cache_server_port: matches
+            .get_one::<u16>("cache-server-port")
+            .copied()
+            .unwrap_or(0),
+        no_cache_server: get_bool(matches, "no-cache-server"),
     };
     let secret_values: Vec<String> = if insecure_secrets {
         Vec::new()
     } else {
-        secrets.values().cloned().collect()
+        inputs.secrets.values().cloned().collect()
     };
     let sink = Arc::new(CliEventSink {
         json,
         verbose,
         log_prefix_job_id,
         secrets: secret_values,
-        masks: masks.clone(),
+        masks: config.masks.clone(),
         insecure_secrets,
+        colored: job_is_colored(),
+        logger: logger.clone(),
+        colors: Mutex::new(HashMap::new()),
+        next_color: AtomicU32::new(0),
     });
-    let mut runner = Runner::new(config).map_err(|error| error.to_string())?;
-    if let Some(container_runtime) = container_runtime {
-        runner = runner.with_container_runtime(container_runtime);
-    }
+    let runner = Runner::new(config).map_err(|error| error.to_string())?;
+    let runner = match container_runtime {
+        Some(runtime) => runner.with_container_runtime(runtime),
+        None => runner,
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
+    if get_bool(matches, "watch") {
+        let runner = Arc::new(runner);
+        let sink = Arc::clone(&sink);
+        let template = plan.clone();
+        let result = runtime.block_on(watch_and_run(
+            logger,
+            CancellationToken::new(),
+            move |token| {
+                let runner = Arc::clone(&runner);
+                let sink = Arc::clone(&sink);
+                let mut attempt = template.clone();
+                async move {
+                    runner
+                        .run_plan_with_cancellation(&mut attempt, sink, token)
+                        .await
+                        .map_err(|error| CliError::Message(error.to_string()))
+                }
+            },
+        ));
+        return match result {
+            Err(error) => Err(error),
+            Ok(()) => planner_message.map_or(Ok(()), |message| Err(CliError::Message(message))),
+        };
+    }
     let result = runtime.block_on(runner.run_plan(&mut plan, sink));
     match result {
-        Err(error) => Err(error.to_string()),
-        Ok(()) => match planner_message {
-            Some(message) => Err(message),
-            None => Ok(()),
-        },
+        Err(error) => Err(CliError::Message(error.to_string())),
+        Ok(()) => planner_message.map_or(Ok(()), |message| Err(CliError::Message(message))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{go_io_error, socket_error_message};
+    use act_container::ContainerError;
+    use std::path::Path;
+
+    #[test]
+    fn invalid_argument_socket_message_has_no_prefix() {
+        let error =
+            ContainerError::invalid_argument("no DOCKER_HOST and an invalid container socket ''");
+        assert_eq!(
+            socket_error_message(&error),
+            "no DOCKER_HOST and an invalid container socket ''"
+        );
+    }
+
+    #[test]
+    fn plan_has_service_containers_matches_go() {
+        use act_workflow::{WorkflowPlanner, parse_workflow};
+
+        let with_services = "name: x\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    services:\n      db:\n        image: postgres\n    steps:\n      - run: echo\n";
+        let mut workflow = parse_workflow(with_services, false).expect("workflow");
+        workflow.file = "x.yml".to_owned();
+        workflow.name = "x".to_owned();
+        let planner = WorkflowPlanner::new(vec![workflow]);
+        let (plan, _) = planner.plan_event("push");
+        assert!(super::plan_has_service_containers(&plan));
+
+        let without = "name: x\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+        let mut workflow = parse_workflow(without, false).expect("workflow");
+        workflow.file = "x.yml".to_owned();
+        workflow.name = "x".to_owned();
+        let planner = WorkflowPlanner::new(vec![workflow]);
+        let (plan, _) = planner.plan_event("push");
+        assert!(!super::plan_has_service_containers(&plan));
+        assert!(!super::plan_has_service_containers(
+            &act_workflow::planner::Plan::default()
+        ));
+    }
+
+    #[test]
+    fn missing_path_error_uses_go_style_prefix() {
+        let error = std::fs::metadata("definitely-missing-act-s14-file").expect_err("missing");
+        let text = go_io_error(Path::new("/tmp/definitely-missing"), &error);
+        if cfg!(windows) {
+            assert!(text.starts_with("GetFileAttributesEx "));
+        } else {
+            assert_eq!(
+                text,
+                "stat /tmp/definitely-missing: no such file or directory"
+            );
+        }
     }
 }
