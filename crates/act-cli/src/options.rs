@@ -244,7 +244,6 @@ pub(crate) fn list_options_json(defaults: &RuntimeDefaults) -> String {
 }
 
 /// Returns the value of an option as a single string, when present.
-#[cfg(test)]
 pub(crate) fn get_string(matches: &clap::ArgMatches, name: &str) -> Option<String> {
     matches.get_one::<String>(name).cloned()
 }
@@ -255,12 +254,16 @@ pub(crate) fn get_bool(matches: &clap::ArgMatches, name: &str) -> bool {
 }
 
 /// Returns all occurrences of a repeatable string option.
-#[cfg(test)]
 pub(crate) fn get_string_array(matches: &clap::ArgMatches, name: &str) -> Vec<String> {
     matches
         .get_many::<String>(name)
         .map(|values| values.cloned().collect())
         .unwrap_or_default()
+}
+
+/// Returns the value of an integer option, defaulting to `0`.
+pub(crate) fn get_int(matches: &clap::ArgMatches, name: &str) -> i64 {
+    matches.get_one::<i64>(name).copied().unwrap_or(0)
 }
 
 /// Returns the optional event positional argument.

@@ -1,0 +1,763 @@
+//! Plan-level orchestration of host-mode jobs.
+//!
+//! Mirrors `pkg/runner/runner.go` (`New`, `NewPlanExecutor`,
+//! `selectMatrixes`, `handleFailure`) and `pkg/runner/job_executor.go`
+//! (`newJobExecutor`, `setJobResult`, `setJobOutputs`) @9ae6f10 using
+//! async/await, `JoinSet`, and `Semaphore` instead of Go's executor chain.
+//! Container jobs, actions, and reusable workflows are deferred.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use act_core::logging::{EventSink, LogLevel, MatrixFields};
+use act_expr::Value;
+use act_workflow::RawValue;
+use act_workflow::model::Run as ModelRun;
+use act_workflow::planner::{Plan, Run as PlanRun};
+use act_workflow::workflow::Step;
+use serde_json::json;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::context::{Config, RunContext};
+use crate::error::RunnerError;
+use crate::host::HostEnvironment;
+use crate::log::RunLogger;
+use crate::step::{StepStage, matrix_value_to_json, run_step};
+
+/// Result of one job matrix member execution.
+#[derive(Debug, Clone)]
+struct JobExecution {
+    /// Aggregated job result recorded in the plan (`success`, `failure`,
+    /// `skipped`), or `None` when the job produced no result (empty steps or
+    /// unsupported platform).
+    result: Option<String>,
+    /// Interpolated job outputs to write back to the workflow, when the job
+    /// ran to completion.
+    outputs: Option<BTreeMap<String, String>>,
+}
+
+type StageOutcome = Result<(usize, Vec<(usize, JobExecution)>), RunnerError>;
+
+/// Prepared matrix member ready to execute.
+#[derive(Debug, Clone)]
+struct PreparedMember {
+    matrix: BTreeMap<String, Value>,
+    matrix_fields: MatrixFields,
+    name: String,
+    job_name: String,
+    full_name: String,
+}
+
+/// Prepared expansion of one planner `Run`.
+#[derive(Debug, Clone)]
+struct PreparedRun {
+    max_parallel: usize,
+    members: Vec<PreparedMember>,
+}
+
+/// Executes plans for a fixed runner configuration.
+#[derive(Debug, Clone)]
+pub struct Runner {
+    config: Config,
+    event_json: String,
+}
+
+impl Runner {
+    /// Creates a runner, loading event JSON from `Config::event_path` or
+    /// synthesizing `{"inputs": ...}` from `Config::inputs`.
+    ///
+    /// Mirrors `runnerImpl.configure` (`pkg/runner/runner.go:102-122
+    /// @9ae6f10`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunnerError::Message`] when the event path cannot be read.
+    pub fn new(config: Config) -> Result<Self, RunnerError> {
+        let mut event_json = "{}".to_owned();
+        if !config.event_path.is_empty() {
+            event_json = std::fs::read_to_string(&config.event_path).map_err(|error| {
+                RunnerError::Message {
+                    message: error.to_string(),
+                }
+            })?;
+        } else if !config.inputs.is_empty() {
+            event_json = json!({ "inputs": config.inputs }).to_string();
+        }
+        Ok(Self { config, event_json })
+    }
+
+    /// Returns the immutable runner configuration.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Executes every stage in `plan`, writing job results and outputs back
+    /// into the plan's workflow jobs.
+    ///
+    /// Mirrors `runnerImpl.NewPlanExecutor` (`pkg/runner/runner.go:125-235
+    /// @9ae6f10`): stages run sequentially, runs within a stage run
+    /// concurrently up to `Config::get_concurrent_jobs`, and matrix members
+    /// run concurrently up to the resolved `max-parallel`. After all stages a
+    /// failed job produces `Job '<run>' failed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns job setup/evaluation errors immediately, or the final failed
+    /// job error from `handleFailure`.
+    pub async fn run_plan(
+        &self,
+        plan: &mut Plan,
+        sink: Arc<dyn EventSink>,
+    ) -> Result<(), RunnerError> {
+        self.run_plan_with_cancellation(plan, sink, CancellationToken::new())
+            .await
+    }
+
+    /// Executes `plan` with an explicit cancellation token.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Runner::run_plan`].
+    pub async fn run_plan_with_cancellation(
+        &self,
+        plan: &mut Plan,
+        sink: Arc<dyn EventSink>,
+        cancellation: CancellationToken,
+    ) -> Result<(), RunnerError> {
+        let base_logger = RunLogger::new(Some(sink));
+        let prepared = self.prepare_plan(plan, &base_logger);
+        let concurrent_jobs = self.config.get_concurrent_jobs();
+        let event_json = self.event_json.clone();
+        let mut max_job_name_len = 0usize;
+
+        for stage_index in 0..plan.stages.len() {
+            let stage_prepared = &prepared[stage_index];
+            for prepared_run in stage_prepared {
+                for member in &prepared_run.members {
+                    if member.full_name.len() > max_job_name_len {
+                        max_job_name_len = member.full_name.len();
+                    }
+                }
+            }
+            let stage_semaphore = Arc::new(Semaphore::new(concurrent_jobs.max(1)));
+            let mut stage_set: JoinSet<StageOutcome> = JoinSet::new();
+            for (run_index, prepared_run) in stage_prepared.iter().cloned().enumerate() {
+                let plan_run = plan.stages[stage_index].runs[run_index].clone();
+                let semaphore = Arc::clone(&stage_semaphore);
+                let config = self.config.clone();
+                let base_logger = base_logger.clone();
+                let event_json = event_json.clone();
+                let token = cancellation.child_token();
+                stage_set.spawn(async move {
+                    let permit =
+                        semaphore
+                            .acquire_owned()
+                            .await
+                            .map_err(|error| RunnerError::Message {
+                                message: error.to_string(),
+                            })?;
+                    let matrix_semaphore =
+                        Arc::new(Semaphore::new(prepared_run.max_parallel.max(1)));
+                    let mut inner: JoinSet<(usize, Result<JobExecution, RunnerError>)> =
+                        JoinSet::new();
+                    for (member_index, member) in prepared_run.members.into_iter().enumerate() {
+                        let plan_run = plan_run.clone();
+                        let config = config.clone();
+                        let matrix_semaphore = Arc::clone(&matrix_semaphore);
+                        let base_logger = base_logger.clone();
+                        let event_json = event_json.clone();
+                        let token = token.child_token();
+                        inner.spawn(async move {
+                            let _matrix_permit = matrix_semaphore.acquire_owned().await;
+                            let mut rc =
+                                build_run_context(&config, &plan_run, &member.matrix, &event_json);
+                            rc.name.clone_from(&member.name);
+                            rc.job_name.clone_from(&member.job_name);
+                            let job_display =
+                                format!("{:<width$}", member.full_name, width = max_job_name_len);
+                            let logger = base_logger.with_job(
+                                job_display,
+                                plan_run.job_id.clone(),
+                                Some(member.matrix_fields.clone()),
+                                config.dryrun,
+                            );
+                            rc.init_expression_evaluator();
+                            let result = execute_job(rc, logger, token, &config, &event_json).await;
+                            (member_index, result)
+                        });
+                    }
+                    let mut results = Vec::new();
+                    while let Some(joined) = inner.join_next().await {
+                        match joined {
+                            Ok((index, result)) => results.push((index, result?)),
+                            Err(error) => {
+                                return Err(RunnerError::Message {
+                                    message: error.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    results.sort_by_key(|(index, _)| *index);
+                    drop(permit);
+                    Ok((run_index, results))
+                });
+            }
+            let mut stage_results: Vec<Option<Vec<(usize, JobExecution)>>> =
+                (0..stage_prepared.len()).map(|_| None).collect();
+            while let Some(joined) = stage_set.join_next().await {
+                match joined {
+                    Ok(Ok((run_index, results))) => {
+                        stage_results[run_index] = Some(results);
+                    }
+                    Ok(Err(error)) => return Err(error),
+                    Err(error) => {
+                        return Err(RunnerError::Message {
+                            message: error.to_string(),
+                        });
+                    }
+                }
+            }
+            for (run_index, results) in stage_results.into_iter().enumerate() {
+                let Some(results) = results else {
+                    continue;
+                };
+                let mut outcomes: Vec<JobExecution> =
+                    results.into_iter().map(|(_, outcome)| outcome).collect();
+                let mut any_failure = false;
+                let mut any_success = false;
+                let mut any_skipped = false;
+                for outcome in &outcomes {
+                    match outcome.result.as_deref() {
+                        Some("failure") => any_failure = true,
+                        Some("success") => any_success = true,
+                        Some("skipped") => any_skipped = true,
+                        _ => {}
+                    }
+                }
+                let aggregated = if any_failure {
+                    Some("failure".to_owned())
+                } else if any_skipped && !any_success {
+                    Some("skipped".to_owned())
+                } else if any_success {
+                    Some("success".to_owned())
+                } else {
+                    None
+                };
+                let outputs = outcomes
+                    .iter_mut()
+                    .rev()
+                    .find_map(|outcome| outcome.outputs.take());
+                apply_run_outcome(plan, stage_index, run_index, aggregated, outputs);
+            }
+        }
+        handle_failure(plan)
+    }
+
+    fn prepare_plan(&self, plan: &Plan, base_logger: &RunLogger) -> Vec<Vec<PreparedRun>> {
+        let mut prepared_stages = Vec::with_capacity(plan.stages.len());
+        for stage in &plan.stages {
+            let mut prepared_stage = Vec::with_capacity(stage.runs.len());
+            for run in &stage.runs {
+                let workflow_name = run.workflow.name.clone();
+                let mut job = run.job().map(|job| job.into_owned()).unwrap_or_default();
+                if job.strategy.is_some() {
+                    let strategy_rc =
+                        build_run_context(&self.config, run, &BTreeMap::new(), &self.event_json);
+                    let mut strategy_rc = strategy_rc;
+                    strategy_rc.init_expression_evaluator();
+                    let mut raw_matrix = job
+                        .strategy
+                        .as_ref()
+                        .map(|strategy| strategy.raw_matrix.clone())
+                        .unwrap_or(RawValue::Null);
+                    if let Some(evaluator) = strategy_rc.expr_eval.as_ref()
+                        && let Err(error) = evaluator.evaluate_yaml_node(&mut raw_matrix)
+                    {
+                        base_logger.emit(
+                            LogLevel::Error,
+                            format!("Error while evaluating matrix: {error}"),
+                        );
+                    }
+                    if let Some(strategy) = job.strategy.as_mut() {
+                        strategy.raw_matrix = raw_matrix;
+                    }
+                }
+                let raw_matrixes = match job.matrixes() {
+                    Ok(matrixes) => matrixes,
+                    Err(error) => {
+                        base_logger.emit(
+                            LogLevel::Error,
+                            format!("Error while get job's matrix: {error}"),
+                        );
+                        Vec::new()
+                    }
+                };
+                let selected = select_matrixes(&raw_matrixes, &self.config.matrix);
+                let mut max_parallel = job
+                    .strategy
+                    .as_ref()
+                    .map_or(4, |strategy| strategy.max_parallel);
+                if (selected.len() as i64) < max_parallel {
+                    max_parallel = selected.len() as i64;
+                }
+                let max_parallel = if max_parallel <= 0 {
+                    0
+                } else {
+                    max_parallel as usize
+                };
+                let mut members = Vec::with_capacity(selected.len());
+                for (index, raw_matrix) in selected.iter().enumerate() {
+                    let matrix: BTreeMap<String, Value> = raw_matrix
+                        .iter()
+                        .map(|(key, value)| (key.clone(), raw_value_to_value(value)))
+                        .collect();
+                    let matrix_fields: MatrixFields = matrix
+                        .iter()
+                        .map(|(key, value)| (key.clone(), matrix_value_to_json(value)))
+                        .collect();
+                    let mut rc = build_run_context(&self.config, run, &matrix, &self.event_json);
+                    rc.init_expression_evaluator();
+                    let mut name = rc.new_expression_evaluator().interpolate(&run.to_string());
+                    let job_name = name.clone();
+                    if selected.len() > 1 {
+                        name = format!("{}-{}", name, index + 1);
+                    }
+                    let full_name = if workflow_name.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{workflow_name}/{name}")
+                    };
+                    members.push(PreparedMember {
+                        matrix,
+                        matrix_fields,
+                        name,
+                        job_name,
+                        full_name,
+                    });
+                }
+                prepared_stage.push(PreparedRun {
+                    max_parallel,
+                    members,
+                });
+            }
+            prepared_stages.push(prepared_stage);
+        }
+        prepared_stages
+    }
+}
+
+impl Config {
+    /// Returns the maximum number of concurrent jobs.
+    ///
+    /// Mirrors `Config.GetConcurrentJobs` (`pkg/runner/runner.go:70-81
+    /// @9ae6f10`): explicit values `>= 1` win; otherwise the CPU count is
+    /// used with a floor of 1.
+    #[must_use]
+    pub fn get_concurrent_jobs(&self) -> usize {
+        if self.concurrent_jobs >= 1 {
+            return self.concurrent_jobs as usize;
+        }
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .max(1)
+    }
+}
+
+fn build_run_context(
+    config: &Config,
+    run: &PlanRun,
+    matrix: &BTreeMap<String, Value>,
+    event_json: &str,
+) -> RunContext {
+    let workflow = (*run.workflow).clone();
+    RunContext {
+        config: config.clone(),
+        run: Some(ModelRun {
+            job_id: run.job_id.clone(),
+            workflow,
+        }),
+        event_json: event_json.to_owned(),
+        matrix: matrix.clone(),
+        masks: config.masks.clone(),
+        ..RunContext::default()
+    }
+}
+
+// Writes a job's result and outputs into every planner `Run` that shares the
+// same workflow object. Go stores a single `*model.Run` pointer so mutations
+// from one stage are visible to later stages; Rust's `Arc<Workflow>` clones
+// would otherwise diverge.
+fn apply_run_outcome(
+    plan: &mut Plan,
+    stage_index: usize,
+    run_index: usize,
+    result: Option<String>,
+    outputs: Option<BTreeMap<String, String>>,
+) {
+    let job_id = plan.stages[stage_index].runs[run_index].job_id.clone();
+    let old_ptr = Arc::as_ptr(&plan.stages[stage_index].runs[run_index].workflow);
+    let mut workflow = (*plan.stages[stage_index].runs[run_index].workflow).clone();
+    if let Some(job) = workflow.jobs.get_mut(&job_id) {
+        if let Some(result) = result {
+            job.result = result;
+        }
+        if let Some(outputs) = outputs {
+            job.outputs = outputs;
+        }
+    }
+    let new_workflow = Arc::new(workflow);
+    for stage in &mut plan.stages {
+        for run in &mut stage.runs {
+            if Arc::as_ptr(&run.workflow) == old_ptr {
+                run.workflow = Arc::clone(&new_workflow);
+            }
+        }
+    }
+}
+
+fn raw_value_to_value(value: &RawValue) -> Value {
+    match value {
+        RawValue::Null => Value::Null,
+        RawValue::Bool(flag) => Value::Bool(*flag),
+        RawValue::Number(number) => {
+            if let Ok(int) = number.parse::<i64>() {
+                Value::Int(int)
+            } else if let Ok(float) = number.parse::<f64>() {
+                Value::Float(float)
+            } else {
+                Value::String(number.clone())
+            }
+        }
+        RawValue::String(text) => Value::String(text.clone()),
+        RawValue::Sequence(items) => Value::Array(items.iter().map(raw_value_to_value).collect()),
+        RawValue::Mapping(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), raw_value_to_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn go_fmt_raw_value(value: &RawValue) -> String {
+    match value {
+        RawValue::Null => "<nil>".to_owned(),
+        RawValue::Bool(flag) => flag.to_string(),
+        RawValue::Number(number) => number.clone(),
+        RawValue::String(text) => text.clone(),
+        RawValue::Sequence(items) => {
+            let parts: Vec<String> = items.iter().map(go_fmt_raw_value).collect();
+            format!("[{}]", parts.join(" "))
+        }
+        RawValue::Mapping(entries) => {
+            let mut sorted: BTreeMap<&str, &RawValue> = BTreeMap::new();
+            for (key, value) in entries {
+                sorted.insert(key.as_str(), value);
+            }
+            let parts: Vec<String> = sorted
+                .into_iter()
+                .map(|(key, value)| format!("{key}:{}", go_fmt_raw_value(value)))
+                .collect();
+            format!("map[{}]", parts.join(" "))
+        }
+    }
+}
+
+fn go_fmt_value(value: &Value) -> String {
+    match value {
+        Value::Null => "<nil>".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Int(number) => number.to_string(),
+        Value::Float(number) => format!("{number}"),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(go_fmt_value).collect();
+            format!("[{}]", parts.join(" "))
+        }
+        Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(key, value)| format!("{key}:{}", go_fmt_value(value)))
+                .collect();
+            format!("map[{}]", parts.join(" "))
+        }
+        Value::Struct { .. } | Value::Pointer { .. } => String::new(),
+    }
+}
+
+fn format_matrix_map(matrix: &BTreeMap<String, Value>) -> String {
+    let parts: Vec<String> = matrix
+        .iter()
+        .map(|(key, value)| format!("{key}:{}", go_fmt_value(value)))
+        .collect();
+    format!("map[{}]", parts.join(" "))
+}
+
+/// Filters matrix combinations by user matrix inclusions.
+///
+/// Mirrors `selectMatrixes` (`pkg/runner/runner.go:237-254 @9ae6f10`):
+/// for every dimension present in `target_matrix_values`, the original
+/// combination's value formatted with Go `%v` must be present in the allowed
+/// set; combinations with another value are dropped.
+#[must_use]
+pub fn select_matrixes(
+    original_matrixes: &[BTreeMap<String, RawValue>],
+    target_matrix_values: &BTreeMap<String, BTreeMap<String, bool>>,
+) -> Vec<BTreeMap<String, RawValue>> {
+    let mut matrixes = Vec::new();
+    for original in original_matrixes {
+        let mut keep = true;
+        for (key, value) in original {
+            if let Some(allowed) = target_matrix_values.get(key) {
+                let formatted = go_fmt_raw_value(value);
+                if !allowed.get(&formatted).copied().unwrap_or(false) {
+                    keep = false;
+                }
+            }
+        }
+        if keep {
+            matrixes.push(original.clone());
+        }
+    }
+    matrixes
+}
+
+fn handle_failure(plan: &Plan) -> Result<(), RunnerError> {
+    for stage in &plan.stages {
+        for run in &stage.runs {
+            if let Some(job) = run.job()
+                && job.result == "failure"
+            {
+                return Err(RunnerError::Message {
+                    message: format!("Job '{run}' failed"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn execute_job(
+    mut rc: RunContext,
+    logger: RunLogger,
+    cancellation: CancellationToken,
+    config: &Config,
+    event_json: &str,
+) -> Result<JobExecution, RunnerError> {
+    if rc.expr_eval.is_none() {
+        rc.init_expression_evaluator();
+    }
+    let enabled = rc.is_enabled()?;
+    if !enabled {
+        let job_result = rc
+            .run
+            .as_ref()
+            .and_then(|run| run.job().map(|job| job.result.clone()))
+            .unwrap_or_default();
+        if job_result == "skipped" {
+            if let Some(job) = rc.job() {
+                let extra = BTreeMap::from([("jobResult".to_owned(), json!("skipped"))]);
+                logger.emit_with_extra(
+                    LogLevel::Debug,
+                    format!("Skipping job '{}' due to '{}'", job.name, job.if_value()),
+                    extra,
+                );
+            }
+            return Ok(JobExecution {
+                result: Some("skipped".to_owned()),
+                outputs: None,
+            });
+        }
+        for platform_name in rc.runs_on_platform_names() {
+            logger.info(format!(
+                "\u{1f6a7}  Skipping unsupported platform -- Try running with `-P {platform_name}=...`"
+            ));
+        }
+        return Ok(JobExecution {
+            result: None,
+            outputs: None,
+        });
+    }
+
+    let run_label = rc
+        .run
+        .as_ref()
+        .map(|run| {
+            let name = run.job().map(|job| job.name.clone()).unwrap_or_default();
+            if name.is_empty() {
+                run.job_id.clone()
+            } else {
+                name
+            }
+        })
+        .unwrap_or_default();
+    let mut steps: Vec<Step> = rc.job().map(|job| job.steps.clone()).unwrap_or_default();
+    if steps.is_empty() {
+        logger.debug("No steps found");
+        return Ok(JobExecution {
+            result: None,
+            outputs: None,
+        });
+    }
+    for (index, step) in steps.iter_mut().enumerate() {
+        if step.id.is_empty() {
+            step.id = index.to_string();
+        }
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let has_run = !step.run.is_empty();
+        let has_uses = !step.uses.is_empty();
+        if has_run && has_uses {
+            return Err(RunnerError::Message {
+                message: format!(
+                    "Invalid run/uses syntax for job:{run_label} step:{}",
+                    step.display_name()
+                ),
+            });
+        }
+        if !has_run && !has_uses {
+            return Err(RunnerError::Message {
+                message: format!("invalid Step {index}: missing run or uses key"),
+            });
+        }
+    }
+
+    let setup_logger = logger.with_pseudo_step("--setup-job", "Set up job");
+    setup_logger.info("\u{2b50} Run Set up job");
+    let host = HostEnvironment::create(&config.action_cache_dir, &config.workdir)?;
+    host.prepare_job_files(event_json)?;
+    rc.host_env = Some(host);
+    {
+        let runner_values = rc
+            .host_env
+            .as_ref()
+            .map(HostEnvironment::runner_context)
+            .unwrap_or_default();
+        let env = rc.get_env();
+        for (key, value) in runner_values {
+            env.insert(format!("RUNNER_{}", key.to_uppercase()), value);
+        }
+        for (key, value) in &config.process_env {
+            if !env.contains_key(key) {
+                env.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    {
+        let extra = BTreeMap::from([("stepResult".to_owned(), json!("success"))]);
+        setup_logger.emit_with_extra(LogLevel::Info, "  \u{2705}  Success - Set up job", extra);
+    }
+
+    let mut job_error: Option<RunnerError> = None;
+    if rc.run.is_some() {
+        rc.init_expression_evaluator();
+        let evaluator = rc.new_expression_evaluator();
+        let _ = rc.get_env();
+        if let Some(env) = rc.env.as_mut() {
+            let keys: Vec<String> = env.keys().cloned().collect();
+            for key in keys {
+                if let Some(value) = env.get(&key).cloned() {
+                    env.insert(key, evaluator.interpolate(&value));
+                }
+            }
+        }
+    }
+    for step in &mut steps {
+        if let Err(error) = run_step(&mut rc, step, StepStage::Pre, &logger, &cancellation).await {
+            logger.error(error.to_string());
+            job_error.get_or_insert(error);
+        }
+    }
+    if !rc.matrix.is_empty() {
+        logger.info(format!(
+            "\u{1f9ea}  Matrix: {}",
+            format_matrix_map(&rc.matrix)
+        ));
+    }
+    for step in &mut steps {
+        match run_step(&mut rc, step, StepStage::Main, &logger, &cancellation).await {
+            Ok(()) => {
+                if cancellation.is_cancelled() && job_error.is_none() {
+                    let error = RunnerError::Message {
+                        message: "context canceled".to_owned(),
+                    };
+                    logger.error(error.to_string());
+                    job_error = Some(error);
+                }
+            }
+            Err(error) => {
+                logger.error(error.to_string());
+                job_error.get_or_insert(error);
+            }
+        }
+    }
+    for index in (0..steps.len()).rev() {
+        if let Err(error) = run_step(
+            &mut rc,
+            &mut steps[index],
+            StepStage::Post,
+            &logger,
+            &cancellation,
+        )
+        .await
+        {
+            logger.error(error.to_string());
+            job_error.get_or_insert(error);
+        }
+    }
+
+    let complete_logger = logger.with_pseudo_step("--complete-job", "Complete job");
+    complete_logger.info("\u{2b50} Run Complete job");
+    if config.auto_remove || job_error.is_none() {
+        logger.info(format!("Cleaning up container for job {}", rc.job_name));
+        if let Some(host) = &rc.host_env {
+            host.remove();
+        }
+    }
+    let job_outputs = rc.job().map(|job| job.outputs.clone()).unwrap_or_default();
+    let outputs = if job_outputs.is_empty() {
+        None
+    } else {
+        let evaluator = rc.new_expression_evaluator();
+        let mut interpolated = BTreeMap::new();
+        for (key, value) in job_outputs {
+            interpolated.insert(key, evaluator.interpolate(&value));
+        }
+        Some(interpolated)
+    };
+    {
+        let extra = BTreeMap::from([("stepResult".to_owned(), json!("success"))]);
+        complete_logger.emit_with_extra(
+            LogLevel::Info,
+            "  \u{2705}  Success - Complete job",
+            extra,
+        );
+    }
+    let mut job_result = if job_error.is_some() {
+        "failure".to_owned()
+    } else {
+        "success".to_owned()
+    };
+    let existing_result = rc.job().map(|job| job.result.clone()).unwrap_or_default();
+    if !rc.matrix.is_empty() && !existing_result.is_empty() {
+        job_result = existing_result;
+    }
+    if job_error.is_some() {
+        job_result = "failure".to_owned();
+    }
+    let message = if job_result == "success" {
+        "\u{1f3c1}  Job succeeded"
+    } else {
+        "\u{1f3c1}  Job failed"
+    };
+    let extra = BTreeMap::from([("jobResult".to_owned(), json!(job_result))]);
+    logger.emit_with_extra(LogLevel::Info, message, extra);
+    Ok(JobExecution {
+        result: Some(job_result),
+        outputs,
+    })
+}

@@ -49,4 +49,23 @@ pub enum RunnerError {
     /// initialized on the run context.
     #[error("expression evaluator is not initialized on RunContext")]
     MissingExpressionEvaluator,
+    /// A step `continue-on-error` expression failed to evaluate.
+    #[error(
+        "  \u{274c}  Error in continue-on-error-expression: \"continue-on-error: {value}\" ({message})"
+    )]
+    InvalidContinueOnError {
+        /// Source text of the `continue-on-error` value.
+        value: String,
+        /// Underlying error message.
+        message: String,
+    },
+    /// A step or plan execution error with Go-compatible message text.
+    #[error("{message}")]
+    Message {
+        /// Diagnostic text.
+        message: String,
+    },
+    /// An I/O operation failed while preparing or running a step.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }

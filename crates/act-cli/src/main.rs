@@ -10,15 +10,10 @@
 //! nothing depends on `act-cli`.
 
 mod actrc;
-// Formatters are exercised by unit tests now and wired into the run path in
-// the logging step.
-#[allow(dead_code)]
 mod format;
 mod options;
 mod options_table;
-// Workflow loading is exercised by unit tests now and wired into `--list`,
-// `--graph`, and execution commands in later steps.
-#[allow(dead_code)]
+mod run;
 mod workflow_loader;
 
 use std::process::ExitCode;
@@ -26,9 +21,7 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 
 use crate::actrc::load_args;
-use crate::options::{
-    RuntimeDefaults, build_command, flag_table, get_bool, get_event, list_options_json,
-};
+use crate::options::{RuntimeDefaults, build_command, flag_table, get_bool, list_options_json};
 
 /// Workspace version, kept in sync with `[workspace.package]` in the root
 /// manifest and the Go reference's `VERSION` file.
@@ -73,22 +66,19 @@ fn run(matches: &clap::ArgMatches, defaults: &RuntimeDefaults) -> ExitCode {
         println!("{}", list_options_json(defaults));
         return ExitCode::SUCCESS;
     }
-    let event = get_event(matches);
-    let requested = requested_operation(matches);
-    match requested {
-        Some(operation) => eprintln!(
+    if let Some(operation) = requested_operation(matches) {
+        eprintln!(
             "act: {operation} is not implemented yet in the Rust port (arguments parsed successfully)"
-        ),
-        None => match event {
-            Some(event) => eprintln!(
-                "act: running workflow for event {event:?} is not implemented yet in the Rust port (arguments parsed successfully)"
-            ),
-            None => eprintln!(
-                "act: running workflows is not implemented yet in the Rust port (arguments parsed successfully)"
-            ),
-        },
+        );
+        return ExitCode::from(1);
     }
-    ExitCode::from(1)
+    match run::execute(matches, defaults) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("Error: {message}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn requested_operation(matches: &clap::ArgMatches) -> Option<&'static str> {

@@ -17,6 +17,8 @@ use act_workflow::workflow::{Job, JobType, Step, runs_on_labels};
 use crate::auth::create_signed_authorization_token;
 use crate::error::RunnerError;
 use crate::expression::ExpressionEvaluator;
+use crate::host::HostEnvironment;
+use crate::log::MaskRegistry;
 use crate::sha256::{hex, sha256};
 
 pub use act_workflow::model::nested_map_lookup;
@@ -60,6 +62,29 @@ pub struct Config {
     pub artifact_server_port: String,
     /// HMAC key used to sign `ACTIONS_RUNTIME_TOKEN`.
     pub artifact_server_auth_key: Vec<u8>,
+    /// Path to the event JSON file (`EventPath`).
+    pub event_path: String,
+    /// Log raw step output at info level when true (`LogOutput`).
+    pub log_output: bool,
+    /// Disable secret masking in presentation (`InsecureSecrets`).
+    pub insecure_secrets: bool,
+    /// User matrix filters keyed by matrix dimension (`Matrix`).
+    pub matrix: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Maximum number of concurrent jobs; values below 1 use the CPU count
+    /// (`ConcurrentJobs`).
+    pub concurrent_jobs: i64,
+    /// Remove the host working directory even when the job fails (`AutoRemove`).
+    pub auto_remove: bool,
+    /// Disable container creation (`--dryrun`).
+    pub dryrun: bool,
+    /// Snapshot of the process environment injected by the composition root.
+    pub process_env: BTreeMap<String, String>,
+    /// Runtime overrides and clock for `ACTIONS_RUNTIME_*` variables.
+    pub runtime: RuntimeEnvironment,
+    /// Base directory for per-run host scratch directories (`ActionCacheDir`).
+    pub action_cache_dir: String,
+    /// Shared mask registry visible to the presentation formatter.
+    pub masks: MaskRegistry,
 }
 
 /// Process-level overrides read by `set_action_runtime_vars`.
@@ -135,6 +160,14 @@ pub struct RunContext {
     pub caller: Option<Box<RunContext>>,
     /// Whether the job/run was cancelled.
     pub cancelled: bool,
+    /// `::add-mask::` values shared with the log formatter.
+    pub masks: MaskRegistry,
+    /// Action state saved with `::save-state` keyed by step id.
+    pub intra_action_state: BTreeMap<String, BTreeMap<String, String>>,
+    /// Output remapping for composite/action steps.
+    pub output_mappings: BTreeMap<(String, String), (String, String)>,
+    /// Host-mode scratch environment for the current job.
+    pub host_env: Option<HostEnvironment>,
 }
 
 impl fmt::Display for RunContext {
@@ -512,6 +545,10 @@ impl RunContext {
         let graphql_override = self.config_env("GITHUB_GRAPHQL_URL");
         if !graphql_override.is_empty() {
             github.graphql_url = graphql_override;
+        }
+        if let Some(host) = &self.host_env {
+            github.event_path = format!("{}/workflow/event.json", host.act_path_string());
+            github.workspace = host.to_container_path(&self.config.workdir);
         }
         github
     }

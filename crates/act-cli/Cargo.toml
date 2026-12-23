@@ -11,11 +11,13 @@ path = "src/main.rs"
 
 [dependencies]
 act-core.workspace = true
+act-runner = { path = "../act-runner" }
 act-workflow.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true

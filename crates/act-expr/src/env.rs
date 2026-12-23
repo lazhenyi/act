@@ -257,7 +257,7 @@ pub struct JobRunStatus {
 /// filesystem implementation later, while tests use fixture or in-memory
 /// adapters. The walk order is part of the contract because file contents are
 /// concatenated in that order before hashing.
-pub trait HashFilesSource {
+pub trait HashFilesSource: Send + Sync {
     /// Visits every entry below `root` in Go `filepath.Walk` order:
     /// depth-first with each directory's entries sorted bytewise by name and
     /// directories reported before their descendants. The root directory
