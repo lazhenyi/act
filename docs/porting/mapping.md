@@ -450,3 +450,51 @@ PASS reusable-local-container (exit=0, 101 normalized lines)
 - `on.workflow_call.secrets` declarations are schema-validated by the shared schema asset but ignored at runtime, and `with` inputs are passed as Go's evaluated YAML values without extra required/type rejection; both mirror Go `WorkflowCall`/`setupWorkflowInputs`.
 - Terminal sanitization applies only to the non-colored text formatter (matching Go `jobLogFormatter`); JSON rendering is masked but not sanitized. ANSI colors and full CLI parity (including `--use-new-action-cache` legacy mode) remain for S14; the full 116-fixture sweep remains for S15.
 - Job-level `timeout-minutes`, `continue-on-error`, and `permissions` are parsed/validated but not enforced by Go's runner; Rust mirrors that. Step/action timeout, continue-on-error, cancellation, dryrun, reuse/rm, and file command/summary handling remain as implemented in S08-S11.
+
+## Step S13: Artifact and cache services (`act-artifacts`, runner/CLI wiring)
+
+### Go source to Rust mapping
+
+| Go (`9ae6f10`) | Rust | Notes |
+| --- | --- | --- |
+| `pkg/common/auth.go` | `act-artifacts/src/token.rs`; `act-runner/src/auth.rs` re-exports | HS256 `create_signed_authorization_token`/`validate_authorization_token`/`validate_token` moved so the artifact server validates tokens without a runner dependency; runner public API unchanged. |
+| `pkg/artifacts/server.go` (`uploads`, `downloads`, `requireRuntimeToken`, `Serve`, `NewAuthKey`, path helpers, os.Root FS) | `act-artifacts/src/artifact/{mod.rs,v3.rs}`, `crates/act-artifacts/src/fsroot.rs` | `cap-std` Dir capability root replaces `os.Root`; `ListenAddress`/`current_goos` in `mod.rs`; v3 routes and status/body semantics ported. |
+| `pkg/artifacts/artifacts_v4.go` + `artifact.pb.go` | `act-artifacts/src/artifact/v4.rs` | protojson wire: lowerCamelCase responses, snake_case+camelCase requests, int64 as strings, defaults omitted, unknown fields rejected; field numbers documented on request structs. No `protoc` needed. FNV-1a 32 ids, HMAC-SHA256 signed URLs (60 min, `UploadArtifact`/`DownloadArtifact` bypass bearer auth), signed URL host validation. |
+| `pkg/artifacts/bind.go` | `act-artifacts::listen_address` | Explicit addr wins; Linux non-service host network → `127.0.0.1`; other setups → outbound IP; fallback loopback. |
+| `pkg/artifactcache/{handler.go,model.go,storage.go}` | `act-artifacts/src/cache/{mod.rs,storage.rs}` | Same routes, status codes, JSON, key lowercasing/prefix matching, reserve/upload/commit/serve/clean, GC thresholds (5m incomplete, 7d unused, 30d old, 5m duplicate grace), random 32-hex URL token, `StartHandler`/`GetActualPort`/`ExternalURL`/`Close` semantics. Metadata stored in `<dir>/metadata.json` (atomic temp+rename) instead of bbolt; blob/temp layout matches Go. |
+| `cmd/root.go:682-751` (`Serve`/`StartHandler`/`prepareArtifactServer`/`planHasServiceContainers`) + `pkg/runner/run_context.go:1096-1167` | `act-runner/src/services.rs`, `crates/act-runner/src/runner.rs` (`run_plan_with_cancellation`), `crates/act-cli/src/run.rs` | Top-level plan starts artifact server when `--artifact-server-path` non-empty and cache server unless `--no-cache-server` or `ACTIONS_CACHE_URL` already set; injects `ACTIONS_CACHE_URL=<external>/`; stops both after success/failure/cancel. Artifact config generated in CLI (`new_auth_key`, plan-aware `listen_address`, explicit `--artifact-server-addr` detection); runtime URL/token/`ACTIONS_RESULTS_URL` env injection already in `context.rs` (`set_action_runtime_vars`). Dryrun starts neither service. |
+| CLI flags `artifact-server-*`, `cache-server-*`, `no-cache-server` (68-flag surface unchanged) | `crates/act-cli/src/run.rs` | All eight flags wired; `--version`/`--help`/`--list-options` and `scripts/compare-cli-surface.ps1` unchanged. |
+
+### Protocol/routes
+
+- Artifact v3 (bearer token, token run id must equal URL run id or v4 body run id; 401 missing/invalid, 403 other run): `POST/PATCH/GET /_apis/pipelines/workflows/{runId}/artifacts`, `PUT /upload/{runId}`, `GET /download/{container}`, `GET /artifact/{*path}`; gzip uploads stored with `.gz__` and served with `Content-Encoding: gzip`; `Content-Range` non-zero appends; traversal/absolute paths and `.`/`..` run ids rejected with 400.
+- Artifact v4 at `/twirp/github.actions.results.api.v1.ArtifactService`: `CreateArtifact`, `FinalizeArtifact`, `ListArtifacts`, `GetSignedArtifactURL`, `DeleteArtifact` (POST bearer), `UploadArtifact` (PUT signed, `comp=block|appendBlock|blocklist`), `DownloadArtifact` (GET signed); artifacts stored at `<base>/<run>/<name>/<name>.zip`; 404 missing download; 500 malformed JSON/unknown field.
+- Cache at `/{token}/_apis/artifactcache`: `GET /cache?keys=&version=`, `POST /caches`, `PATCH /caches/{id}` (`Content-Range bytes s-e/*`), `POST /caches/{id}`, `GET /artifacts/{id}` (with single-range support), `POST /clean`; 204 miss, 400 validation/already complete, 404 missing artifact, 500 size mismatch/storage error; 404 without token prefix.
+
+### Tests added (all source/oracle-derived; no `#[ignore]`, temp dirs, ephemeral ports)
+
+- `crates/act-artifacts` unit (23) + integration (16 artifact, 7 cache) = 46 new tests: token (3, incl. RFC 4231 HMAC vector), fsroot/query/path helpers, v4 signature/tamper/expiry/host, v3 flows/status codes/traversal/gzip/append/symlink escape/server shutdown, cache ported `handler_test.go` scenarios (miss 204, reserve/upload/commit/get/clean, duplicate reserve, bad ids/ranges, already complete, commit early 500, multi-key/exact/case-insensitive lookup), range download, storage symlink/round-trip/broken-size, GC cases ported from `TestHandler_gcCache`, metadata persistence, concurrent chunks/overlap.
+- `act-runner` unit (4): service start/shutdown + port release, dryrun no-start, default config no-start, env override/no-cache/invalid port.
+- Ported Go expectations spot-checked: auth tests (`NewAuthKey`, missing/empty/other-key tokens, other-run 403, signed URL tamper, v4 host validation, far-future expiry), `server_test.go` (prepare/upload/finalize/list/container/download paths, `.` relative path quirk, safeResolve/traversal), `bind_test.go` matrix, `handler_test.go` + `storage_test.go` (GC cases, symlink root, upload failure JSON error, bind address 127.0.0.1).
+
+### WSL E2E differential and container reachability (`act-verify`)
+
+Fixture: `docs/porting/fixtures/s13/` (`workflow.yml`, `run.sh`, `container-workflow.yml`, `run-container.sh`).
+
+```sh
+wsl -u root -- runuser -l act-verify -c "bash /mnt/c/Users/ZhenYi/Documents/Code/prepare/Action/docs/porting/fixtures/s13/run.sh"
+```
+
+Real output: `case=rust exit=0`, `case=go exit=0`, `ports_released=1` (both runs; Go starts on the same artifact port proving Rust released it), `key_lines_compared=28`, `ordered_log_lines_compared=8` (normalization strips ANSI/durations, Go-only `time=...` logrus lines and git-discovery warnings; JSON key values compared semantically compact; signed URL sig/expires and cache token/port normalized). Key results identical: `auth_no_token=401`, `auth_other_run=403`; v3 prep/list/container JSON, gzip upload download `gzip-artifact` with `Content-Encoding: gzip`; v4 create/finalize/list/filter/delete/download (`v4-zip-block-av4-zip-block-b`), missing signed download 404, `artifactId` `2400261884`, list after delete `['art','v4keep']`; cache reserve `{"cacheId":1}`, hit `e2e-key`/`hit`, download `hello cache`, clean 200, after-clean download, missing 204; `ACTIONS_RUNTIME_URL==ACTIONS_RESULTS_URL`, cache URL shape. After each run the script verifies persisted files (`artifacts/1/art/data.txt.gz__`, `artifacts/1/v4keep/v4keep.zip`, `artifacts/1/v4art` deleted, `cache/cache/01/1`, `cache/metadata.json` or Go `bolt.db`), closed artifact/cache ports, and cleans `/tmp/s13-e2e-*`.
+
+Container reachability: `run-container.sh` runs `alpine:3.20` with `--network host` (Go bind.go semantics bind the server to loopback on Linux host network) and proves the container reaches both services via busybox wget: artifact `POST /_apis/pipelines/workflows/1/artifacts` returns `{"fileContainerResourceUrl":"http://127.0.0.1:<port>/upload/1"}`, cache `GET .../cache?keys=none&version=v` succeeds; runner removes the job container. No WSL config/users modified; shared `alpine:3.20` image retained.
+
+### Known differences and deferred items (S13)
+
+- Cache metadata uses `<dir>/metadata.json` (JSON, atomic rename) instead of Go's `bolt.db`/bolthold; records/ids/API behavior/blob layout/GC match, and metadata is persisted across restarts (verified). Password/token prefix is per-process random hex like Go.
+- Cache `GET /artifacts/{id}` streams with `application/octet-stream` and supports single-range requests; Go `http.ServeContent` content sniffing, multipart ranges, and conditional requests are not fully replicated.
+- v4 responses use compact JSON (`{"ok":true,"artifactId":"..."}`) while Go protojson inserts a space after commas; JSON semantics are identical (E2E compares parsed JSON).
+- Signed URL `expires` uses chrono local time (`+0800 +08:00` on Windows) rather than Go's timezone abbreviation (`CST`); the value is an opaque signed query field and self-verifies; expiry window (60 min + 1 min grace) matches Go.
+- Artifact server startup/shutdown events are not emitted as LogEvents (Go logs `Start server on ...` via logrus); CLI service logs remain presentation-only in `act-cli`/runner events where already covered; dryrun intentionally starts neither service per S13 requirements (Go root.go starts them before setting dryrun).
+- Containers reach host services via Linux host-network loopback (as bind.go chooses): `--network host` works under rootless podman in WSL. Bridge-networked containers rely on the CLI's outbound-IP bind address plus host reachability; no special `host.containers.internal` injection is added beyond Go's behavior.
+- `--action-cache-path`/other S14 CLI operations remain unchanged; `--watch` and other unimplemented operations still report clearly without panicking.

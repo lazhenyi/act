@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 act-actions = { path = "../act-actions" }
+act-artifacts = { path = "../act-artifacts" }
 act-container = { path = "../act-container" }
 act-core = { workspace = true }
 act-expr = { path = "../act-expr" }

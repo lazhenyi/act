@@ -202,28 +202,6 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     hasher.finalize()
 }
 
-pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    // RFC 2104 with SHA-256 block size 64.
-    const BLOCK_SIZE: usize = 64;
-    let mut block_key = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let digest = sha256(key);
-        block_key[..digest.len()].copy_from_slice(&digest);
-    } else {
-        block_key[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    let inner_pad: Vec<u8> = block_key.iter().map(|byte| byte ^ 0x36).collect();
-    inner.update(&inner_pad);
-    inner.update(data);
-    let inner_digest = inner.finalize();
-    let mut outer = Sha256::new();
-    let outer_pad: Vec<u8> = block_key.iter().map(|byte| byte ^ 0x5c).collect();
-    outer.update(&outer_pad);
-    outer.update(&inner_digest);
-    outer.finalize()
-}
-
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -235,7 +213,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex, hmac_sha256, sha256};
+    use super::{hex, sha256};
 
     #[test]
     fn sha256_known_vectors() {
@@ -246,14 +224,6 @@ mod tests {
         assert_eq!(
             hex(&sha256(b"abc")),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn hmac_sha256_rfc4231_case_2() {
-        assert_eq!(
-            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
     }
 }

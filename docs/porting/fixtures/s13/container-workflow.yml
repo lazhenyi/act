@@ -1,0 +1,14 @@
+name: s13-container
+on: push
+jobs:
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - name: probe
+        shell: sh
+        run: |
+          echo "c_runtime=$(printf '%s' "$ACTIONS_RUNTIME_URL" | sed -E 's#http://127\.0\.0\.1:[0-9]+/#http://127.0.0.1:PORT/#')"
+          echo "c_cache_shape=$(case "$ACTIONS_CACHE_URL" in http://127.0.0.1:*/[0-9a-f]*) echo yes;; *) echo no;; esac)"
+          body=$(wget -q -O - --header="Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" --post-data="" "${ACTIONS_RUNTIME_URL%/}/_apis/pipelines/workflows/1/artifacts")
+          echo "c_artifact_prep=$body"
+          if wget -q -O /dev/null "${ACTIONS_CACHE_URL%/}/_apis/artifactcache/cache?keys=none&version=v"; then echo "c_cache_find=ok"; else echo "c_cache_find=fail"; fi

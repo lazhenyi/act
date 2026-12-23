@@ -22,10 +22,23 @@ use act_runner::{Config, MaskRegistry, Runner, RuntimeEnvironment};
 use act_workflow::PlannerError;
 use act_workflow::planner::Plan;
 use clap::ArgMatches;
+use clap::parser::ValueSource;
 
 use crate::format::{JsonFormatter, TextFormatter};
 use crate::options::{RuntimeDefaults, get_bool, get_event, get_int, get_string, get_string_array};
 use crate::workflow_loader::load_workflow_planner;
+
+/// Reports whether any planned job declares service containers.
+///
+/// Mirrors `planHasServiceContainers` (`cmd/root.go:732-751 @9ae6f10`).
+fn plan_has_service_containers(plan: &Plan) -> bool {
+    plan.stages.iter().any(|stage| {
+        stage
+            .runs
+            .iter()
+            .any(|run| run.job().is_some_and(|job| !job.services.is_empty()))
+    })
+}
 
 struct CliEventSink {
     json: bool,
@@ -258,6 +271,42 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         };
     let force_pull = !get_bool(matches, "action-offline-mode") && get_bool(matches, "pull");
 
+    // Mirrors prepareArtifactServer (cmd/root.go:719-730 @9ae6f10): an absent
+    // artifact path leaves the server unconfigured; otherwise a fresh auth key
+    // is generated and the bind address depends on the plan and network.
+    let artifact_server_path = string_arg(matches, "artifact-server-path");
+    let requested_artifact_addr = string_arg(matches, "artifact-server-addr");
+    let explicit_artifact_addr =
+        matches.value_source("artifact-server-addr") == Some(ValueSource::CommandLine);
+    let (artifact_server_addr, artifact_server_auth_key) = if artifact_server_path.is_empty() {
+        (requested_artifact_addr, Vec::new())
+    } else {
+        let key = act_artifacts::new_auth_key().map_err(|error| error.to_string())?;
+        let addr = act_artifacts::listen_address(
+            act_artifacts::current_goos(),
+            &string_arg(matches, "network"),
+            plan_has_service_containers(&plan),
+            &requested_artifact_addr,
+            explicit_artifact_addr,
+        );
+        (addr, key)
+    };
+
+    // Go's flag default falls back to the outbound address; `"<nil>"` is the
+    // CLI-surface placeholder when no outbound route exists, so pass an empty
+    // address to let the cache server report its own resolution error.
+    let mut cache_server_addr = string_arg(matches, "cache-server-addr");
+    if cache_server_addr == "<nil>" {
+        cache_server_addr.clear();
+    }
+    let cache_server_path = string_arg(matches, "cache-server-path");
+    let cache_server_external_url = string_arg(matches, "cache-server-external-url");
+    let cache_server_port = matches
+        .get_one::<u16>("cache-server-port")
+        .copied()
+        .unwrap_or(0);
+    let no_cache_server = get_bool(matches, "no-cache-server");
+
     let config = Config {
         actor: string_arg(matches, "actor"),
         workdir: workdir.to_string_lossy().into_owned(),
@@ -305,7 +354,15 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
                 (key.to_owned(), value.to_owned())
             })
             .collect(),
-        ..Config::default()
+        artifact_server_path,
+        artifact_server_addr,
+        artifact_server_port: string_arg(matches, "artifact-server-port"),
+        artifact_server_auth_key,
+        cache_server_path,
+        cache_server_external_url,
+        cache_server_addr,
+        cache_server_port,
+        no_cache_server,
     };
     let secret_values: Vec<String> = if insecure_secrets {
         Vec::new()

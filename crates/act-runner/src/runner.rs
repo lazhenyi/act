@@ -192,8 +192,22 @@ impl Runner {
         sink: Arc<dyn EventSink>,
         cancellation: CancellationToken,
     ) -> Result<(), RunnerError> {
-        self.run_plan_inner(plan, RunLogger::new(Some(sink)), cancellation, None)
-            .await
+        let (services, cache_url) = crate::services::RunningServices::start(&self.config).await?;
+        let logger = RunLogger::new(Some(sink));
+        let result = if let Some(cache_url) = cache_url {
+            let mut effective = self.clone();
+            effective
+                .config
+                .env
+                .insert("ACTIONS_CACHE_URL".to_owned(), cache_url);
+            effective
+                .run_plan_inner(plan, logger, cancellation, None)
+                .await
+        } else {
+            self.run_plan_inner(plan, logger, cancellation, None).await
+        };
+        services.shutdown().await;
+        result
     }
 
     /// Runs `plan` with an optional calling context for reusable workflows.

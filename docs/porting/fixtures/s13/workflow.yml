@@ -1,0 +1,83 @@
+name: s13-artifacts-cache
+on: push
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: exercise
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="${ACTIONS_RUNTIME_URL%/}"
+          CACHE="${ACTIONS_CACHE_URL%/}"
+          RUN="$GITHUB_RUN_ID"
+          AUTH="Authorization: Bearer $ACTIONS_RUNTIME_TOKEN"
+          jget() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+
+          echo "KEY env_runtime_eq_results=$([ "$ACTIONS_RUNTIME_URL" = "$ACTIONS_RESULTS_URL" ] && echo yes || echo no)"
+          echo "KEY env_runtime_shape=$(python3 -c "import os; u=os.environ['ACTIONS_RUNTIME_URL']; print('yes' if u.startswith('http://') and u.endswith('/') else 'no')")"
+          echo "KEY env_token_nonempty=$([ -n "$ACTIONS_RUNTIME_TOKEN" ] && echo yes || echo no)"
+          echo "KEY env_cache_shape=$(python3 -c "import os; u=os.environ['ACTIONS_CACHE_URL']; print('yes' if u.startswith('http://') and u.endswith('/') else 'no')")"
+          echo "KEY env_cache_port=$(python3 -c "import os,urllib.parse; print(urllib.parse.urlparse(os.environ['ACTIONS_CACHE_URL']).port)")"
+
+          echo "KEY auth_no_token=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/_apis/pipelines/workflows/$RUN/artifacts")"
+          echo "KEY auth_other_run=$(curl -s -o /dev/null -w '%{http_code}' -H "$AUTH" "$BASE/_apis/pipelines/workflows/$((RUN + 1))/artifacts")"
+
+          prep=$(curl -sSf -X POST -H "$AUTH" "$BASE/_apis/pipelines/workflows/$RUN/artifacts")
+          echo "KEY v3_prep=$prep"
+          upload_url=$(printf '%s' "$prep" | jget 'd["fileContainerResourceUrl"]')
+          curl -sSf -X PUT -H "$AUTH" -H "Content-Encoding: gzip" --data-binary 'gzip-artifact' "$upload_url?itemPath=art/data.txt" >/dev/null
+          list=$(curl -sSf -H "$AUTH" "$BASE/_apis/pipelines/workflows/$RUN/artifacts")
+          echo "KEY v3_list=$list"
+          cont=$(curl -sSf -H "$AUTH" "$BASE/download/$RUN?itemPath=art")
+          echo "KEY v3_container=$cont"
+          loc=$(printf '%s' "$cont" | jget 'd["value"][0]["contentLocation"]')
+          curl -sSf -H "$AUTH" -D "$GITHUB_WORKSPACE/hdr.txt" "$loc" -o "$GITHUB_WORKSPACE/dl.bin"
+          echo "KEY v3_gzip_header=$(grep -qi '^content-encoding: gzip' "$GITHUB_WORKSPACE/hdr.txt" && echo yes || echo no)"
+          echo "KEY v3_download=$(cat "$GITHUB_WORKSPACE/dl.bin")"
+
+          V4="$BASE/twirp/github.actions.results.api.v1.ArtifactService"
+          create=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflowRunBackendId\":\"$RUN\",\"workflowJobRunBackendId\":\"$RUN\",\"name\":\"v4art\",\"version\":4}" "$V4/CreateArtifact")
+          echo "KEY v4_create_ok=$(printf '%s' "$create" | jget 'd["ok"]')"
+          upload=$(printf '%s' "$create" | jget 'd["signedUploadUrl"]')
+          echo "KEY v4_upload_has_sig=$(python3 -c "import sys; print('yes' if 'sig=' in sys.argv[1] and 'taskID=' in sys.argv[1] else 'no')" "$upload")"
+          curl -sSf -o /dev/null -X PUT --data-binary 'v4-zip-block-a' "$upload&comp=block"
+          curl -sSf -o /dev/null -X PUT --data-binary 'v4-zip-block-b' "$upload&comp=appendBlock"
+          curl -sSf -o /dev/null -X PUT --data-binary 'ignored' "$upload&comp=blocklist"
+          final=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflowRunBackendId\":\"$RUN\",\"name\":\"v4art\"}" "$V4/FinalizeArtifact")
+          echo "KEY v4_finalize=$final"
+          create2=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflow_run_backend_id\":\"$RUN\",\"workflow_job_run_backend_id\":\"$RUN\",\"name\":\"v4keep\",\"version\":4}" "$V4/CreateArtifact")
+          upload2=$(printf '%s' "$create2" | jget 'd["signedUploadUrl"]')
+          curl -sSf -o /dev/null -X PUT --data-binary 'keep-data' "$upload2&comp=block"
+          list4=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflowRunBackendId\":\"$RUN\"}" "$V4/ListArtifacts")
+          echo "KEY v4_list=$(printf '%s' "$list4" | python3 -c 'import sys,json; d=json.load(sys.stdin); print([(a["name"], a["databaseId"], a.get("workflowRunBackendId"), a.get("workflowJobRunBackendId")) for a in d.get("artifacts", [])])')"
+          echo "KEY v4_list_size_types=$(printf '%s' "$list4" | python3 -c 'import sys,json; d=json.load(sys.stdin); print([(a["name"], isinstance(a.get("size"), str), "createdAt" in a) for a in d.get("artifacts", [])])')"
+          filtered=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflowRunBackendId\":\"$RUN\",\"nameFilter\":\"v4art\"}" "$V4/ListArtifacts")
+          echo "KEY v4_filtered=$(printf '%s' "$filtered" | jget '[a["name"] for a in d.get("artifacts", [])]')"
+          signed=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflow_run_backend_id\":\"$RUN\",\"name\":\"v4art\"}" "$V4/GetSignedArtifactURL")
+          download_url=$(printf '%s' "$signed" | jget 'd["signedUrl"]')
+          echo "KEY v4_download=$(curl -sSf "$download_url")"
+          missing_signed=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflowRunBackendId\":\"$RUN\",\"name\":\"missing\"}" "$V4/GetSignedArtifactURL")
+          missing_url=$(printf '%s' "$missing_signed" | jget 'd["signedUrl"]')
+          echo "KEY v4_missing_status=$(curl -s -o /dev/null -w '%{http_code}' "$missing_url")"
+          deleted=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflowRunBackendId\":\"$RUN\",\"name\":\"v4art\"}" "$V4/DeleteArtifact")
+          echo "KEY v4_delete=$deleted"
+          list4b=$(curl -sSf -X POST -H "$AUTH" -H "Content-Type: application/json" --data "{\"workflowRunBackendId\":\"$RUN\"}" "$V4/ListArtifacts")
+          echo "KEY v4_list_after_delete=$(printf '%s' "$list4b" | jget '[a["name"] for a in d.get("artifacts", [])]')"
+
+          CV="c19da02a2bd7e77277f1ac29ab45c09b7d46a4ee758284e26bb3045ad11d9d20"
+          APIC="$CACHE/_apis/artifactcache"
+          res=$(curl -sSf -X POST -H "Content-Type: application/json" --data "{\"key\":\"E2E-KEY\",\"version\":\"$CV\",\"cacheSize\":11}" "$APIC/caches")
+          echo "KEY cache_reserve=$res"
+          id=$(printf '%s' "$res" | jget 'd["cacheId"]')
+          curl -sSf -X PATCH -H "Content-Range: bytes 0-5/*" --data-binary 'hello ' "$APIC/caches/$id" >/dev/null
+          curl -sSf -X PATCH -H "Content-Range: bytes 6-10/*" --data-binary 'cache' "$APIC/caches/$id" >/dev/null
+          curl -sSf -X POST "$APIC/caches/$id" >/dev/null
+          hit=$(curl -sSf "$APIC/cache?keys=e2e-key&version=$CV")
+          echo "KEY cache_hit_result=$(printf '%s' "$hit" | jget 'd["result"]')"
+          echo "KEY cache_hit_key=$(printf '%s' "$hit" | jget 'd["cacheKey"]')"
+          archive=$(printf '%s' "$hit" | jget 'd["archiveLocation"]')
+          echo "KEY cache_download=$(curl -sSf "$archive")"
+          echo "KEY cache_clean=$(curl -sSf -o /dev/null -w '%{http_code}' -X POST "$APIC/clean")"
+          echo "KEY cache_after_clean=$(curl -sSf "$archive")"
+          echo "KEY cache_missing=$(curl -s -o /dev/null -w '%{http_code}' "$APIC/cache?keys=absent&version=$CV")"

@@ -63,6 +63,19 @@ pub struct Config {
     pub artifact_server_port: String,
     /// HMAC key used to sign `ACTIONS_RUNTIME_TOKEN`.
     pub artifact_server_auth_key: Vec<u8>,
+    /// Directory where the cache server stores caches (`CacheServerPath`);
+    /// empty uses the user home default when the cache server is configured.
+    pub cache_server_path: String,
+    /// External base URL advertised by the cache server
+    /// (`CacheServerExternalURL`).
+    pub cache_server_external_url: String,
+    /// Address the cache server binds and advertises (`CacheServerAddr`).
+    pub cache_server_addr: String,
+    /// Port the cache server binds; `0` selects an ephemeral port
+    /// (`CacheServerPort`).
+    pub cache_server_port: u16,
+    /// Disable the cache server (`NoCacheServer`).
+    pub no_cache_server: bool,
     /// Path to the event JSON file (`EventPath`).
     pub event_path: String,
     /// Log raw step output at info level when true (`LogOutput`).

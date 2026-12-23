@@ -34,6 +34,7 @@ pub mod host;
 pub mod log;
 mod reusable;
 pub mod runner;
+mod services;
 mod sha256;
 pub mod step;
 
