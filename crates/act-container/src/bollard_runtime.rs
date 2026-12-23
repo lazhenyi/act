@@ -20,11 +20,11 @@ use bollard::models::{
     NetworkingConfig, PortBinding as BollardPortBinding, SystemVersion,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions,
-    InspectContainerOptions, InspectImageOptions, InspectNetworkOptions, ListContainersOptions,
-    ListNetworksOptions, ListVolumesOptions, LogsOptions, RemoveContainerOptions,
-    RemoveImageOptions, RemoveVolumeOptions, StartContainerOptions, UploadToContainerOptions,
-    WaitContainerOptions,
+    BuildImageOptionsBuilder, CreateContainerOptions, CreateImageOptions,
+    DownloadFromContainerOptions, InspectContainerOptions, InspectImageOptions,
+    InspectNetworkOptions, ListContainersOptions, ListNetworksOptions, ListVolumesOptions,
+    LogsOptions, RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
+    StartContainerOptions, UploadToContainerOptions, WaitContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -34,10 +34,10 @@ use crate::image::{clean_image, is_unsupported_image_inspect_platform, load_dock
 use crate::runtime::ContainerRuntime;
 use crate::socket::{COMMON_SOCKET_LOCATIONS, get_socket_and_host};
 use crate::types::{
-    ContainerId, ContainerInfo, ContainerSpec, ContainerSummary as DomainContainerSummary,
-    DaemonInfo, ExecRequest, ExitCode, Health, ImageInfo, ImageRef, LogSinkRef, LogStream,
-    LogsRequest, Mount, NetworkName, Platform, PullImageRequest, RemoveContainerRequest,
-    VolumeName,
+    BuildImageRequest, ContainerId, ContainerInfo, ContainerSpec,
+    ContainerSummary as DomainContainerSummary, DaemonInfo, ExecRequest, ExitCode, Health,
+    ImageInfo, ImageRef, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName, Platform,
+    PullImageRequest, RemoveContainerRequest, VolumeName,
 };
 
 /// Docker API version pinned for compatibility with Docker 25+ and Podman 5.
@@ -531,6 +531,34 @@ impl ContainerRuntime for BollardRuntime {
             .await
             .map_err(|err| map_error("remove image", "image", image.as_str(), err))?;
         Ok(true)
+    }
+
+    async fn build_image(&self, request: &BuildImageRequest) -> Result<(), ContainerError> {
+        let platform_text = request.platform.as_ref().map(ToString::to_string);
+        let mut builder = BuildImageOptionsBuilder::default();
+        builder = builder
+            .dockerfile(request.dockerfile.as_str())
+            .t(request.tag.as_str())
+            .rm(true);
+        if let Some(platform) = platform_text.as_deref() {
+            builder = builder.platform(platform);
+        }
+        let options = builder.build();
+        let credentials = credentials_for(request.auth.as_ref())
+            .map(|credentials| HashMap::from([(String::new(), credentials)]));
+        let body = bollard::body_full(bytes::Bytes::from(request.context.clone()));
+        let mut stream = self.docker.build_image(options, credentials, Some(body));
+        while let Some(item) = stream.next().await {
+            let info =
+                item.map_err(|err| map_error("build image", "image", request.tag.as_str(), err))?;
+            if let Some(detail) = info.error_detail {
+                return Err(ContainerError::Daemon {
+                    operation: "build image",
+                    message: detail.message.unwrap_or_default(),
+                });
+            }
+        }
+        Ok(())
     }
 
     async fn create_container(&self, spec: &ContainerSpec) -> Result<ContainerId, ContainerError> {

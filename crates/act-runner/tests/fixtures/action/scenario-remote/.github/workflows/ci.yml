@@ -1,0 +1,20 @@
+name: remote-action-e2e
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - id: direct
+        uses: nektos/act-test-actions/composite-js-pre-with-defaults/js@main
+        with:
+          pre: true
+          in: direct-input
+      - id: composite
+        uses: nektos/act-test-actions/composite-js-pre-with-defaults@main
+        with:
+          in: composite-input
+      - id: report
+        run: echo remote-action-done

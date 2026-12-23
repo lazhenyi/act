@@ -1,0 +1,12 @@
+name: js-action
+description: local javascript action fixture
+inputs:
+  greeting:
+    default: js-default
+runs:
+  using: node20
+  main: index.js
+  pre: pre.js
+  post: post.js
+  pre-if: always()
+  post-if: always()

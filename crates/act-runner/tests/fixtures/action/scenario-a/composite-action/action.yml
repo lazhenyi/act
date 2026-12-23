@@ -1,0 +1,20 @@
+name: composite-action
+description: composite action fixture
+inputs:
+  who:
+    default: nobody
+outputs:
+  upstream:
+    value: ${{ steps.nested.outputs.result }}-${{ steps.call.outputs.value }}
+runs:
+  using: composite
+  steps:
+    - id: nested
+      uses: ./local-action
+      with:
+        greeting: nested
+    - id: call
+      run: |
+        echo "composite-who=$INPUT_WHO expr=${{ inputs.who }}"
+        echo "value=${{ inputs.who }}!" >> "$GITHUB_OUTPUT"
+      shell: sh

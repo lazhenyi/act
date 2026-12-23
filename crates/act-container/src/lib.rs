@@ -24,8 +24,8 @@ pub use bollard_runtime::{BollardRuntime, DEFAULT_TIMEOUT};
 pub use error::ContainerError;
 pub use runtime::{ContainerRuntime, EnsureImageRequest};
 pub use types::{
-    CancellationToken, ContainerId, ContainerInfo, ContainerName, ContainerPath, ContainerSpec,
-    ContainerSummary, DaemonInfo, ExecRequest, ExitCode, FileEntry, Health, ImageInfo, ImageRef,
-    LogSink, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName, Platform, PortBinding,
-    PullImageRequest, RegistryAuth, RemoveContainerRequest, VolumeName, log_sink,
+    BuildImageRequest, CancellationToken, ContainerId, ContainerInfo, ContainerName, ContainerPath,
+    ContainerSpec, ContainerSummary, DaemonInfo, ExecRequest, ExitCode, FileEntry, Health,
+    ImageInfo, ImageRef, LogSink, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName, Platform,
+    PortBinding, PullImageRequest, RegistryAuth, RemoveContainerRequest, VolumeName, log_sink,
 };

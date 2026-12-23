@@ -16,9 +16,11 @@
 //! orchestration, and structured event logging. S10 adds container jobs and
 //! service containers through `act-container`: platform to image mapping,
 //! workspace bind/mount setup, container run steps, and cleanup.
-//! JavaScript/docker actions, reusable workflows, and artifact services
-//! remain for later steps.
+//! S11 adds local, composite, JavaScript, Docker, and remote action steps
+//! through `act-actions` and `action.rs`. Reusable workflows and artifact
+//! services remain for later steps.
 
+mod action;
 pub mod auth;
 pub mod commands;
 pub mod container;

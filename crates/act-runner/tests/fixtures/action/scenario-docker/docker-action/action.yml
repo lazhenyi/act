@@ -1,0 +1,10 @@
+name: docker-action
+description: local docker action fixture
+inputs:
+  greeting:
+    default: hi
+runs:
+  using: docker
+  image: Dockerfile
+  entrypoint: /entrypoint.sh
+  post-entrypoint: /post.sh

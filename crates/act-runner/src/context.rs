@@ -115,6 +115,17 @@ pub struct Config {
     /// Policy for workflow container options: `auto`, `restrict`, or `allow`
     /// (`ContainerOptionsPolicy`).
     pub container_options_policy: String,
+    /// Use cached action content without refetching when possible
+    /// (`ActionOfflineMode`).
+    pub action_offline_mode: bool,
+    /// Rebuild local Dockerfile action images (`ForceRebuild`).
+    pub force_rebuild: bool,
+    /// Apply `.gitignore` rules when copying directories (`UseGitIgnore`).
+    pub use_gitignore: bool,
+    /// Run `actions/checkout` instead of copying local files (`NoSkipCheckout`).
+    pub no_skip_checkout: bool,
+    /// Map of local repository overrides (`LocalRepositories`).
+    pub local_repositories: BTreeMap<String, String>,
 }
 
 /// Process-level overrides read by `set_action_runtime_vars`.
@@ -201,6 +212,14 @@ pub struct RunContext {
     pub host_env: Option<HostEnvironment>,
     /// Container-mode job/services environment for the current job.
     pub container_env: Option<ContainerEnvironment>,
+    /// Cached full path of the `node` executable for JavaScript actions
+    /// (`nodeToolFullPath` in Go).
+    pub node_tool_full_path: String,
+    /// Step-id chain of enclosing composite actions, outermost first.
+    pub composite_ancestors: Vec<String>,
+    /// Container runtime shared with the job, used by docker steps/actions in
+    /// host jobs and by step containers.
+    pub container_runtime: Option<std::sync::Arc<dyn act_container::ContainerRuntime>>,
 }
 
 impl fmt::Display for RunContext {
@@ -223,6 +242,17 @@ impl fmt::Display for RunContext {
 }
 
 impl RunContext {
+    /// Builds the script basename for `step_id`, applying Go's composite
+    /// `getScriptName` prefix chain (`pkg/runner/step_run.go:88-94 @9ae6f10`).
+    #[must_use]
+    pub fn composite_script_name(&self, step_id: &str) -> String {
+        let mut name = step_id.to_owned();
+        for ancestor in self.composite_ancestors.iter().rev() {
+            name = format!("{ancestor}-composite-{name}");
+        }
+        name
+    }
+
     /// Returns the current job, if the run and job id are set.
     #[must_use]
     pub fn job(&self) -> Option<&Job> {

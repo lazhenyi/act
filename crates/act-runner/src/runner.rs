@@ -5,7 +5,8 @@
 //! (`newJobExecutor`, `setJobResult`, `setJobOutputs`) @9ae6f10 using
 //! async/await, `JoinSet`, and `Semaphore` instead of Go's executor chain.
 //! Container jobs and service containers are wired through
-//! [`crate::container`]; actions and reusable workflows are deferred.
+//! [`crate::container`]; action steps through `action.rs` and `act-actions`.
+//! Reusable workflows remain deferred.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,12 +23,13 @@ use serde_json::json;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::action::{StepExecutor, initialize_node_tool};
 use crate::container::start_job_container;
 use crate::context::{Config, RunContext};
 use crate::error::RunnerError;
 use crate::host::HostEnvironment;
 use crate::log::RunLogger;
-use crate::step::{StepStage, matrix_value_to_json, run_step};
+use crate::step::{StepStage, matrix_value_to_json};
 
 /// Result of one job matrix member execution.
 #[derive(Debug, Clone)]
@@ -736,6 +738,7 @@ async fn execute_job(
 
     let setup_logger = logger.with_pseudo_step("--setup-job", "Set up job");
     setup_logger.info("\u{2b50} Run Set up job");
+    rc.container_runtime = runtime.clone();
     if rc.is_host_env() {
         let host = HostEnvironment::create(&config.action_cache_dir, &config.workdir)?;
         host.prepare_job_files(event_json)?;
@@ -783,6 +786,12 @@ async fn execute_job(
         let extra = BTreeMap::from([("stepResult".to_owned(), json!("success"))]);
         setup_logger.emit_with_extra(LogLevel::Info, "  \u{2705}  Success - Set up job", extra);
     }
+    initialize_node_tool(&mut rc).await;
+    let mut executors: Vec<StepExecutor> = steps
+        .iter()
+        .cloned()
+        .map(|step| StepExecutor::from_step(step, &rc))
+        .collect();
 
     let mut job_error: Option<RunnerError> = None;
     if rc.run.is_some() {
@@ -798,8 +807,11 @@ async fn execute_job(
             }
         }
     }
-    for step in &mut steps {
-        if let Err(error) = run_step(&mut rc, step, StepStage::Pre, &logger, &cancellation).await {
+    for executor in &mut executors {
+        if let Err(error) = executor
+            .run_stage(StepStage::Pre, &mut rc, &logger, &cancellation)
+            .await
+        {
             logger.error(error.to_string());
             job_error.get_or_insert(error);
         }
@@ -810,8 +822,11 @@ async fn execute_job(
             format_matrix_map(&rc.matrix)
         ));
     }
-    for step in &mut steps {
-        match run_step(&mut rc, step, StepStage::Main, &logger, &cancellation).await {
+    for executor in &mut executors {
+        match executor
+            .run_stage(StepStage::Main, &mut rc, &logger, &cancellation)
+            .await
+        {
             Ok(()) => {
                 if cancellation.is_cancelled() && job_error.is_none() {
                     let error = RunnerError::Message {
@@ -827,15 +842,10 @@ async fn execute_job(
             }
         }
     }
-    for index in (0..steps.len()).rev() {
-        if let Err(error) = run_step(
-            &mut rc,
-            &mut steps[index],
-            StepStage::Post,
-            &logger,
-            &cancellation,
-        )
-        .await
+    for index in (0..executors.len()).rev() {
+        if let Err(error) = executors[index]
+            .run_stage(StepStage::Post, &mut rc, &logger, &cancellation)
+            .await
         {
             logger.error(error.to_string());
             job_error.get_or_insert(error);

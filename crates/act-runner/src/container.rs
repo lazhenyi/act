@@ -876,6 +876,7 @@ pub struct ContainerEnvironment {
     network_name: String,
     create_and_delete_network: bool,
     dryrun: bool,
+    node_tool_full_path: String,
 }
 
 impl ContainerEnvironment {
@@ -907,6 +908,52 @@ impl ContainerEnvironment {
     #[must_use]
     pub fn image_path(&self) -> &str {
         &self.image_path
+    }
+
+    /// Returns the resolved `node` executable path inside the job container.
+    #[must_use]
+    pub fn node_tool_full_path(&self) -> &str {
+        &self.node_tool_full_path
+    }
+
+    /// Returns the job container name.
+    #[must_use]
+    pub fn job_container_name(&self) -> &ContainerName {
+        &self.job_container_name
+    }
+
+    /// Uploads a tar archive and extracts it into `destination`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates container copy and archive errors.
+    pub(crate) async fn copy_archive_to_dir(
+        &self,
+        destination: &str,
+        archive: &[u8],
+    ) -> Result<(), RunnerError> {
+        if self.dryrun {
+            return Ok(());
+        }
+        let runtime = self.require_runtime()?;
+        let id = self.require_job_id()?;
+        runtime
+            .copy_archive_to_dir(id, &ContainerPath::new(destination)?, archive)
+            .await?;
+        Ok(())
+    }
+
+    /// Downloads a container path's archive bytes.
+    ///
+    /// # Errors
+    ///
+    /// Propagates container download errors.
+    pub(crate) async fn read_archive(&self, path: &str) -> Result<Vec<u8>, RunnerError> {
+        let runtime = self.require_runtime()?;
+        let id = self.require_job_id()?;
+        Ok(runtime
+            .copy_from_container(id, &ContainerPath::new(path)?)
+            .await?)
     }
 
     /// Returns the `runner` expression context for a Linux container job.
@@ -1078,13 +1125,19 @@ fn go_quote(value: &str) -> String {
     format!("{:?}", value)
 }
 
-fn log_pull(logger: &RunLogger, image: &str, platform: &str, username: &str, force_pull: bool) {
+pub(crate) fn log_pull(
+    logger: &RunLogger,
+    image: &str,
+    platform: &str,
+    username: &str,
+    force_pull: bool,
+) {
     logger.info(format!(
         "  \u{1f433}  docker pull image={image} platform={platform} username={username} forcePull={force_pull}"
     ));
 }
 
-fn log_create_or_run(
+pub(crate) fn log_create_or_run(
     logger: &RunLogger,
     verb: &str,
     image: &str,
@@ -1122,7 +1175,7 @@ fn docker_config_dir(config: &Config) -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".docker"))
 }
 
-fn pull_auth(
+pub(crate) fn pull_auth(
     config: &Config,
     image: &str,
     username: &str,
@@ -1350,7 +1403,7 @@ async fn initialize_node_tool(
     container_id: Option<&ContainerId>,
     workspace: &str,
     image_path: &str,
-) {
+) -> String {
     // Mirrors RunContext.InitializeNodeTool/GetNodeToolFullPath
     // (pkg/runner/run_context.go:454-496 @9ae6f10). Output is captured, not
     // logged; only the docker exec info line is visible.
@@ -1358,10 +1411,10 @@ async fn initialize_node_tool(
         "  \u{1f433}  docker exec cmd=[node --no-warnings -e console.log(process.execPath)] user= workdir=",
     );
     if config.dryrun {
-        return;
+        return "node".to_owned();
     }
     let (Some(runtime), Some(id)) = (runtime, container_id) else {
-        return;
+        return "node".to_owned();
     };
     let request = act_container::ExecRequest {
         command: vec![
@@ -1375,13 +1428,32 @@ async fn initialize_node_tool(
         working_dir: Some(workspace.to_owned()),
         tty: false,
     };
-    let sink = log_sink(|_: LogStream, _: &[u8]| {});
+    let output = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let captured = Arc::clone(&output);
+    let sink = log_sink(move |_: LogStream, bytes: &[u8]| {
+        if let Ok(mut buffer) = captured.lock() {
+            buffer.extend_from_slice(bytes);
+        }
+    });
     let token = act_container::CancellationToken::new();
-    let _ = tokio::time::timeout(
+    let result = tokio::time::timeout(
         Duration::from_secs(60),
         runtime.exec(id, &request, &sink, &token),
     )
     .await;
+    let raw = output
+        .lock()
+        .map(|buffer| String::from_utf8_lossy(&buffer).trim().to_owned())
+        .unwrap_or_default();
+    if matches!(result, Ok(Ok(exit)) if exit.code() == 0)
+        && !raw.contains('\r')
+        && !raw.contains('\n')
+        && !raw.is_empty()
+    {
+        raw
+    } else {
+        "node".to_owned()
+    }
 }
 
 /// Creates and starts the job container, service containers, and network.
@@ -1633,6 +1705,7 @@ pub async fn start_job_container(
         network_name: network_name.clone(),
         create_and_delete_network,
         dryrun: config.dryrun,
+        node_tool_full_path: String::new(),
     };
 
     // Copy workflow/event.json and workflow/envs.txt into the act path.
@@ -1660,7 +1733,7 @@ pub async fn start_job_container(
     } else {
         resolve_image_path(runtime.as_ref(), &env.image, env.platform.as_ref()).await
     };
-    initialize_node_tool(
+    let node_tool_full_path = initialize_node_tool(
         config,
         runtime.as_ref(),
         logger,
@@ -1673,6 +1746,7 @@ pub async fn start_job_container(
     let mut env = env;
     env.image_path = image_path;
     env.service_containers = started_services;
+    env.node_tool_full_path = node_tool_full_path;
     Ok(env)
 }
 

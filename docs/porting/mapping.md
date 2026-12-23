@@ -339,3 +339,54 @@ PASS cleanup: no act-* containers/networks/volumes left
 - `--container-daemon-socket` resolves through `act-container::socket`; when no Docker-compatible connection is available, host jobs still run and container jobs fail with a clear daemon-connection message. Docker config auth supports `auths` entries only (helpers deferred).
 - Container `--dryrun` logs the Go docker pull/create/run/exec lines and skips daemon calls and file-command processing, matching Go `IfNot(Dryrun)`.
 - Actions (local/remote/docker/JS/composite), reusable workflows, artifact/cache services, and container log streaming for service containers remain deferred.
+
+## Step S11: GitHub Actions support (local, composite, JS, docker, remote) and action cache
+
+### Go source to Rust mapping
+
+| Go source (`9ae6f10`) | Rust implementation |
+| --- | --- |
+| `pkg/runner/step_action_remote.go` remoteAction parsing/validate/safeFilename/subpath; `action_path.go` joinUnder/resolveLocalActionDir/rootedWriter/resolveDockerContext/rejectHostContextEscape; `step.go` symlinkJoin | `act-actions/src/remote.rs`, `path.rs`, `error.rs` |
+| `pkg/runner/action_cache.go` GoGitActionCache.Fetch/GetTarArchive; `action_cache_offline_mode.go` offline refs; `local_repository_cache.go` escape guards | `act-actions/src/cache.rs` (`ActionCache`, `GoGitActionCache`, `GoGitActionCacheOfflineMode`); runner `LoggedCache` mirrors Go cache info logs |
+| `pkg/runner/action.go` readActionImpl/maybeCopyToActionDir/runActionImpl/setupActionEnv/populateEnvs/Input/SavedState/evalDockerArgs/newStepContainer/execAsDocker/pre-post lifecycle | `act-runner/src/action.rs` and `assets/trampoline.js` |
+| `pkg/runner/action_composite.go` evaluateCompositeInputAndEnv/newCompositeRunContext/execAsComposite/compositeExecutor; `action.go` composite branch; `step_action_local.go`, `step_action_remote.go`, `step_docker.go`, `step_factory.go`, `step.go` | `act-runner/src/action.rs`: `StepExecutor`, `ActionStep`, `CompositeState`, `execute_pre/main/post`, `run_composite`, `exec_as_composite`, `run_docker_url_stage`; `context.rs` composite script names; `step.rs` pub(crate) stage helpers; `runner.rs` StepExecutor orchestration |
+| `pkg/runner/run_context.go` InitializeNodeTool/GetNodeToolFullPath/ActionCacheDir, `cmd/root.go` action cache/offline/rebuild/gitignore/checkout flags | `act-runner/src/container.rs` node probe capture; `action.rs` initialize_node_tool/cache root; `act-cli/src/run.rs` wiring (`--action-offline-mode`, `--rebuild`, `--use-gitignore`, `--no-skip-checkout`, `--local-repository`) |
+| `pkg/container/docker_run.go` Pull/Create/Start(attach)/Remove/Exec/CopyTarStream; `docker_build.go` build context/build options; `host_environment.go` CopyTarStream/GetContainerArchive | `act-container` `BuildImageRequest` + `ContainerRuntime::build_image` (`bollard` adapter), `read_first_file_bytes_from_tar`; `act-runner/src/host.rs` `extract_tar`/`archive_path`; `action.rs` `run_step_container`/`run_and_wait_container` |
+
+### Tests added
+
+- `crates/act-actions/tests/actions.rs` (8 tests): Go `TestNewRemoteActionRejectsEscapingPaths`, `Test_safeFilename`, `TestValidateRemoteActionPaths`, `TestSymlinkJoinStaysInsideRepository`, local action/joinUnder/rootedWrite containment, `TestResolveDockerContextContained`, Unix `TestDockerContextSymlinkStaysInCheckout`, gix cache fetch branch/HEAD/SHA + tar prefix filtering + offline fallback against a local bare git repository (no network, temp cache).
+- `crates/act-runner/src/action.rs` unit tests (3 tests): `read_action_impl` action.yml/action.yaml/Dockerfile/trampoline synthetic + error text (port of Go `TestActionReader`), input env normalization, composite context inputs/chain/secrets-clearing.
+- `crates/act-runner/tests/action_podman.rs` (1 test, gated by `ACT_ACTION_INTEGRATION=1`, returns immediately otherwise): real daemon docker:// step + local Dockerfile action with post-entrypoint and outputs; cleans built image and volume.
+- Workspace test count: 345 before S11 + 12 new = 357 (`cargo test --workspace`, twice consecutively).
+
+### WSL Podman real E2E differential
+
+Fixtures live in `crates/act-runner/tests/fixtures/action/` with `run-e2e.sh`:
+
+```sh
+wsl -u root -- runuser -l act-verify -c "export HOME=/home/act-verify XDG_RUNTIME_DIR=/run/user/1001 XDG_CACHE_HOME=/home/act-verify/.cache CARGO_TARGET_DIR=/home/act-verify/target-action/workspace; cd /mnt/c/Users/ZhenYi/Documents/Code/prepare/Action && cargo build -p act-cli && sh crates/act-runner/tests/fixtures/action/run-e2e.sh scenario-a scenario-docker scenario-js scenario-remote"
+```
+
+Environment: `DOCKER_HOST=unix:///run/user/1001/podman/podman.sock`; cached `docker.io/library/alpine:3.20`; `node:20-alpine` is pulled only when `scenario-js`/`scenario-remote` need it and removed by the script on exit together with built `act-*-dockeraction` images, act volumes, and temp cache dirs. Normalization keeps `[`/`Error:` lines, replaces durations with `[TIME]`, maps temporary cache-go/cache-rust paths to `.cache`, and drops Go-only git-discovery warnings; line order is preserved (no sorting).
+
+Real output:
+
+```text
+PASS action-local-composite (exit=0, 52 normalized lines)
+PASS action-docker (exit=0, 36 normalized lines)
+PASS action-js (exit=0, 27 normalized lines)
+PASS action-remote (exit=0, 70 normalized lines)
+```
+- Scenario A: local composite action (inputs defaults/overrides, GITHUB_OUTPUT, GITHUB_ACTION_PATH, expression inputs) + nested composite action invoking the local action, outputs passthrough to job/report step; exits 0/0 diff 0.
+- Scenario D (docker): `uses: docker://docker.io/library/alpine:3.20` with args, local Dockerfile action build from Alpine base (entrypoint + post-entrypoint, GITHUB_OUTPUT file command); exits 0/0 diff 0.
+- Scenario JS (node:20-alpine): local node20 action main/post, INPUT_* env, GITHUB_OUTPUT/GITHUB_STATE/GITHUB_ENV, STATE_* restored in post; local action pre no-op matches Go oracle; exits 0/0 diff 0.
+- Scenario remote (GitHub network reachable): `nektos/act-test-actions/composite-js-pre-with-defaults/js@main` direct remote JS pre+main and remote composite action invoking nested remote JS actions multiple times; Go `--use-new-action-cache` vs Rust gix cache with identical cache fetch/tar/exec logs; exits 0/0 diff 0. Earlier `actions/hello-world-javascript-action@main` fetch was also verified (only Go cache log + action-generated timestamp output differed).
+- Real-daemon integration: `ACT_ACTION_INTEGRATION=1 DOCKER_HOST=unix:///run/user/1001/podman/podman.sock cargo test -p act-runner --test action_podman` -> 1 passed (13.67s); WSL residues after all runs: only `docker.io/library/alpine:3.20`, no containers/networks/volumes.
+
+### Known differences and deferred items (S11)
+
+- Remote actions always use the bare-repository `GoGitActionCache` layout (equivalent to Go's `--use-new-action-cache`); the legacy go-git clone checkout mode is not ported. `--local-repository` is parsed into `Config.local_repositories` but the local repository cache override is deferred (remote fetch uses GitHub/local bare URL); path containment/symlink tests from `local_repository_cache.go` are covered at the path-helper level in `act-actions`.
+- Go's local-action `pre()` is a no-op (no action read/pre hook), and local composite/JS actions therefore skip pre-stage in both Go oracle and Rust; remote pre/main/post, post-if, reverse post order, state restoration, composite nested actions, and docker pre/post-entrypoint dispatch match the oracle.
+- Step containers for docker actions/docker:// steps do not apply `--container-options` (`Config.container_options`) or reuse container state beyond image/container name removal; pulls/creates/runs/exec/file-command/output/cleanup match the oracle for the tested paths. Dockerfile build uses bollard `build_image` (no auth config load from `~/.docker/config.json` except secret-based DOCKER_USERNAME/PASSWORD auth).
+- `actions/checkout` local fast-path skips copying workdir (Go does not copy workspace at job start either); remote checkout without `--no-skip-checkout` is skipped when step with repository/ref matches the event context.

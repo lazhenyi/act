@@ -257,10 +257,93 @@ impl HostEnvironment {
         Ok(path)
     }
 
+    /// Extracts a tar archive into `dest`, replacing any existing entry.
+    ///
+    /// Mirrors `HostEnvironment.CopyTarStream`
+    /// (`pkg/container/host_environment.go:78-103 @9ae6f10`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O or archive error.
+    pub fn extract_tar(&self, dest: &Path, archive: &[u8]) -> io::Result<()> {
+        if dest.exists() {
+            fs::remove_dir_all(dest).or_else(|_| fs::remove_file(dest))?;
+        }
+        fs::create_dir_all(dest)?;
+        let mut tar = tar::Archive::new(archive);
+        tar.unpack(dest)?;
+        Ok(())
+    }
+
+    /// Builds a tar archive rooted at `src` without a top-level directory
+    /// entry, like Go's `HostEnvironment.GetContainerArchive`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying filesystem or archive error.
+    pub fn archive_path(&self, src: &Path) -> io::Result<Vec<u8>> {
+        let src = src.to_path_buf();
+        let metadata = fs::symlink_metadata(&src)?;
+        let mut builder = tar::Builder::new(Vec::new());
+        if metadata.is_dir() {
+            append_dir_entries(&mut builder, &src, Path::new(""))?;
+        } else {
+            let name = src
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".to_owned());
+            builder.append_path_with_name(&src, &name)?;
+        }
+        builder.into_inner().map_err(io::Error::other)
+    }
+
+    /// Reads a host file as bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error.
+    pub fn read_host_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+        fs::read(path)
+    }
+
     /// Removes the run scratch directory.
     pub fn remove(&self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+fn append_dir_entries(
+    builder: &mut tar::Builder<Vec<u8>>,
+    root: &Path,
+    rel_prefix: &Path,
+) -> io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(root)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name();
+        let rel = if rel_prefix.as_os_str().is_empty() {
+            PathBuf::from(&name)
+        } else {
+            rel_prefix.join(&name)
+        };
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.is_dir() {
+            builder.append_dir(&rel, &path)?;
+            append_dir_entries(builder, &path, &rel)?;
+        } else if metadata.file_type().is_symlink() {
+            let target = fs::read_link(&path)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_cksum();
+            builder.append_link(&mut header, &rel, &target)?;
+        } else {
+            builder.append_path_with_name(&path, &rel)?;
+        }
+    }
+    Ok(())
 }
 
 fn clean_lexical(path: &str) -> String {

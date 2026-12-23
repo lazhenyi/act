@@ -1,0 +1,25 @@
+name: action-e2e
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      local: ${{ steps.local.outputs.result }}
+      comp: ${{ steps.comp.outputs.upstream }}
+    steps:
+      - id: local
+        uses: ./local-action
+        with:
+          greeting: hello
+      - id: comp
+        uses: ./composite-action
+        with:
+          who: world
+      - id: report
+        run: |
+          echo "local=${{ steps.local.outputs.result }}"
+          echo "comp=${{ steps.comp.outputs.upstream }}"
+          echo "inputs-in-composite-worked"

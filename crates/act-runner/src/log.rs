@@ -114,6 +114,17 @@ impl RunLogger {
         next
     }
 
+    /// Returns a logger with an appended composite step identifier.
+    ///
+    /// Mirrors `WithCompositeStepLogger`
+    /// (`pkg/runner/logger.go:119-135 @9ae6f10`).
+    #[must_use]
+    pub fn with_composite_step(&self, step_id: &str) -> Self {
+        let mut next = self.clone();
+        next.step_id.push(step_id.to_owned());
+        next
+    }
+
     /// Returns a logger carrying only step fields, without a stage.
     ///
     /// Mirrors the `FieldExecutor` fields used for `Set up job` and

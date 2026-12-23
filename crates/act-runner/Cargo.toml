@@ -8,12 +8,14 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+act-actions = { path = "../act-actions" }
 act-container = { path = "../act-container" }
 act-core = { workspace = true }
 act-expr = { path = "../act-expr" }
 act-workflow = { workspace = true }
 regex.workspace = true
 serde_json.workspace = true
+tar = "0.4.47"
 thiserror.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }

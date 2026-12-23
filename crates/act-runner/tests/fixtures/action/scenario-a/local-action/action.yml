@@ -1,0 +1,17 @@
+name: local-action
+description: local composite action fixture
+inputs:
+  greeting:
+    default: default-greeting
+outputs:
+  result:
+    value: ${{ steps.inner.outputs.value }}
+runs:
+  using: composite
+  steps:
+    - id: inner
+      run: |
+        echo "local-path=$GITHUB_ACTION_PATH"
+        echo "input=$INPUT_GREETING expr=${{ inputs.greeting }}"
+        echo "value=${INPUT_GREETING}-ok" >> "$GITHUB_OUTPUT"
+      shell: sh

@@ -11,9 +11,9 @@ use crate::archive::{dir_tar_archive, tar_archive_from_entries};
 use crate::error::ContainerError;
 use crate::image::image_matches_platform;
 use crate::types::{
-    CancellationToken, ContainerId, ContainerInfo, ContainerName, ContainerPath, ContainerSpec,
-    ContainerSummary, DaemonInfo, ExecRequest, ExitCode, FileEntry, ImageInfo, ImageRef,
-    LogSinkRef, LogsRequest, NetworkName, Platform, PullImageRequest, RegistryAuth,
+    BuildImageRequest, CancellationToken, ContainerId, ContainerInfo, ContainerName, ContainerPath,
+    ContainerSpec, ContainerSummary, DaemonInfo, ExecRequest, ExitCode, FileEntry, ImageInfo,
+    ImageRef, LogSinkRef, LogsRequest, NetworkName, Platform, PullImageRequest, RegistryAuth,
     RemoveContainerRequest, VolumeName,
 };
 
@@ -127,6 +127,23 @@ pub trait ContainerRuntime: Send + Sync {
         force: bool,
         prune_children: bool,
     ) -> Result<bool, ContainerError>;
+
+    /// Builds an image from a tar build context.
+    ///
+    /// Mirrors `NewDockerBuildExecutor` in `pkg/container/docker_build.go
+    /// @9ae6f10`. Runtimes without build support return an
+    /// [`ContainerError::InvalidArgument`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContainerError`] when the daemon rejects the build or the
+    /// stream reports an error.
+    async fn build_image(&self, request: &BuildImageRequest) -> Result<(), ContainerError> {
+        let _ = request;
+        Err(ContainerError::invalid_argument(
+            "image build is not supported by this container runtime",
+        ))
+    }
 
     /// Creates a container from `spec` and returns its identifier.
     ///

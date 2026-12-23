@@ -294,6 +294,17 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         container_cap_drop: get_string_array(matches, "container-cap-drop"),
         container_options: string_arg(matches, "container-options"),
         container_options_policy: string_arg(matches, "container-options-policy"),
+        action_offline_mode: get_bool(matches, "action-offline-mode"),
+        force_rebuild: get_bool(matches, "rebuild"),
+        use_gitignore: get_bool(matches, "use-gitignore"),
+        no_skip_checkout: get_bool(matches, "no-skip-checkout"),
+        local_repositories: get_string_array(matches, "local-repository")
+            .iter()
+            .map(|entry| {
+                let (key, value) = entry.split_once('=').unwrap_or((entry.as_str(), ""));
+                (key.to_owned(), value.to_owned())
+            })
+            .collect(),
         ..Config::default()
     };
     let secret_values: Vec<String> = if insecure_secrets {

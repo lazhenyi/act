@@ -6,7 +6,8 @@
 //! steps by writing a script under the job's act path and executing the
 //! selected shell on the host or through `ContainerRuntime::exec`, with
 //! stdout and stderr merged through the workflow command handler.
-//! JavaScript/docker action steps are deferred.
+//! Action steps (`uses:`) are handled by `action.rs`, which shares the stage
+//! helpers in this module.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -103,7 +104,7 @@ pub fn merge_into_map_case_insensitive(
     }
 }
 
-fn step_if_value(node: &RawValue) -> String {
+pub(crate) fn step_if_value(node: &RawValue) -> String {
     match node {
         RawValue::Null => String::new(),
         RawValue::Bool(flag) => flag.to_string(),
@@ -385,7 +386,7 @@ fn path_value(env: &BTreeMap<String, String>) -> Option<&String> {
     }
 }
 
-fn apply_extra_path(rc: &RunContext, env: &mut BTreeMap<String, String>) {
+pub(crate) fn apply_extra_path(rc: &RunContext, env: &mut BTreeMap<String, String>) {
     if rc.extra_path.is_empty() {
         return;
     }
@@ -416,7 +417,7 @@ fn apply_extra_path(rc: &RunContext, env: &mut BTreeMap<String, String>) {
     env.insert(path_var, parts.join(&separator.to_string()));
 }
 
-fn find_in_path(program: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+pub(crate) fn find_in_path(program: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {
     let path = path_value(env)?;
     let extensions: Vec<String> = if cfg!(windows) {
         let pathext = env
@@ -451,7 +452,10 @@ fn find_in_path(program: &str, env: &BTreeMap<String, String>) -> Option<PathBuf
     None
 }
 
-fn effective_working_directory(host: &crate::host::HostEnvironment, workdir: &str) -> PathBuf {
+pub(crate) fn effective_working_directory(
+    host: &crate::host::HostEnvironment,
+    workdir: &str,
+) -> PathBuf {
     if workdir.is_empty() {
         host.path.clone()
     } else {
@@ -464,7 +468,12 @@ fn effective_working_directory(host: &crate::host::HostEnvironment, workdir: &st
     }
 }
 
-fn write_step_result(rc: &mut RunContext, is_main: bool, step_id: &str, result: &StepResult) {
+pub(crate) fn write_step_result(
+    rc: &mut RunContext,
+    is_main: bool,
+    step_id: &str,
+    result: &StepResult,
+) {
     if !is_main {
         return;
     }
@@ -745,7 +754,7 @@ async fn execute_step_body(
     }
     let script = rc.new_step_expression_evaluator(env).interpolate(&step.run);
     let shell_command = step.shell_command();
-    let mut name = format!("workflow/{}", step.id);
+    let mut name = format!("workflow/{}", rc.composite_script_name(&step.id));
     let mut run_prepend = String::new();
     let mut run_append = String::new();
     match step.shell.as_str() {
@@ -853,20 +862,20 @@ async fn execute_step_body(
 }
 
 #[derive(Debug)]
-struct ContainerStepFiles {
-    output_path: String,
-    state_path: String,
-    path_path: String,
-    env_path: String,
-    summary_path: String,
+pub(crate) struct ContainerStepFiles {
+    pub(crate) output_path: String,
+    pub(crate) state_path: String,
+    pub(crate) path_path: String,
+    pub(crate) env_path: String,
+    pub(crate) summary_path: String,
 }
 
-enum StepFiles {
+pub(crate) enum StepFiles {
     Host(crate::host::StepFiles),
     Container(ContainerStepFiles),
 }
 
-async fn prepare_step_files(
+pub(crate) async fn prepare_step_files(
     rc: &mut RunContext,
     env: &mut BTreeMap<String, String>,
 ) -> Result<StepFiles, RunnerError> {
@@ -913,7 +922,7 @@ async fn prepare_step_files(
     })
 }
 
-async fn process_container_file_commands(
+pub(crate) async fn process_container_file_commands(
     rc: &mut RunContext,
     logger: &RunLogger,
     container: &ContainerEnvironment,
@@ -959,7 +968,7 @@ async fn process_container_file_commands(
     }
 }
 
-fn apply_extra_path_container(
+pub(crate) fn apply_extra_path_container(
     rc: &RunContext,
     container: &ContainerEnvironment,
     env: &mut BTreeMap<String, String>,
@@ -977,7 +986,7 @@ fn apply_extra_path_container(
     env.insert("PATH".to_owned(), parts.join(":"));
 }
 
-fn process_container_chunk(
+pub(crate) fn process_container_chunk(
     rc: &mut RunContext,
     handler: &mut CommandHandler,
     pending: &mut Vec<u8>,
@@ -1002,7 +1011,7 @@ fn process_container_chunk(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_container_command(
+pub(crate) async fn execute_container_command(
     rc: &mut RunContext,
     container: &ContainerEnvironment,
     command: &[String],
@@ -1162,7 +1171,7 @@ async fn execute_container_command(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_host_command(
+pub(crate) async fn execute_host_command(
     rc: &mut RunContext,
     command: &[String],
     env: &BTreeMap<String, String>,
@@ -1326,7 +1335,7 @@ async fn execute_host_command(
     }
 }
 
-fn setup_shell(rc: &mut RunContext, step: &mut Step, env: &BTreeMap<String, String>) {
+pub(crate) fn setup_shell(rc: &mut RunContext, step: &mut Step, env: &BTreeMap<String, String>) {
     let job_shell = rc
         .job()
         .map(|job| job.defaults.run.shell.clone())
@@ -1372,7 +1381,7 @@ fn setup_shell(rc: &mut RunContext, step: &mut Step, env: &BTreeMap<String, Stri
     }
 }
 
-fn setup_working_directory(rc: &mut RunContext, step: &Step) -> String {
+pub(crate) fn setup_working_directory(rc: &mut RunContext, step: &Step) -> String {
     let job_workdir = rc
         .job()
         .map(|job| job.defaults.run.working_directory.clone())

@@ -1,0 +1,20 @@
+name: docker-action-e2e
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - id: pinned
+        uses: docker://docker.io/library/alpine:3.20
+        with:
+          args: sh -c "echo pinned-docker-step"
+      - id: localdocker
+        uses: ./docker-action
+        with:
+          greeting: docker-hello
+      - id: report
+        run: |
+          echo "docker-output=${{ steps.localdocker.outputs.result }}"

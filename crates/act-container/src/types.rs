@@ -421,6 +421,21 @@ impl ContainerSpec {
     }
 }
 
+/// Request to build a Docker image from a tar build context.
+#[derive(Debug, Clone)]
+pub struct BuildImageRequest {
+    /// Image tag to assign to the built image.
+    pub tag: ImageRef,
+    /// Tar archive of the build context.
+    pub context: Vec<u8>,
+    /// Dockerfile name relative to the build context root.
+    pub dockerfile: String,
+    /// Optional target platform.
+    pub platform: Option<Platform>,
+    /// Optional registry credentials for base image pulls.
+    pub auth: Option<RegistryAuth>,
+}
+
 /// Result of inspecting an image in the local store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageInfo {

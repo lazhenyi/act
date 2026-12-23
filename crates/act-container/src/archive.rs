@@ -69,6 +69,28 @@ pub fn dir_tar_archive(path: &str) -> Result<Vec<u8>, ContainerError> {
         .map_err(|err| ContainerError::io("finish directory tar archive", err))
 }
 
+/// Reads the first regular file from a tar archive as raw bytes.
+///
+/// # Errors
+///
+/// Returns [`ContainerError::Io`] when the archive is malformed or empty.
+pub fn read_first_file_bytes_from_tar(archive: &[u8]) -> Result<Vec<u8>, ContainerError> {
+    let mut tar = tar::Archive::new(archive);
+    let mut entries = tar
+        .entries()
+        .map_err(|err| ContainerError::io("read container archive", err))?;
+    let entry = entries
+        .next()
+        .ok_or_else(|| ContainerError::invalid_argument("container archive has no entries"))?
+        .map_err(|err| ContainerError::io("read container archive entry", err))?;
+    let mut bytes = Vec::new();
+    let mut entry = entry;
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|err| ContainerError::io("read container archive entry", err))?;
+    Ok(bytes)
+}
+
 /// Reads the first regular file from a tar archive as UTF-8 text.
 ///
 /// # Errors

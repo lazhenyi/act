@@ -1,0 +1,20 @@
+name: js-action-e2e
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - id: js
+        uses: ./js-action
+        with:
+          greeting: js-hello
+        env:
+          STEP_VAR: step-value
+      - id: report
+        run: |
+          echo "js-output=${{ steps.js.outputs.value }}"
+          echo "js-env=$JS_ENV"
+          echo "js-state=$STATE_name"

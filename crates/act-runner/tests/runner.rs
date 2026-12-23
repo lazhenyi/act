@@ -259,7 +259,7 @@ jobs:
     outputs:
       out: "value-${{ github.event_name }}"
     steps:
-      - uses: actions/checkout@v4
+      - uses: ./missing-action
   second:
     needs: first
     runs-on: ubuntu-latest
@@ -293,7 +293,7 @@ jobs:
     assert!(
         sink.messages()
             .iter()
-            .any(|message| message.contains("action and docker steps are not supported"))
+            .any(|message| message.contains("failed to read 'action.yml'"))
     );
 }
 
