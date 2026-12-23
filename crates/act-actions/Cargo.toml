@@ -3,7 +3,7 @@ name = "act-actions"
 description = "Local and remote action resolution, gix fetching, and the action cache."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [lints]
 workspace = true

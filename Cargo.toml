@@ -14,7 +14,7 @@ members = [
 [workspace.package]
 version = "0.2.91"
 edition = "2024"
-license = "MIT"
+license-file = "LICENSE"
 
 [workspace.dependencies]
 act-core = { path = "crates/act-core" }

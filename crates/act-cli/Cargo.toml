@@ -3,7 +3,7 @@ name = "act-cli"
 description = "Composition root for the act binary: CLI parsing, configuration, and log presentation."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [[bin]]
 name = "act"

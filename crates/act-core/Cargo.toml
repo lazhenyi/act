@@ -3,7 +3,7 @@ name = "act-core"
 description = "Shared vocabulary: errors, configuration model, structured log events, masking, and tool discovery."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 chrono.workspace = true
