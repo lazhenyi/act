@@ -1,6 +1,6 @@
 # S15 fixture status (116 Go runner testdata directories)
 
-Real differential evidence: WSL/Linux runs (84 fixtures via `/tmp/s15-final` + 31 parallel batch + 9 serial reruns in `/tmp/s15-ser`) and Windows host run (`scripts/fixture-differential-windows.ps1`, 5 `windows-*` fixtures).
+Real differential evidence: WSL/Linux harness runs (sequential, dependency-free parallel, and serial rerun batches with temporary homes/caches) and Windows host run (`scripts/fixture-differential-windows.ps1`, 5 `windows-*` fixtures).
 Summary: DIFF=12, ENV_BLOCKED=9, PASS=92, SUPPORT=3
 
 | Fixture | Kind | Status | Evidence / difference |
