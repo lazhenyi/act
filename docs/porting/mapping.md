@@ -277,3 +277,65 @@ The integration test verifies: ping/version; local `image_exists` (linux/amd64 m
 - `ContainerSpec` currently omits health-check overrides, stop signals, restart policy, and user overrides that Go `mergeContainerConfigs` can add; S10 adds these when wiring the runner.
 - `copy_dir` filesystem walking with `.gitignore` and UID/GID chown post-processing are deferred to the runner/workspace-copy step.
 - `act-container` currently has no internal crate dependency (it was allowed to use `act-core` but S09 needs none of its vocabulary; direction constraints are unaffected).
+
+## Step S10: job containers, service containers, platform mapping, and container run steps
+
+### Go source to Rust mapping
+
+| Go source (`9ae6f10`) | Rust implementation |
+| --- | --- |
+| `pkg/runner/run_context.go` `GetBindsAndMounts`, `GetServiceBindsAndMounts`, `getDockerDaemonSocketMountPath`, `networkName`, `jobContainerNetwork` | `act-runner/src/container.rs`: `get_binds_and_mounts`, `get_service_binds_and_mounts`, `get_docker_daemon_socket_mount_path`, `resolve_network_name`, `job_container_network_mode` |
+| `pkg/container/linux_container_environment_extensions.go` `ToContainerPath`, `GetActPath`, default path, runner context | `act-runner/src/container.rs`: `to_container_path`, `CONTAINER_ACT_PATH`, `DEFAULT_CONTAINER_PATH`, `ContainerEnvironment::runner_context`; `step.rs` container path/extra-path helpers |
+| `pkg/runner/run_context.go` `startJobContainer`, `startServiceContainers`, `waitForServiceContainers`, `stopServiceContainers`, `pullServicesImages`, `handleCredentials`, `handleServiceCredentials`, `checkWorkflowContainerVolumes`, `restrictWorkflowContainerOptions`, `options` | `act-runner/src/container.rs`: `start_job_container`, `build_service_plans`, `create_container_if_needed`, `start_container_if_needed`, `wait_for_service`, `cleanup_stale`, `ContainerEnvironment::cleanup`, `handle_credentials`, `service_credentials`, `check_workflow_container_volumes`, `apply_container_options` |
+| `pkg/runner/run_context.go` `execJobContainer`, `InitializeNodeTool`, `GetNodeToolFullPath`, `ApplyExtraPath`, `UpdateExtraPath` | `act-runner/src/step.rs`: `execute_container_command`, `apply_extra_path_container`; `container.rs`: `initialize_node_tool`, `resolve_image_path`; container file reads use `ContainerEnvironment::read_file_text`/`read_env_file_text` |
+| `pkg/runner/step_run.go` `setupShellCommandExecutor`, `setupShellCommand`, `main`; `pkg/runner/step.go` runner file-command processing | `act-runner/src/step.rs`: `prepare_step_files`, `execute_step_body`, `process_container_file_commands`, container execution through `ContainerRuntime::exec`; `commands.rs`: entry/content helpers shared with host paths |
+| `pkg/container/docker_run.go` `create`, `exec`, `Copy`, `copyContent`, `remove`; `pkg/container/docker_network.go`, `docker_volume.go` | `act-container` `BollardRuntime` (S09) plus S10 `ContainerSpec` `user`/`hostname`; runner maps specs/mounts/ports/options and calls `ContainerRuntime` (`ensure_image`, `create_network`, `create_container`, `start_container`, `copy_files`, `copy_from_container`, `exec`, `inspect_container`, `remove_container`, `remove_network`, `remove_volume`) |
+| `github.com/docker/go-connections/nat` `ParsePortSpecs` (used by `startJobContainer`) | `act-runner/src/container.rs`: `parse_port_specs`, `expand_exposed_ports` |
+| `cmd/root.go` `GetSocketAndHost` wiring, `newRunCommand` config assembly; `cmd/root.go` flags `-P/--platform`, `--bind`, `--pull`, `--container-architecture`, `--container-daemon-socket`, `--network`, `--rm`, `--reuse`, `--privileged`, `--userns`, `--container-cap-add/drop`, `--container-options`, `--container-options-policy` | `act-cli/src/run.rs`: socket/host resolution through `act-container::socket::get_socket_and_host`, `BollardRuntime::connect`, Config fields; `Runner::with_container_runtime` injection seam |
+| Go `job_executor.go` container start in Set up job, cleanup in Complete job, failed setup semantics | `act-runner/src/runner.rs`: host/container setup branch, container setup failure logs error and `Failure - Set up job` with job result `failure`, Complete job cleanup (`--rm`/success rule), runner context from `ContainerEnvironment`; container branches in `RunContext::get_github_context` |
+
+### Tests added
+
+- `crates/act-runner/tests/container.rs` (11 tests, runs on Windows/Linux without a daemon):
+  - Go test mapping: `go_test_get_binds_and_mounts` (mirrors `TestRunContext_GetBindsAndMounts` including bind vs named-volume mount, socket and `-env`/toolcache mounts), `go_test_container_volume_mounts` (mirrors `ContainerVolumeMountTest`), `go_test_service_binds_and_mounts_and_socket_paths`, `go_test_network_name_and_job_container_network_mode`, `platform_mapping_and_parsing`, `to_container_path_matches_platform_rules`, `go_test_parse_port_specs` (nat cases for IP/proto/ranges/errors).
+  - Fake `ContainerRuntime` through `Runner::with_container_runtime`: `fake_runtime_runs_container_steps_and_file_commands` (job container spec/env/entrypoint/network/mounts/binds, exec argc/env/working-dir, GITHUB_ENV/OUTPUT/STATE/PATH/SUMMARY round-trips, step outputs in `if:`, add-mask registry, cleanup calls/log order), `fake_runtime_runs_service_containers_and_network` (service pull/create/run/cleanup order, service spec env/ports/volume/alias, auto network create/remove, job network mode and alias), `fake_runtime_continue_on_error_timeout_and_setup_failure` (continue-on-error, timeout `context deadline exceeded`, start failure `Failure - Set up job` without panic), `dryrun_container_job_skips_daemon_calls` (no runtime attached, docker lines logged, job succeeds).
+- `crates/act-runner/tests/container_podman.rs` (1 test, gated by `ACT_CONTAINER_INTEGRATION=1`, returns immediately otherwise): real daemon container job with `GITHUB_OUTPUT`, `GITHUB_ENV`, `::add-mask::`, `needs` outputs, two container jobs, and no leftover containers.
+- Workspace test count: 333 before S10 + 12 new = 345 (`cargo test --workspace`, twice consecutively).
+
+### WSL Podman real E2E differential
+
+Fixtures live in `crates/act-runner/tests/fixtures/container/` with `run-e2e.sh`:
+
+```sh
+wsl -u root -- runuser -l act-verify -c "export HOME=/home/act-verify XDG_RUNTIME_DIR=/run/user/1001 XDG_CACHE_HOME=/home/act-verify/.cache CARGO_TARGET_DIR=/home/act-verify/target-action/workspace; cd /mnt/c/Users/ZhenYi/Documents/Code/prepare/Action && cargo build -p act-cli && sh crates/act-runner/tests/fixtures/container/run-e2e.sh"
+```
+
+Environment: `DOCKER_HOST=unix:///run/user/1001/podman/podman.sock`, cached image `docker.io/library/alpine:3.20`; the script creates and removes temporary `localhost/act-s10-service:latest` (from Alpine `CMD ["sleep","120"]`) and removes the temporary `act-toolcache` volume before checking residues. Normalization keeps lines starting with `[` or `Error:`, replaces duration brackets with `[TIME]`, drops Go-only git-discovery warnings (`not located inside a git repository`, `unable to get git ref/revision`) and non-job Go logrus lines; **line order is preserved (no sorting)**.
+
+Real output:
+
+```text
+PASS scenario-a (exit=0, 49 normalized lines)
+PASS scenario-b (exit=0, 25 normalized lines)
+PASS scenario-c-default (exit=0, 15 normalized lines)
+PASS scenario-c-bind (exit=0, 16 normalized lines)
+PASS cleanup: no act-* containers/networks/volumes left
+```
+
+- Scenario A (`-P ubuntu-latest=docker.io/library/alpine:3.20 --pull=false --secret MY_SECRET=supersecret-synthetic`): two jobs with `needs`, job outputs, step env, `GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_STEP_SUMMARY`, `::add-mask::`, synthetic secret, skipped `if: false` step, `continue-on-error` failing step (`exit 7`), `ACT=true`; Go/Rust exits 0/0 and normalized logs diff 0.
+- Scenario B (`container: alpine` + `services: db` on auto network, alias `db`, published port `16379:6379`): service pull/create/run/cleanup and network create/cleanup log order identical; `nslookup db` succeeds inside job container; exits 0/0, diff 0.
+- Scenario C: default (no `--bind`, named workspace volume): `seed=missing`, `created.txt` does not leak to host; `--bind`: `seed=visible`, `seed-content`, and host `created.txt` contains `copied`; both runs diff 0 for Go vs Rust.
+- Real-daemon integration test: `ACT_CONTAINER_INTEGRATION=1 ACT_CONTAINER_HOST=unix:///run/user/1001/podman/podman.sock cargo test -p act-runner --test container_podman` → `1 passed` (22.82s), leaving no containers, networks, volumes, or temporary images; only the shared Alpine image remains.
+
+### Known differences and deferred items (S10)
+
+- Workspace default is the Go named-volume mount with **no** workspace copy at job start (confirmed with the Go oracle: default container workspace is empty, files do not flow back). Local workspace `CopyDir` is only invoked by `actions/checkout` in Go; actions/checkout is deferred until the actions step. `--bind` mounts the host workdir directly and does flow files back.
+- Workspace container path conversion uses `std::path::absolute` and the Windows `X:\...` -> `/mnt/x/...` rule; the macOS `:delegated` modifier is applied and SELinux `:z` uses a `/sys/fs/selinux/enforce` probe heuristic.
+- Service containers are created/started sequentially in sorted service-id order (Go starts them in parallel map order); single-service logs are identical. Service health wait mirrors Go's 31-iteration exponential backoff (1s..10s, 5min cap) sequentially instead of in parallel.
+- Container options support `--privileged`, `--cap-add/drop`, `--userns`, `--network`, `-v/--volume`, `--mount`, `--tmpfs`, `--entrypoint`, `-w/--working-dir`, `-u/--user`, `-h/--hostname`, `-e/--env`, `-l/--label`, `-p/--publish`, `--expose`, and the restricted-options policy. Other `HostConfigPatch` fields (pid/ipc/uts/cgroupns/cgroup-parent, devices/gpus, volumes-from, security-opt, storage/log/memory/cpus, domainname, health flags, read-only, init) return an explicit unsupported-option error instead of being silently dropped; healthcheck overrides are deferred.
+- `--reuse` is minimal: cleanup is skipped and an existing container with the job/service name is reused (started only if not running); full Go reuse state continuity is not otherwise emulated.
+- Exec cancellation cancels the Docker exec stream and maps to `context canceled`/`context deadline exceeded`; Go additionally writes a Ctrl+C byte to the hijacked exec connection. Cancellation during execution reevaluates the step `if:` condition with the same log lines as Go.
+- `--container-architecture` is validated before pulls (Go validates during create) and passed to image inspect/pull/create; ContainerSpec gained `user`/`hostname` fields for options; health checks, stop signals, and restart policy remain deferred.
+- `--container-daemon-socket` resolves through `act-container::socket`; when no Docker-compatible connection is available, host jobs still run and container jobs fail with a clear daemon-connection message. Docker config auth supports `auths` entries only (helpers deferred).
+- Container `--dryrun` logs the Go docker pull/create/run/exec lines and skips daemon calls and file-command processing, matching Go `IfNot(Dryrun)`.
+- Actions (local/remote/docker/JS/composite), reusable workflows, artifact/cache services, and container log streaming for service containers remain deferred.

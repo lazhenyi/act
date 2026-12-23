@@ -1,14 +1,17 @@
-//! Plan-level orchestration of host-mode jobs.
+//! Plan-level orchestration of jobs in host and container mode.
 //!
 //! Mirrors `pkg/runner/runner.go` (`New`, `NewPlanExecutor`,
 //! `selectMatrixes`, `handleFailure`) and `pkg/runner/job_executor.go`
 //! (`newJobExecutor`, `setJobResult`, `setJobOutputs`) @9ae6f10 using
 //! async/await, `JoinSet`, and `Semaphore` instead of Go's executor chain.
-//! Container jobs, actions, and reusable workflows are deferred.
+//! Container jobs and service containers are wired through
+//! [`crate::container`]; actions and reusable workflows are deferred.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use act_container::ContainerRuntime;
 use act_core::logging::{EventSink, LogLevel, MatrixFields};
 use act_expr::Value;
 use act_workflow::RawValue;
@@ -19,6 +22,7 @@ use serde_json::json;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::container::start_job_container;
 use crate::context::{Config, RunContext};
 use crate::error::RunnerError;
 use crate::host::HostEnvironment;
@@ -64,10 +68,22 @@ struct PreparedRun {
 }
 
 /// Executes plans for a fixed runner configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Runner {
     config: Config,
     event_json: String,
+    runtime: Option<Arc<dyn ContainerRuntime>>,
+}
+
+impl fmt::Debug for Runner {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Runner")
+            .field("config", &self.config)
+            .field("event_json", &self.event_json)
+            .field("has_container_runtime", &self.runtime.is_some())
+            .finish()
+    }
 }
 
 impl Runner {
@@ -91,7 +107,21 @@ impl Runner {
         } else if !config.inputs.is_empty() {
             event_json = json!({ "inputs": config.inputs }).to_string();
         }
-        Ok(Self { config, event_json })
+        Ok(Self {
+            config,
+            event_json,
+            runtime: None,
+        })
+    }
+
+    /// Attaches the container runtime used for non-host jobs and services.
+    ///
+    /// The CLI composition root constructs the daemon adapter and passes it
+    /// here; tests inject a fake [`ContainerRuntime`] through the same seam.
+    #[must_use]
+    pub fn with_container_runtime(mut self, runtime: Arc<dyn ContainerRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self
     }
 
     /// Returns the immutable runner configuration.
@@ -136,6 +166,7 @@ impl Runner {
         let base_logger = RunLogger::new(Some(sink));
         let concurrent_jobs = self.config.get_concurrent_jobs().max(1);
         let event_json = self.event_json.clone();
+        let runtime = self.runtime.clone();
         let mut max_job_name_len = 0usize;
 
         for stage_index in 0..plan.stages.len() {
@@ -168,6 +199,7 @@ impl Runner {
                     let config = self.config.clone();
                     let base_logger = base_logger.clone();
                     let event_json = event_json.clone();
+                    let runtime = runtime.clone();
                     let token = cancellation.child_token();
                     stage_tasks.spawn(async move {
                         execute_run_group(
@@ -177,6 +209,7 @@ impl Runner {
                             config,
                             base_logger,
                             event_json,
+                            runtime,
                             token,
                             max_job_name_len,
                         )
@@ -337,6 +370,7 @@ async fn execute_run_group(
     config: Config,
     base_logger: RunLogger,
     event_json: String,
+    runtime: Option<Arc<dyn ContainerRuntime>>,
     token: CancellationToken,
     max_job_name_len: usize,
 ) -> Result<RunGroupOutcome, RunnerError> {
@@ -361,6 +395,7 @@ async fn execute_run_group(
             let config = config.clone();
             let base_logger = base_logger.clone();
             let event_json = event_json.clone();
+            let runtime = runtime.clone();
             let token = token.child_token();
             let shared_outputs = Arc::clone(&shared_outputs);
             tasks.spawn(async move {
@@ -375,8 +410,16 @@ async fn execute_run_group(
                     config.dryrun,
                 );
                 rc.init_expression_evaluator();
-                let result =
-                    execute_job(rc, logger, token, &config, &event_json, shared_outputs).await;
+                let result = execute_job(
+                    rc,
+                    logger,
+                    token,
+                    &config,
+                    &event_json,
+                    runtime,
+                    shared_outputs,
+                )
+                .await;
                 (index, result)
             });
         }
@@ -617,6 +660,7 @@ async fn execute_job(
     cancellation: CancellationToken,
     config: &Config,
     event_json: &str,
+    runtime: Option<Arc<dyn ContainerRuntime>>,
     shared_outputs: Arc<Mutex<BTreeMap<String, String>>>,
 ) -> Result<JobExecution, RunnerError> {
     if rc.expr_eval.is_none() {
@@ -692,15 +736,15 @@ async fn execute_job(
 
     let setup_logger = logger.with_pseudo_step("--setup-job", "Set up job");
     setup_logger.info("\u{2b50} Run Set up job");
-    let host = HostEnvironment::create(&config.action_cache_dir, &config.workdir)?;
-    host.prepare_job_files(event_json)?;
-    rc.host_env = Some(host);
-    {
-        let runner_values = rc
-            .host_env
-            .as_ref()
-            .map(HostEnvironment::runner_context)
-            .unwrap_or_default();
+    if rc.is_host_env() {
+        let host = HostEnvironment::create(&config.action_cache_dir, &config.workdir)?;
+        host.prepare_job_files(event_json)?;
+        let runner_values = host.runner_context();
+        rc.runner = runner_values
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect();
+        rc.host_env = Some(host);
         let env = rc.get_env();
         for (key, value) in runner_values {
             env.insert(format!("RUNNER_{}", key.to_uppercase()), value);
@@ -708,6 +752,30 @@ async fn execute_job(
         for (key, value) in &config.process_env {
             if !env.contains_key(key) {
                 env.insert(key.clone(), value.clone());
+            }
+        }
+    } else {
+        match start_job_container(&mut rc, config, &setup_logger, runtime.clone(), event_json).await
+        {
+            Ok(container) => {
+                rc.runner = container
+                    .runner_context()
+                    .into_iter()
+                    .map(|(key, value)| (key, Value::String(value)))
+                    .collect();
+                rc.container_env = Some(container);
+            }
+            Err(error) => {
+                logger.error(error.to_string());
+                let extra = BTreeMap::from([("stepResult".to_owned(), json!("failure"))]);
+                setup_logger.emit_with_extra(
+                    LogLevel::Info,
+                    "  \u{274c}  Failure - Set up job",
+                    extra,
+                );
+                return Ok(JobExecution {
+                    result: Some("failure".to_owned()),
+                });
             }
         }
     }
@@ -780,6 +848,11 @@ async fn execute_job(
         logger.info(format!("Cleaning up container for job {}", rc.job_name));
         if let Some(host) = &rc.host_env {
             host.remove();
+        }
+        if let Some(container) = rc.container_env.clone() {
+            container
+                .cleanup(&logger, &rc.job_name, config.reuse_containers)
+                .await;
         }
     }
     // Mirrors RunContext.interpolateOutputs (pkg/runner/run_context.go:660-668

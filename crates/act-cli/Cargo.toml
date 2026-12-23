@@ -10,6 +10,7 @@ name = "act"
 path = "src/main.rs"
 
 [dependencies]
+act-container = { path = "../act-container" }
 act-core.workspace = true
 act-runner = { path = "../act-runner" }
 act-workflow.workspace = true

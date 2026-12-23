@@ -1,0 +1,45 @@
+name: scenario-a
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      out: ${{ steps.s1.outputs.value }}
+    steps:
+      - name: first
+        id: s1
+        env:
+          STEP_ENV: hello
+        run: |
+          echo "env=$STEP_ENV workspace=$GITHUB_WORKSPACE"
+          echo "value=from-step" >> "$GITHUB_OUTPUT"
+          echo "GLOBAL_ENV=from-env" >> "$GITHUB_ENV"
+          echo "/opt/extra" >> "$GITHUB_PATH"
+          echo "::add-mask::topsecret"
+          echo "masked=topsecret"
+          echo "secret=${{ secrets.MY_SECRET }}"
+          echo "summary-line" >> "$GITHUB_STEP_SUMMARY"
+      - name: skipped
+        if: false
+        run: echo never
+      - name: soft-fail
+        continue-on-error: true
+        run: |
+          echo "before-fail"
+          exit 7
+      - name: after
+        run: |
+          echo "global=$GLOBAL_ENV"
+          echo "step-output=${{ steps.s1.outputs.value }}"
+          echo "act=$ACT"
+  report:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: summary
+        run: |
+          echo "needs-out=${{ needs.build.outputs.out }}"
+          echo "event=${{ github.event_name }}"

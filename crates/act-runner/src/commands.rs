@@ -547,13 +547,61 @@ pub fn process_env_file_command(
     let entries = read_env_file(path).map_err(|error| CommandFileError {
         message: error.to_string(),
     })?;
+    apply_env_entries(rc, logger, entries, target);
+    Ok(())
+}
+
+/// Applies parsed `GITHUB_STATE` or `GITHUB_OUTPUT` entries to the run context.
+///
+/// Mirrors the entry-application loop of `processRunnerEnvFileCommand`
+/// (`pkg/runner/step.go:83-93 @9ae6f10`) without requiring a host path, so
+/// container file downloads and host files share the same semantics.
+pub fn apply_env_entries(
+    rc: &mut RunContext,
+    logger: &RunLogger,
+    entries: impl IntoIterator<Item = (String, String)>,
+    target: EnvFileTarget,
+) {
     for (name, value) in entries {
         match target {
             EnvFileTarget::State => apply_save_state(rc, &name, &value),
             EnvFileTarget::Output => apply_set_output(rc, logger, &name, &value),
         }
     }
-    Ok(())
+}
+
+/// Applies parsed `GITHUB_ENV` entries, rejecting blocked variable names.
+///
+/// Mirrors `processRunnerGithubEnvFileCommand`
+/// (`pkg/runner/step.go:95-107 @9ae6f10`), collecting every blocked-name
+/// diagnostic while still applying valid entries.
+///
+/// # Errors
+///
+/// Returns [`CommandFileError`] joining every blocked-name diagnostic with
+/// newlines.
+pub fn apply_github_env_entries(
+    rc: &mut RunContext,
+    logger: &RunLogger,
+    entries: impl IntoIterator<Item = (String, String)>,
+) -> Result<(), CommandFileError> {
+    let mut errors = Vec::new();
+    for (name, value) in entries {
+        if is_blocked_env_name(&name) {
+            errors.push(format!(
+                "Can't store {name} output parameter using '$GITHUB_ENV' command"
+            ));
+            continue;
+        }
+        apply_set_env(rc, logger, &name, &value);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(CommandFileError {
+            message: errors.join("\n"),
+        })
+    }
 }
 
 /// Applies a `GITHUB_ENV` file to the run context, rejecting blocked names.
@@ -571,27 +619,11 @@ pub fn process_github_env_file_command(
     logger: &RunLogger,
     path: &Path,
 ) -> Result<(), CommandFileError> {
-    let mut errors = Vec::new();
     match read_env_file(path) {
-        Ok(entries) => {
-            for (name, value) in entries {
-                if is_blocked_env_name(&name) {
-                    errors.push(format!(
-                        "Can't store {name} output parameter using '$GITHUB_ENV' command"
-                    ));
-                    continue;
-                }
-                apply_set_env(rc, logger, &name, &value);
-            }
-        }
-        Err(error) => errors.push(error.to_string()),
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(CommandFileError {
-            message: errors.join("\n"),
-        })
+        Ok(entries) => apply_github_env_entries(rc, logger, entries),
+        Err(error) => Err(CommandFileError {
+            message: error.to_string(),
+        }),
     }
 }
 
@@ -615,11 +647,18 @@ pub fn update_extra_path_from_file(
     let bytes = fs::read(path).map_err(|error| CommandFileError {
         message: error.to_string(),
     })?;
-    let contents = String::from_utf8_lossy(&bytes);
-    for line in parse_path_file(&contents) {
+    apply_path_content(rc, logger, &String::from_utf8_lossy(&bytes));
+    Ok(())
+}
+
+/// Applies the contents of a `GITHUB_PATH` file by prepending each entry.
+///
+/// Mirrors `RunContext.UpdateExtraPath` (`pkg/runner/run_context.go:527-563
+/// @9ae6f10`) without requiring a host path.
+pub fn apply_path_content(rc: &mut RunContext, logger: &RunLogger, contents: &str) {
+    for line in parse_path_file(contents) {
         apply_add_path(rc, logger, &line);
     }
-    Ok(())
 }
 
 /// Reports a non-empty `GITHUB_STEP_SUMMARY` file.
@@ -641,9 +680,17 @@ pub fn process_summary_file_command(
     let bytes = fs::read(path).map_err(|error| CommandFileError {
         message: error.to_string(),
     })?;
-    let summary = String::from_utf8_lossy(&bytes).into_owned();
+    emit_summary_content(logger, &String::from_utf8_lossy(&bytes));
+    Ok(())
+}
+
+/// Reports a non-empty `GITHUB_STEP_SUMMARY` content string.
+///
+/// Mirrors `processRunnerSummaryCommand` (`pkg/runner/step.go:57-81
+/// @9ae6f10`) without requiring a host path.
+pub fn emit_summary_content(logger: &RunLogger, summary: &str) {
     if summary.is_empty() {
-        return Ok(());
+        return;
     }
     let extra = BTreeMap::from([
         ("command".to_owned(), json!("summary")),
@@ -654,5 +701,4 @@ pub fn process_summary_file_command(
         format!("  \u{2699}  Summary - {summary}"),
         extra,
     );
-    Ok(())
 }

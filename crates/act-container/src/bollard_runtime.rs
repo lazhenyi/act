@@ -367,6 +367,8 @@ fn build_container_body(spec: &ContainerSpec) -> ContainerCreateBody {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         }),
+        user: spec.user.clone(),
+        hostname: spec.hostname.clone(),
         host_config: Some(host_config),
         networking_config,
         ..Default::default()

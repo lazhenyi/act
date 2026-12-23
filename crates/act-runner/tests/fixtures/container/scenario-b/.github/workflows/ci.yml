@@ -1,0 +1,22 @@
+name: scenario-b
+on: push
+jobs:
+  svc:
+    runs-on: ubuntu-latest
+    container:
+      image: docker.io/library/alpine:3.20
+      env:
+        JOB_FLAG: container-env
+    services:
+      db:
+        image: localhost/act-s10-service:latest
+        env:
+          SERVICE_FLAG: "yes"
+        ports:
+          - "16379:6379"
+    steps:
+      - name: check
+        run: |
+          if nslookup db >/dev/null 2>&1; then echo "resolved-db"; else echo "resolve-failed"; exit 1; fi
+          echo "job=$JOB_FLAG"
+          echo "host=$RUNNER_OS/$RUNNER_ARCH"

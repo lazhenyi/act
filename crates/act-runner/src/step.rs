@@ -1,11 +1,12 @@
-//! Host-mode step execution, environment assembly, and log event production.
+//! Step execution, environment assembly, and log event production.
 //!
-//! Mirrors the non-container paths of `pkg/runner/step.go`,
-//! `pkg/runner/step_run.go`, and `HostEnvironment.Exec` in
-//! `pkg/container/host_environment.go @9ae6f10`. Runs `run:` steps by writing
-//! a script under the job's act path and spawning the selected shell with
-//! stdout and stderr merged through the workflow command handler. Container
-//! and JavaScript/docker action steps are deferred.
+//! Mirrors `pkg/runner/step.go`, `pkg/runner/step_run.go`,
+//! `HostEnvironment.Exec` in `pkg/container/host_environment.go`, and the
+//! container exec path in `pkg/container/docker_run.go @9ae6f10`. Runs `run:`
+//! steps by writing a script under the job's act path and executing the
+//! selected shell on the host or through `ContainerRuntime::exec`, with
+//! stdout and stderr merged through the workflow command handler.
+//! JavaScript/docker action steps are deferred.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use act_container::{ExecRequest, FileEntry, log_sink};
 use act_core::logging::LogLevel;
 use act_expr::{DefaultStatusCheck, Value};
 use act_workflow::RawValue;
@@ -25,9 +27,11 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::commands::{
-    CommandFileError, CommandHandler, EnvFileTarget, process_env_file_command,
+    CommandFileError, CommandHandler, EnvFileTarget, apply_env_entries, apply_github_env_entries,
+    apply_path_content, emit_summary_content, process_env_file_command,
     process_github_env_file_command, process_summary_file_command, update_extra_path_from_file,
 };
+use crate::container::ContainerEnvironment;
 use crate::context::RunContext;
 use crate::error::RunnerError;
 use crate::log::RunLogger;
@@ -494,9 +498,10 @@ pub async fn run_step(
     if stage != StepStage::Main {
         return Ok(());
     }
-    if rc.expr_eval.is_none() {
-        rc.init_expression_evaluator();
-    }
+    // Refresh the evaluator so step display names and conditions see outputs
+    // and GITHUB_ENV updates from earlier steps, matching Go's live step
+    // result pointers in the expression environment.
+    rc.init_expression_evaluator();
     let step_display = rc
         .expr_eval
         .as_ref()
@@ -551,20 +556,7 @@ pub async fn run_step(
     }
     logger.info(format!("\u{2b50} Run {} {step_string}", stage.as_str()));
 
-    let Some(host) = rc.host_env.clone() else {
-        return Err(RunnerError::Message {
-            message: "host environment is not initialized".to_owned(),
-        });
-    };
-    let step_files = host.prepare_step_files()?;
-    env.insert("GITHUB_OUTPUT".to_owned(), step_files.output_var.clone());
-    env.insert("GITHUB_STATE".to_owned(), step_files.state_var.clone());
-    env.insert("GITHUB_PATH".to_owned(), step_files.path_var.clone());
-    env.insert("GITHUB_ENV".to_owned(), step_files.env_var.clone());
-    env.insert(
-        "GITHUB_STEP_SUMMARY".to_owned(),
-        step_files.summary_var.clone(),
-    );
+    let step_files = prepare_step_files(rc, &mut env).await?;
 
     let timeout_text = rc
         .expr_eval
@@ -654,26 +646,48 @@ pub async fn run_step(
             errors.push(error.message);
         }
     };
-    collect(
-        &mut errors,
-        process_github_env_file_command(rc, &logger, &step_files.env_path),
-    );
-    collect(
-        &mut errors,
-        process_env_file_command(rc, &logger, &step_files.state_path, EnvFileTarget::State),
-    );
-    collect(
-        &mut errors,
-        process_env_file_command(rc, &logger, &step_files.output_path, EnvFileTarget::Output),
-    );
-    collect(
-        &mut errors,
-        process_summary_file_command(&logger, &step_files.summary_path, dryrun),
-    );
-    collect(
-        &mut errors,
-        update_extra_path_from_file(rc, &logger, &step_files.path_path, dryrun),
-    );
+    match &step_files {
+        StepFiles::Host(step_files) => {
+            collect(
+                &mut errors,
+                process_github_env_file_command(rc, &logger, &step_files.env_path),
+            );
+            collect(
+                &mut errors,
+                process_env_file_command(rc, &logger, &step_files.state_path, EnvFileTarget::State),
+            );
+            collect(
+                &mut errors,
+                process_env_file_command(
+                    rc,
+                    &logger,
+                    &step_files.output_path,
+                    EnvFileTarget::Output,
+                ),
+            );
+            collect(
+                &mut errors,
+                process_summary_file_command(&logger, &step_files.summary_path, dryrun),
+            );
+            collect(
+                &mut errors,
+                update_extra_path_from_file(rc, &logger, &step_files.path_path, dryrun),
+            );
+        }
+        StepFiles::Container(step_files) => {
+            if let Some(container) = rc.container_env.clone() {
+                process_container_file_commands(
+                    rc,
+                    &logger,
+                    &container,
+                    step_files,
+                    dryrun,
+                    &mut errors,
+                )
+                .await;
+            }
+        }
+    }
     if errors.is_empty() {
         Ok(())
     } else {
@@ -698,7 +712,7 @@ async fn execute_step_body(
         if !step.uses.is_empty() {
             return Err(RunnerError::Message {
                 message: format!(
-                    "Step '{}' uses '{}': action and docker steps are not supported in host mode yet",
+                    "Step '{}' uses '{}': action and docker steps are not supported yet",
                     step.display_name(),
                     step.uses
                 ),
@@ -722,12 +736,13 @@ async fn execute_step_body(
     }
     setup_shell(rc, step, env);
     let workdir = setup_working_directory(rc, step);
-    let Some(host) = rc.host_env.clone() else {
+    let host = rc.host_env.clone();
+    let container = rc.container_env.clone();
+    if host.is_none() && container.is_none() {
         return Err(RunnerError::Message {
             message: "host environment is not initialized".to_owned(),
         });
-    };
-    let working_directory = effective_working_directory(&host, &workdir);
+    }
     let script = rc.new_step_expression_evaluator(env).interpolate(&step.run);
     let shell_command = step.shell_command();
     let mut name = format!("workflow/{}", step.id);
@@ -755,42 +770,395 @@ async fn execute_step_body(
     } else {
         logger.debug(format!("Wrote add-mask command to '{name}'"));
     }
-    host.write_script(&name, &script)?;
-    let script_path = format!("{}/{name}", host.act_path_string());
+    let script_path = if let Some(host) = &host {
+        host.write_script(&name, &script)?;
+        format!("{}/{name}", host.act_path_string())
+    } else {
+        let Some(container) = &container else {
+            return Err(RunnerError::Message {
+                message: "host environment is not initialized".to_owned(),
+            });
+        };
+        if !container.is_dry_run() {
+            container
+                .copy_files(
+                    container.act_path(),
+                    &[FileEntry::new(
+                        name.clone(),
+                        0o755,
+                        script.clone().into_bytes(),
+                    )],
+                )
+                .await?;
+        }
+        format!("{}/{name}", container.act_path())
+    };
     let cmdline = shell_command.replacen("{0}", &script_path, 1);
     let mut command =
         split_shell_words(&cmdline).map_err(|message| RunnerError::Message { message })?;
-    apply_extra_path(rc, env);
-    let Some(program) = command.first().cloned() else {
-        return Err(RunnerError::Message {
-            message: "Cannot find:  in PATH".to_owned(),
-        });
-    };
-    let Some(resolved) = find_in_path(&program, env) else {
-        let message = format!("Cannot find: {program} in PATH");
-        let raw_logger = logger.with_raw_output();
-        let level = if rc.config.log_output {
-            LogLevel::Info
-        } else {
-            LogLevel::Debug
+    if let Some(host) = &host {
+        let working_directory = effective_working_directory(host, &workdir);
+        apply_extra_path(rc, env);
+        let Some(program) = command.first().cloned() else {
+            return Err(RunnerError::Message {
+                message: "Cannot find:  in PATH".to_owned(),
+            });
         };
-        raw_logger.emit(level, format!("{message}\n"));
-        return Err(RunnerError::Message { message });
+        let Some(resolved) = find_in_path(&program, env) else {
+            let message = format!("Cannot find: {program} in PATH");
+            let raw_logger = logger.with_raw_output();
+            let level = if rc.config.log_output {
+                LogLevel::Info
+            } else {
+                LogLevel::Debug
+            };
+            raw_logger.emit(level, format!("{message}\n"));
+            return Err(RunnerError::Message { message });
+        };
+        command[0] = resolved.to_string_lossy().into_owned();
+        execute_host_command(
+            rc,
+            &command,
+            env,
+            &working_directory,
+            logger,
+            cancellation,
+            timeout_minutes,
+            if_expression,
+            stage,
+            step,
+        )
+        .await
+    } else {
+        let Some(container) = container else {
+            return Err(RunnerError::Message {
+                message: "host environment is not initialized".to_owned(),
+            });
+        };
+        apply_extra_path_container(rc, &container, env);
+        execute_container_command(
+            rc,
+            &container,
+            &command,
+            env,
+            &workdir,
+            logger,
+            cancellation,
+            timeout_minutes,
+            if_expression,
+            stage,
+        )
+        .await
+    }
+}
+
+#[derive(Debug)]
+struct ContainerStepFiles {
+    output_path: String,
+    state_path: String,
+    path_path: String,
+    env_path: String,
+    summary_path: String,
+}
+
+enum StepFiles {
+    Host(crate::host::StepFiles),
+    Container(ContainerStepFiles),
+}
+
+async fn prepare_step_files(
+    rc: &mut RunContext,
+    env: &mut BTreeMap<String, String>,
+) -> Result<StepFiles, RunnerError> {
+    if let Some(host) = rc.host_env.clone() {
+        let files = host.prepare_step_files()?;
+        env.insert("GITHUB_OUTPUT".to_owned(), files.output_var.clone());
+        env.insert("GITHUB_STATE".to_owned(), files.state_var.clone());
+        env.insert("GITHUB_PATH".to_owned(), files.path_var.clone());
+        env.insert("GITHUB_ENV".to_owned(), files.env_var.clone());
+        env.insert("GITHUB_STEP_SUMMARY".to_owned(), files.summary_var.clone());
+        return Ok(StepFiles::Host(files));
+    }
+    if let Some(container) = rc.container_env.clone() {
+        let act = container.act_path().to_owned();
+        if !container.is_dry_run() {
+            // Mirrors pkg/runner/step.go:165-195 @9ae6f10: truncate the five
+            // runner file-command files before every step.
+            let entries = vec![
+                FileEntry::new("workflow/outputcmd.txt", 0o666, Vec::new()),
+                FileEntry::new("workflow/statecmd.txt", 0o666, Vec::new()),
+                FileEntry::new("workflow/pathcmd.txt", 0o666, Vec::new()),
+                FileEntry::new("workflow/envs.txt", 0o666, Vec::new()),
+                FileEntry::new("workflow/SUMMARY.md", 0o666, Vec::new()),
+            ];
+            container.copy_files(&act, &entries).await?;
+        }
+        let make = |name: &str| format!("{act}/workflow/{name}");
+        let files = ContainerStepFiles {
+            output_path: make("outputcmd.txt"),
+            state_path: make("statecmd.txt"),
+            path_path: make("pathcmd.txt"),
+            env_path: make("envs.txt"),
+            summary_path: make("SUMMARY.md"),
+        };
+        env.insert("GITHUB_OUTPUT".to_owned(), files.output_path.clone());
+        env.insert("GITHUB_STATE".to_owned(), files.state_path.clone());
+        env.insert("GITHUB_PATH".to_owned(), files.path_path.clone());
+        env.insert("GITHUB_ENV".to_owned(), files.env_path.clone());
+        env.insert("GITHUB_STEP_SUMMARY".to_owned(), files.summary_path.clone());
+        return Ok(StepFiles::Container(files));
+    }
+    Err(RunnerError::Message {
+        message: "host environment is not initialized".to_owned(),
+    })
+}
+
+async fn process_container_file_commands(
+    rc: &mut RunContext,
+    logger: &RunLogger,
+    container: &ContainerEnvironment,
+    files: &ContainerStepFiles,
+    dryrun: bool,
+    errors: &mut Vec<String>,
+) {
+    if dryrun || container.is_dry_run() {
+        return;
+    }
+    match container.read_env_file_text(&files.env_path).await {
+        Ok(Some(content)) => match crate::commands::parse_env_file(&content) {
+            Ok(entries) => {
+                if let Err(error) = apply_github_env_entries(rc, logger, entries) {
+                    errors.push(error.message);
+                }
+            }
+            Err(error) => errors.push(error.to_string()),
+        },
+        Ok(None) => {}
+        Err(error) => errors.push(error.to_string()),
+    }
+    for (path, target) in [
+        (&files.state_path, EnvFileTarget::State),
+        (&files.output_path, EnvFileTarget::Output),
+    ] {
+        match container.read_env_file_text(path).await {
+            Ok(Some(content)) => match crate::commands::parse_env_file(&content) {
+                Ok(entries) => apply_env_entries(rc, logger, entries, target),
+                Err(error) => errors.push(error.to_string()),
+            },
+            Ok(None) => {}
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+    match container.read_file_text(&files.summary_path).await {
+        Ok(content) => emit_summary_content(logger, &content),
+        Err(error) => errors.push(error.to_string()),
+    }
+    match container.read_file_text(&files.path_path).await {
+        Ok(content) => apply_path_content(rc, logger, &content),
+        Err(error) => errors.push(error.to_string()),
+    }
+}
+
+fn apply_extra_path_container(
+    rc: &RunContext,
+    container: &ContainerEnvironment,
+    env: &mut BTreeMap<String, String>,
+) {
+    if rc.extra_path.is_empty() {
+        return;
+    }
+    let current = env
+        .get("PATH")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .unwrap_or_else(|| container.image_path().to_owned());
+    let mut parts = rc.extra_path.clone();
+    parts.push(current);
+    env.insert("PATH".to_owned(), parts.join(":"));
+}
+
+fn process_container_chunk(
+    rc: &mut RunContext,
+    handler: &mut CommandHandler,
+    pending: &mut Vec<u8>,
+    chunk: &[u8],
+    logger: &RunLogger,
+    log_output: bool,
+) {
+    pending.extend_from_slice(chunk);
+    while let Some(position) = pending.iter().position(|&byte| byte == b'\n') {
+        let line_bytes: Vec<u8> = pending.drain(..=position).collect();
+        let line = String::from_utf8_lossy(&line_bytes).into_owned();
+        let keep = handler.handle_line(rc, logger, &line);
+        if keep {
+            let level = if log_output {
+                LogLevel::Info
+            } else {
+                LogLevel::Debug
+            };
+            logger.with_raw_output().emit(level, line);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_container_command(
+    rc: &mut RunContext,
+    container: &ContainerEnvironment,
+    command: &[String],
+    env: &BTreeMap<String, String>,
+    raw_workdir: &str,
+    logger: &RunLogger,
+    cancellation: &CancellationToken,
+    timeout_minutes: Option<i64>,
+    if_expression: &str,
+    stage: StepStage,
+) -> Result<(), RunnerError> {
+    // Mirrors containerReference.Exec pkg/container/docker_run.go:157-165 and
+    // RunContext.startJobContainer exec logging @9ae6f10.
+    logger.info(format!(
+        "  \u{1f433}  docker exec cmd=[{}] user= workdir={raw_workdir}",
+        command.join(" ")
+    ));
+    if container.is_dry_run() {
+        return Ok(());
+    }
+    let runtime = container.runtime().ok_or_else(|| RunnerError::Message {
+        message: "container runtime is not available (no Docker-compatible daemon connection; check DOCKER_HOST or --container-daemon-socket)".to_owned(),
+    })?;
+    let id = container
+        .job_container_id()
+        .ok_or_else(|| RunnerError::Message {
+            message: "job container is not running".to_owned(),
+        })?;
+    let resolved_workdir = if raw_workdir.is_empty() {
+        container.workspace().to_owned()
+    } else if raw_workdir.starts_with('/') {
+        raw_workdir.to_owned()
+    } else {
+        format!("{}/{}", container.workspace(), raw_workdir)
     };
-    command[0] = resolved.to_string_lossy().into_owned();
-    execute_host_command(
-        rc,
-        &command,
-        env,
-        &working_directory,
-        logger,
-        cancellation,
-        timeout_minutes,
-        if_expression,
-        stage,
-        step,
-    )
-    .await
+    let request = ExecRequest {
+        command: command.to_vec(),
+        env: env
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect(),
+        user: None,
+        working_dir: Some(resolved_workdir),
+        tty: false,
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let sink = log_sink(move |_stream, bytes| {
+        let _ = tx.send(bytes.to_vec());
+    });
+    let exec_cancel = CancellationToken::new();
+    let exec_future = runtime.exec(id, &request, &sink, &exec_cancel);
+    tokio::pin!(exec_future);
+
+    let deadline = timeout_minutes.map(|minutes| {
+        let seconds = if minutes > 0 {
+            minutes.saturating_mul(60) as u64
+        } else {
+            0
+        };
+        Instant::now() + Duration::from_secs(seconds)
+    });
+    let log_output = rc.config.log_output;
+    let mut handler = CommandHandler::new();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut exec_result: Option<Result<act_container::ExitCode, act_container::ContainerError>> =
+        None;
+    let mut cancelled_handled = false;
+    let mut timed_out = false;
+    let mut cancelled_by_job = false;
+
+    loop {
+        if exec_result.is_some() {
+            while let Ok(chunk) = rx.try_recv() {
+                process_container_chunk(rc, &mut handler, &mut pending, &chunk, logger, log_output);
+            }
+            break;
+        }
+        if let Some(deadline) = deadline
+            && Instant::now() >= deadline
+        {
+            timed_out = true;
+            exec_cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(5), &mut exec_future).await;
+            break;
+        }
+        tokio::select! {
+            chunk = rx.recv() => {
+                if let Some(chunk) = chunk {
+                    process_container_chunk(
+                        rc,
+                        &mut handler,
+                        &mut pending,
+                        &chunk,
+                        logger,
+                        log_output,
+                    );
+                }
+            }
+            result = &mut exec_future => {
+                exec_result = Some(result);
+            }
+            _ = cancellation.cancelled(), if !cancelled_handled => {
+                cancelled_handled = true;
+                rc.cancelled = true;
+                logger.info(format!(
+                    "Reevaluate condition {if_expression} due to cancellation"
+                ));
+                let keep = is_step_enabled(rc, env, if_expression, stage);
+                let keep_running = matches!(keep, Ok(true));
+                logger.info(format!(
+                    "Result condition keepStepRunning={keep_running}"
+                ));
+                if !keep_running || keep.is_err() {
+                    cancelled_by_job = true;
+                    exec_cancel.cancel();
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        &mut exec_future,
+                    )
+                    .await;
+                    break;
+                }
+            }
+        }
+    }
+
+    if timed_out {
+        return Err(RunnerError::Message {
+            message: "context deadline exceeded".to_owned(),
+        });
+    }
+    if cancelled_by_job {
+        return Err(RunnerError::Message {
+            message: "context canceled".to_owned(),
+        });
+    }
+    match exec_result {
+        Some(Ok(exit)) => match exit.code() {
+            0 => Ok(()),
+            127 => Err(RunnerError::Message {
+                message: "exitcode '127': command not found, please refer to https://github.com/nektos/act/issues/107 for more information".to_owned(),
+            }),
+            code => Err(RunnerError::Message {
+                message: format!("exitcode '{code}': failure"),
+            }),
+        },
+        Some(Err(act_container::ContainerError::Cancelled)) => Err(RunnerError::Message {
+            message: "context canceled".to_owned(),
+        }),
+        Some(Err(error)) => Err(RunnerError::Message {
+            message: error.to_string(),
+        }),
+        None => Err(RunnerError::Message {
+            message: "container exec did not complete".to_owned(),
+        }),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -993,7 +1361,10 @@ fn setup_shell(rc: &mut RunContext, step: &mut Step, env: &BTreeMap<String, Stri
             if find_in_path(first, &probe_env).is_none() {
                 step.shell = second.to_owned();
             }
-        } else if !rc.platform_image().is_empty() {
+        } else if !rc.container_image().is_empty() {
+            // Mirrors pkg/runner/step_run.go:197 @9ae6f10: only the job
+            // `container:` image selects sh by default; platform images keep
+            // GitHub's default bash shell.
             step.shell = "sh".to_owned();
         }
     } else {

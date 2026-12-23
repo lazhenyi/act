@@ -3,8 +3,8 @@
 //! Mirrors the context-related parts of `RunContext` in
 //! `pkg/runner/run_context.go @9ae6f10`: GitHub context assembly, `env`
 //! merging, runtime-action variables, job/step contexts, platform detection,
-//! and job enablement checks. Container creation, mounts, service containers,
-//! and step execution are deliberately left to later runner steps.
+//! and job enablement checks. Container creation, mounts, and service
+//! containers live in [`crate::container`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,6 +15,7 @@ use act_workflow::model::{GitInfo, GithubContext, JobContext, NoGitInfo, Run, St
 use act_workflow::workflow::{Job, JobType, Step, runs_on_labels};
 
 use crate::auth::create_signed_authorization_token;
+use crate::container::ContainerEnvironment;
 use crate::error::RunnerError;
 use crate::expression::ExpressionEvaluator;
 use crate::host::HostEnvironment;
@@ -85,6 +86,35 @@ pub struct Config {
     pub action_cache_dir: String,
     /// Shared mask registry visible to the presentation formatter.
     pub masks: MaskRegistry,
+    /// Bind the working directory instead of mounting a named workspace
+    /// volume (`BindWorkdir`).
+    pub bind_workdir: bool,
+    /// Pull container images even when a matching local image exists
+    /// (`ForcePull`).
+    pub force_pull: bool,
+    /// Keep job and service containers after a successful job
+    /// (`ReuseContainers`).
+    pub reuse_containers: bool,
+    /// Desired container platform in `os/arch` form (`ContainerArchitecture`).
+    pub container_architecture: String,
+    /// Daemon socket URI bind-mounted into job containers, or `-` to skip
+    /// mounting it (`ContainerDaemonSocket`).
+    pub container_daemon_socket: String,
+    /// Network mode for job containers (`ContainerNetworkMode`, `--network`).
+    pub container_network_mode: String,
+    /// Run job and service containers privileged (`Privileged`).
+    pub privileged: bool,
+    /// User namespace mode for containers (`UsernsMode`).
+    pub userns_mode: String,
+    /// Capabilities added to containers (`ContainerCapAdd`).
+    pub container_cap_add: Vec<String>,
+    /// Capabilities dropped from containers (`ContainerCapDrop`).
+    pub container_cap_drop: Vec<String>,
+    /// Operator container options for the job container (`ContainerOptions`).
+    pub container_options: String,
+    /// Policy for workflow container options: `auto`, `restrict`, or `allow`
+    /// (`ContainerOptionsPolicy`).
+    pub container_options_policy: String,
 }
 
 /// Process-level overrides read by `set_action_runtime_vars`.
@@ -122,8 +152,9 @@ impl RuntimeEnvironment {
 
 /// State for one job execution (`RunContext` in `pkg/runner/run_context.go`).
 ///
-/// Only the context/environment portion is implemented in S07; container
-/// handles, mount state, and cleanup callbacks are deferred.
+/// Host scratch files live in [`RunContext::host_env`] and container job state
+/// in [`RunContext::container_env`]; expression contexts and runner file
+/// command state are shared by both execution modes.
 #[derive(Default)]
 pub struct RunContext {
     /// Context name used in container naming (`Name`).
@@ -168,6 +199,8 @@ pub struct RunContext {
     pub output_mappings: BTreeMap<(String, String), (String, String)>,
     /// Host-mode scratch environment for the current job.
     pub host_env: Option<HostEnvironment>,
+    /// Container-mode job/services environment for the current job.
+    pub container_env: Option<ContainerEnvironment>,
 }
 
 impl fmt::Display for RunContext {
@@ -549,6 +582,11 @@ impl RunContext {
         if let Some(host) = &self.host_env {
             github.event_path = format!("{}/workflow/event.json", host.act_path_string());
             github.workspace = host.to_container_path(&self.config.workdir);
+        } else if let Some(container) = &self.container_env {
+            // Mirrors pkg/runner/run_context.go:980-981 @9ae6f10: container jobs
+            // see the container act path and workspace path, not host paths.
+            github.event_path = format!("{}/workflow/event.json", container.act_path());
+            github.workspace = container.workspace().to_owned();
         }
         github
     }

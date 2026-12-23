@@ -3,15 +3,20 @@
 //! Messages that surface in job condition failures keep the Go wording from
 //! `pkg/runner/expression.go` and `pkg/runner/run_context.go`.
 
+use act_container::ContainerError;
 use act_expr::EvalError;
 use act_workflow::WorkflowError;
 
-/// Failure raised while evaluating expressions or building runner contexts.
+/// Failure raised while evaluating expressions, building contexts, or
+/// managing job containers.
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
     /// Underlying expression parse/evaluation error from `act-expr`.
     #[error(transparent)]
     Expression(#[from] EvalError),
+    /// Container daemon or container option failure from `act-container`.
+    #[error(transparent)]
+    Container(#[from] ContainerError),
     /// An expression string opened with `'` but never closed.
     #[error("unclosed string.")]
     UnclosedString,

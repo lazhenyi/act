@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use act_container::{
+    BollardRuntime, ContainerRuntime, DEFAULT_TIMEOUT, socket::COMMON_SOCKET_LOCATIONS,
+    socket::get_socket_and_host,
+};
 use act_core::logging::{EventSink, LogEvent, LogLevel};
 use act_runner::{Config, MaskRegistry, Runner, RuntimeEnvironment};
 use act_workflow::PlannerError;
@@ -228,6 +232,32 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| defaults.action_cache_path.clone());
 
+    // Mirrors cmd/root.go:405-412 @9ae6f10: resolve the daemon socket/host
+    // pair and expose the resolved socket URI to the runner.
+    let requested_socket = string_arg(matches, "container-daemon-socket");
+    let env_lookup = |key: &str| process_env.get(key).cloned();
+    let exists = |path: &str| Path::new(path).exists();
+    let (container_daemon_socket, container_runtime): (String, Option<Arc<dyn ContainerRuntime>>) =
+        match get_socket_and_host(
+            &requested_socket,
+            &env_lookup,
+            &exists,
+            COMMON_SOCKET_LOCATIONS,
+        ) {
+            Ok(resolved) => {
+                let runtime = if resolved.host.is_empty() {
+                    None
+                } else {
+                    BollardRuntime::connect(&resolved.host, DEFAULT_TIMEOUT)
+                        .ok()
+                        .map(|runtime| Arc::new(runtime) as Arc<dyn ContainerRuntime>)
+                };
+                (resolved.socket, runtime)
+            }
+            Err(_) => (requested_socket, None),
+        };
+    let force_pull = !get_bool(matches, "action-offline-mode") && get_bool(matches, "pull");
+
     let config = Config {
         actor: string_arg(matches, "actor"),
         workdir: workdir.to_string_lossy().into_owned(),
@@ -252,6 +282,18 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         runtime: RuntimeEnvironment::from_process(now_unix),
         action_cache_dir,
         masks: masks.clone(),
+        bind_workdir: get_bool(matches, "bind"),
+        force_pull,
+        reuse_containers: get_bool(matches, "reuse"),
+        container_architecture: string_arg(matches, "container-architecture"),
+        container_daemon_socket,
+        container_network_mode: string_arg(matches, "network"),
+        privileged: get_bool(matches, "privileged"),
+        userns_mode: string_arg(matches, "userns"),
+        container_cap_add: get_string_array(matches, "container-cap-add"),
+        container_cap_drop: get_string_array(matches, "container-cap-drop"),
+        container_options: string_arg(matches, "container-options"),
+        container_options_policy: string_arg(matches, "container-options-policy"),
         ..Config::default()
     };
     let secret_values: Vec<String> = if insecure_secrets {
@@ -267,7 +309,10 @@ pub(crate) fn execute(matches: &ArgMatches, defaults: &RuntimeDefaults) -> Resul
         masks: masks.clone(),
         insecure_secrets,
     });
-    let runner = Runner::new(config).map_err(|error| error.to_string())?;
+    let mut runner = Runner::new(config).map_err(|error| error.to_string())?;
+    if let Some(container_runtime) = container_runtime {
+        runner = runner.with_container_runtime(container_runtime);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

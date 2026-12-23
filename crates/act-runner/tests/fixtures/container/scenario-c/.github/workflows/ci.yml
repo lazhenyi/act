@@ -1,0 +1,13 @@
+name: scenario-c
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - name: inspect
+        run: |
+          if [ -f host-seed.txt ]; then echo "seed=visible"; cat host-seed.txt; else echo "seed=missing"; fi
+          echo "copied" > created.txt

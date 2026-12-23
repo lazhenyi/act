@@ -386,6 +386,10 @@ pub struct ContainerSpec {
     pub cap_drop: Vec<String>,
     /// Allocate a pseudo-TTY.
     pub tty: bool,
+    /// Optional user override (`user`, `uid`, `user:group`, `uid:gid`).
+    pub user: Option<String>,
+    /// Optional hostname override.
+    pub hostname: Option<String>,
 }
 
 impl ContainerSpec {
@@ -411,6 +415,8 @@ impl ContainerSpec {
             cap_add: Vec::new(),
             cap_drop: Vec::new(),
             tty: false,
+            user: None,
+            hostname: None,
         }
     }
 }

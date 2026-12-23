@@ -13,12 +13,15 @@
 //!
 //! S08 adds the host-mode execution MVP: workflow command and runner
 //! file-command processing, host run-step execution, plan/matrix
-//! orchestration, and structured event logging. Container lifecycle,
+//! orchestration, and structured event logging. S10 adds container jobs and
+//! service containers through `act-container`: platform to image mapping,
+//! workspace bind/mount setup, container run steps, and cleanup.
 //! JavaScript/docker actions, reusable workflows, and artifact services
 //! remain for later steps.
 
 pub mod auth;
 pub mod commands;
+pub mod container;
 pub mod context;
 pub mod error;
 pub mod expression;
@@ -35,10 +38,17 @@ pub use auth::{
 };
 pub use commands::{
     CommandFileError, CommandHandler, EnvFileError, EnvFileTarget, ParsedCommand,
+    apply_env_entries, apply_github_env_entries, apply_path_content, emit_summary_content,
     is_blocked_env_name, parse_env_file, parse_key_value_pairs, parse_path_file,
     process_env_file_command, process_github_env_file_command, process_summary_file_command,
     read_env_file, try_parse_raw_action_command, unescape_command_data, unescape_command_property,
     update_extra_path_from_file,
+};
+pub use container::{
+    CONTAINER_ACT_PATH, ContainerEnvironment, DEFAULT_CONTAINER_PATH, DEFAULT_DOCKER_SOCKET,
+    get_binds_and_mounts, get_docker_daemon_socket_mount_path, get_service_binds_and_mounts,
+    job_container_network_mode, parse_container_platform, parse_port_specs, resolve_network_name,
+    start_job_container, to_container_path,
 };
 pub use context::{
     Config, RunContext, RuntimeEnvironment, create_container_name, merge_maps, nested_map_lookup,

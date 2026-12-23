@@ -14,6 +14,7 @@ version = "0.2.91"
 name = "act-cli"
 version = "0.2.91"
 dependencies = [
+ "act-container",
  "act-core",
  "act-runner",
  "act-workflow",
@@ -65,11 +66,14 @@ dependencies = [
 name = "act-runner"
 version = "0.2.91"
 dependencies = [
+ "act-container",
  "act-core",
  "act-expr",
  "act-workflow",
+ "async-trait",
  "regex",
  "serde_json",
+ "tar",
  "tempfile",
  "thiserror",
  "tokio",
