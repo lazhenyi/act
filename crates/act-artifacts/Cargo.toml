@@ -7,20 +7,20 @@ license-file.workspace = true
 
 [dependencies]
 act-core.workspace = true
-axum = "0.8"
-base64 = "0.22"
-cap-std = "4"
+axum.workspace = true
+base64.workspace = true
+cap-std.workspace = true
 chrono.workspace = true
-futures-util = "0.3"
-getrandom = "0.4"
-hmac = "0.12"
-httpdate = "1.0"
+futures-util.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+httpdate.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "macros", "sync", "time", "io-util", "fs"] }
-tokio-util = { version = "0.7", features = ["rt", "io"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "macros", "sync", "time", "io-util", "fs"] }
+tokio-util = { workspace = true, features = ["rt", "io"] }
 
 [dev-dependencies]
 tempfile.workspace = true

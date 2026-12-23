@@ -10,20 +10,20 @@ name = "act"
 path = "src/main.rs"
 
 [dependencies]
-act-artifacts = { path = "../act-artifacts" }
-act-container = { path = "../act-container" }
+act-artifacts.workspace = true
+act-container.workspace = true
 act-core.workspace = true
-act-runner = { path = "../act-runner" }
+act-runner.workspace = true
 act-workflow.workspace = true
 chrono.workspace = true
 clap.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
-rpassword = "7.4"
+reqwest = { workspace = true, features = ["blocking", "rustls"] }
+rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "signal"] }
+tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 tempfile.workspace = true

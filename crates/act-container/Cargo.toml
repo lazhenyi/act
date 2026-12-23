@@ -5,22 +5,22 @@ version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 
-[lints]
-workspace = true
-
 [dependencies]
-async-trait = "0.1.92"
-base64 = "0.22.1"
-bollard = "0.22.0"
-bytes = "1"
-futures-util = "0.3"
+async-trait.workspace = true
+base64.workspace = true
+bollard.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tar = "0.4.46"
+tar.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["io-util", "rt", "sync", "time"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true
