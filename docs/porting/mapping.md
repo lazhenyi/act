@@ -211,3 +211,69 @@ commit `9ae6f10`:
 - `.env`/YAML secrets/vars/inputs project files, interactive secret prompts (now a clear error), GitHub CLI token lookup, interactive default-image survey, Docker socket/host detection warnings, artifact/cache servers, `ACTIONS_CACHE_URL`, and watch mode.
 - `--list`, `--graph`, `--validate`, `--bug-report`, `--man-page`, `--watch` remain explicit not-implemented placeholders; ANSI colors/`CLICOLOR`/`sanitizeTerminal` and logrus non-job root-log formatting remain deferred.
 - Windows host e2e was not run; Linux host e2e in WSL covers host shell/log/exit behavior, while Windows shell selection/`Path` case-insensitivity code paths are unit-tested through shared logic.
+
+## Step S09: `act-container` port and `bollard` adapter
+
+### Go source to Rust mapping
+
+| Go source | Rust target | Notes |
+| --- | --- | --- |
+| `pkg/container/container_types.go` (`NewContainerInput`, `Container`, `FileEntry`, `Health`, `UnsafeOptionsHint`, `NewDockerPullExecutorInput`) | `crates/act-container/src/types.rs`, `crates/act-container/src/runtime.rs`, `crates/act-container/src/options.rs` (`UNSAFE_OPTIONS_HINT`) | Domain newtypes (`ContainerId`, `ContainerName`, `ImageRef`, `NetworkName`, `VolumeName`, `ContainerPath`, `Platform`) and request/response types replace Go's `io.Writer` + `common.Executor` signatures; no `bollard` type crosses the public API. |
+| `pkg/container/docker_run.go:46-208,281-353,427-563,638-677` (container reference lifecycle, `connect`, `find`, `remove`, `create`, `extractFromImageEnv`, `tryReadUID/GID`, `GetHealth`) | `crates/act-container/src/runtime.rs`, `crates/act-container/src/bollard_runtime.rs` | `ContainerRuntime` exposes create/start/inspect/wait/logs/exec/copy/remove/list/find/health; inspect implements the Go `GetHealth` no-healthcheck and status table; create maps `ContainerSpec` (plus `NetworkAliases` for user-defined non-host networks as `NetworkingConfig`). |
+| `pkg/container/docker_run.go:565-724,860-934` (`exec`, `waitForCommand`, `attach`, `start`, `wait`) | `crates/act-container/src/bollard_runtime.rs` (`exec`, `wait_container`, `logs`) | Exec streams stdout/stderr to `LogSink`, returns `ExitCode` (Go 127/error wording is left to the S10 runner); wait condition `not-running` returns exit code (bollard's nonzero `DockerContainerWaitError` is converted back to `ExitCode`) and honours `CancellationToken`. |
+| `pkg/container/docker_run.go:119-147,726-858` (`Copy`, `CopyDir`, `GetContainerArchive`, `CopyTarStream`, `copyContent`) | `crates/act-container/src/runtime.rs` (`copy_to_container`, `copy_from_container`, `copy_files`, `copy_archive_to_dir`), `crates/act-container/src/archive.rs` | Tar semantics preserved: entries archive for `copy_files`; mkdir tar uploaded to `/` then content archive uploaded to destination for `copy_archive_to_dir`. Directory walking/gitignore tar collection (`copyDir`) stays with the runner/filesystem step (S10). |
+| `pkg/container/docker_socket.go` (`CommonSocketLocations`, `socketLocation`, `isDockerHostURI`, `GetSocketAndHost`) | `crates/act-container/src/socket.rs` | Environment lookup, existence probe, and location list are injected; `DOCKER_HOST` presence (even empty), `-` no-mount, default discovery, and URI validation follow the Go case table. |
+| `pkg/container/docker_images.go`, `docker_images_platform_test.go` (`ImageExistsLocally`, `imageInspect`, `platformSpec`, `isUnsupportedImageInspectPlatform`, `RemoveImage`) | `crates/act-container/src/image.rs`, `crates/act-container/src/bollard_runtime.rs` (`inspect_image`, `image_exists`, `remove_image`) | Platform filter passes through inspect and falls back on the API 1.49 `"platform" requires API version` error; `platformSpec` splits on first `/`; `image_exists` compares `os/arch`; `remove_image` returns `false` when absent. |
+| `pkg/container/docker_pull.go`, `docker_pull_test.go`, `docker_auth.go` (`NewDockerPullExecutor`, `getImagePullOptions`, `cleanImage`, `LoadDockerAuthConfig(s)`) | `crates/act-container/src/image.rs`, `crates/act-container/src/bollard_runtime.rs` (`pull_image`, `ensure_image`) | `clean_image` ports `ParseAnyReference`/`ParseNormalizedNamed` normalization; pull resolves explicit username/password or `config.json` `auths`, base64 URL-safe encodes the JSON payload, retries once without credentials on `unauthorized`. `--force` skip logic is the default `ensure_image`. |
+| `pkg/container/docker_options_policy.go`, `docker_options_policy_test.go`, `docker_cli.go` (pure helpers) | `crates/act-container/src/options.rs` | `merge_container_options` ports the restricted file/host checks, hint wrapping, base bind preservation and `keepOperatorCapDrop`/`normalizeCap`. Ported pure helpers: `shell_split`, `parse_logging_opts`, `parse_security_opts` (seccomp profile read/compact via injected reader), `parse_system_paths`, `parse_storage_opts`, `parse_device`/`parse_linux_device`/`valid_device_mode`/`validate_device`/`validate_linux_path` (POSIX clean), `validate_device_cgroup_rule`, `convert_to_standard_notation`, memory/CPU parsing, `is_host_bind`. |
+| `pkg/container/parse_env_file.go` | `crates/act-container/src/archive.rs` (`parse_env_file`, `update_env_from_archive`) | Single-line `KEY=VALUE`, PowerShell `KEY<<DELIMITER` blocks, first-line UTF-8 BOM stripping, and Go error wording. |
+| `pkg/container/docker_network.go`, `docker_volume.go` | `crates/act-container/src/bollard_runtime.rs` (`create_network`, `remove_network`, `remove_volume`) | Create lists first and creates bridge/local only when missing; remove removes only networks with no endpoints (ignoring per-remove errors like Go's debug log); volume removal only when the volume appears in the list. |
+| `pkg/container/docker_logger.go` | `crates/act-container/src/bollard_runtime.rs` (`pull_image` stream handling) | `bollard` already converts `errorDetail.message` into `DockerStreamError`; adapter propagates it as `ContainerError::Daemon` without leaking client types. |
+
+### Go test to Rust test mapping
+
+| Go test | Rust tests | Cases |
+| --- | --- | --- |
+| `docker_socket_test.go` (`TestGetSocketAndHostWithSocket`, `...NoSocket`, `...OnlySocket`, `...DontMount`, `...NoHostNoSocket`, `...NoHostNoSocketDefaultLocation`, `...NoHostInvalidSocket`, `...OnlySocketValidButUnusualLocation`) | `socket.rs` unit tests: `with_socket_and_docker_host_keeps_both`, `no_socket_defaults_to_docker_host`, `only_socket_uses_default_host_location`, `dash_does_not_mount`, `no_host_no_socket_uses_default`, `no_host_no_socket_default_location_from_custom_probe`, `no_host_invalid_socket_is_an_error`, `only_socket_valid_but_unusual_location_sets_host` | 8 tests (+3 added: URI detection, env expansion, empty `DOCKER_HOST`) |
+| `docker_pull_test.go` (`TestCleanImage`, `TestGetImagePullOptions`) | `image.rs`: `clean_image_matches_go_table` (7 rows), `pull_auth_without_credentials_has_no_header`, `pull_auth_from_explicit_username_password_matches_go`, `pull_auth_from_docker_config_matches_go` | 7 + 3 assertions; both Go expected base64 payloads match byte-for-byte |
+| `docker_images_platform_test.go` cases (`imageExistsLocally` fake-inspect table) | `image.rs`: `image_matches_platform_matches_go_cases`, `unsupported_platform_inspect_error_detection_matches_go`, `platform_spec_matches_go_rules` | 5 platform compare cases, 3 error-message cases, 7 platformSpec cases |
+| `docker_options_policy_test.go` (`TestRestrictedContainerOptionsRejected`, `...Allowed`, `TestUnrestrictedContainerOptionsKeepWorking`, `TestOperatorCapDropSurvivesOptions`) | `options.rs`: `restricted_container_options_rejected_matches_go`, `restricted_container_options_allowed_matches_go`, `unrestricted_container_options_keep_working_matches_go`, `operator_cap_drop_survives_options_matches_go` | 26 rejected, 14 allowed, 1 unrestricted, 2 operator cap-drop cases |
+| `docker_cli_test.go` (`TestValidateDevice`, `TestParseDevice`, `TestParseSystemPaths`, `TestParseLoggingOpts`, `TestConvertToStandardNotation`) | `options.rs`: `validate_device_matches_go_cases` (9 valid + 19 invalid with exact Go messages), `parse_device_matches_go_cases` (4 mappings + CDI + combined options), `parse_system_paths_matches_go_cases` (5), `logging_opts_match_go_cases` (2 Go + KV map), `convert_to_standard_notation_matches_go_cases` (5 valid + 3 invalid) | 37 Go-derived option cases; additional source-derived tests for security/storage opts, memory/CPU, cgroup rules, host-bind classification |
+| `parse_env_file.go` (no Go unit test) | `archive.rs`: `parse_env_file_mirrors_go_rules`, `env_archive_updates_map`, tar roundtrip/dir archive tests | 4 tests |
+
+Unit test totals (`cargo test -p act-container --lib -- --list`): 41 tests — `socket` 11, `image` 12, `options` 14, `archive` 4. Integration: 1 env-gated test in `crates/act-container/tests/podman_integration.rs` (counts as skipped-pass when `ACT_CONTAINER_INTEGRATION` is unset; no `#[ignore]`).
+
+### Real Podman integration evidence (WSL `act-verify`)
+
+Environment: WSL Ubuntu, rootless Podman 5.7.0, socket `/run/user/1001/podman/podman.sock`, cached image `docker.io/library/alpine:3.20` (ID `sha256:bf8527eb54c3680e728d5b4b383a8ba730d72dae7236fbc8dff97ed6b224a731`).
+
+```sh
+wsl -u root -- runuser -l act-verify -c "cd /mnt/c/Users/ZhenYi/Documents/Code/prepare/Action && ACT_CONTAINER_INTEGRATION=1 CARGO_TARGET_DIR=/home/act-verify/target-action/workspace cargo test -p act-container --test podman_integration -- --nocapture"
+```
+
+Observed output (summary):
+
+```text
+[podman-it] host=unix:///run/user/1001/podman/podman.sock image=docker.io/library/alpine:3.20
+[podman-it] ping version=5.7.0 api=1.41 os=linux arch=amd64
+[podman-it] image checks passed for docker.io/library/alpine:3.20
+[podman-it] lifecycle create/start/wait(7)/logs/inspect/remove passed
+[podman-it] copy/exec/exit3/cancel/volume passed
+[podman-it] network create/idempotent/remove passed
+[podman-it] all checks passed
+test result: ok. 1 passed; 0 failed; 0 ignored
+```
+
+The integration test verifies: ping/version; local `image_exists` (linux/amd64 match, windows/amd64 mismatch, missing tag false, `remove_image` missing returns false); cached `ensure_image` no-op; create/inspect/start/wait(exit 7)/logs stdout+stderr/inspect exited/remove + idempotent remove; `copy_files` upload, `copy_from_container` tar read-back, `copy_archive_to_dir` nested extraction; `exec` cat output exit 0 and stderr with exit 3; `wait_container` cancellation via `CancellationToken`; named volume creation/removal; network create/idempotent/remove. Cleanup was verified with `podman ps -a`, `podman volume ls`, `podman network ls` (no `act-s09-*` containers, volumes, or networks remain; only Podman's default `podman` network). `ACT_CONTAINER_HOST` and `ACT_CONTAINER_IMAGE` override the defaults for other daemons.
+
+### Known differences and deferred items (S09)
+
+- `pkg/container/docker_build.go` (image build, `.dockerignore` context tar) is not ported; no build method is on the runtime port yet. Deferred to the docker-action/build step.
+- `docker_cli.go` full pflag surface is not ported. Supported option flags: `--privileged`, `--cap-add/drop`, `--pid`, `--ipc`, `--uts`, `--userns`, `--cgroupns`, `--cgroup-parent`, `-v/--volume`, `--mount`, `--device`, `--device-cgroup-rule`, `--gpus`, `--volumes-from`, `--network`, `--env-file`, `--label-file`, `--security-opt`, `--tmpfs`, `--storage-opt`, `--log-driver`, `--log-opt`, `-m/--memory`, `--cpus`, `-u/--user`, `-h/--hostname`, `-w/--working-dir`, `--entrypoint`, `--domainname`, `-e/--env`, `-l/--label`, `-p/--publish`, `--expose`, health flags, `--no-healthcheck`, `--read-only`, `--init`. Unknown flags return an options error. Deferred: advanced `--network` attachment syntax (`name=...`), full list/restart/ulimit/sysctl/dns/link flags, env-file/label-file loading, and `ParseDevice` CDI parser beyond the `vendor/class=name` heuristic.
+- `merge_container_options` returns `HostConfigPatch` rather than a daemon `HostConfig`; S10 maps the patch into `ContainerSpec`/API fields. `--container-options` mounting keeps raw bind strings; structured mounts are parsed but not yet converted to runnable container specs.
+- Docker credential helpers (`credsStore`, `credHelpers`, native stores) are not resolved; only `auths` entries in `<config>/config.json` are supported. `DOCKER_AUTH_CONFIG` and `ssh://` Docker hosts are deferred; `unix://`, `npipe://` (Windows), and `tcp://`/`http://` are supported.
+- `exec` returns the daemon exit code directly; Go's 127 command-not-found and generic failure errors are left to the S10 runner.
+- `remove_container` treats a missing container as success (idempotent cleanup) and propagates other daemon errors, where Go logs every remove failure and returns nil.
+- `ContainerSpec` currently omits health-check overrides, stop signals, restart policy, and user overrides that Go `mergeContainerConfigs` can add; S10 adds these when wiring the runner.
+- `copy_dir` filesystem walking with `.gitignore` and UID/GID chown post-processing are deferred to the runner/workspace-copy step.
+- `act-container` currently has no internal crate dependency (it was allowed to use `act-core` but S09 needs none of its vocabulary; direction constraints are unaffected).
