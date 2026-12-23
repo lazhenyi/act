@@ -1,0 +1,326 @@
+//! Reusable workflow job execution.
+//!
+//! Mirrors `pkg/runner/reusable_workflow.go @9ae6f10`: local
+//! (`./.github/workflows/...`) and remote
+//! (`owner/repo/.github/workflows/...@ref`) calls resolve their workflow,
+//! plan `workflow_call`, and run the callee jobs with a `caller` context that
+//! exposes `with` inputs, secret mappings or `secrets: inherit`, caller
+//! display prefixes, and `on.workflow_call.outputs` remapping into the caller
+//! job's outputs. Unlike Go's unbounded recursion, Rust tracks active sources
+//! on the caller chain and rejects cycles and excessive nesting with a clear
+//! error instead of overflowing the stack.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::future::Future;
+use std::io::Read;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use act_actions::ActionCache;
+use act_container::ContainerRuntime;
+use act_workflow::model::Run as ModelRun;
+use act_workflow::planner::WorkflowPlanner;
+use act_workflow::workflow::Workflow;
+use act_workflow::{WorkflowError, YamlError, parse_workflow};
+use regex::Regex;
+use tokio_util::sync::CancellationToken;
+
+use crate::action::logged_action_cache;
+use crate::context::{Config, RunContext};
+use crate::error::RunnerError;
+use crate::log::RunLogger;
+use crate::runner::{JobExecution, Runner};
+
+const MAX_REUSABLE_WORKFLOW_DEPTH: usize = 10;
+
+struct RemoteReusableWorkflow {
+    org: String,
+    repo: String,
+    filename: String,
+    ref_: String,
+}
+
+/// Runs one reusable-workflow job call and returns its caller-side result.
+///
+/// Mirrors `newLocalReusableWorkflowExecutor`,
+/// `newRemoteReusableWorkflowExecutor`, `newActionCacheReusableWorkflowExecutor`,
+/// and `newReusableWorkflowExecutor`
+/// (`pkg/runner/reusable_workflow.go:21-130 @9ae6f10`), plus the caller
+/// result/output mapping of `setJobResult`/`setJobOutputs`
+/// (`pkg/runner/job_executor.go:160-199 @9ae6f10`).
+///
+/// # Errors
+///
+/// Returns a [`RunnerError`] when the `uses` reference is invalid, the path
+/// escapes the repository, the workflow cannot be loaded or planned, the
+/// nesting guard trips, or a callee job fails.
+pub(crate) async fn execute_reusable_workflow(
+    rc: RunContext,
+    logger: RunLogger,
+    cancellation: CancellationToken,
+    config: &Config,
+    event_json: &str,
+    runtime: Option<Arc<dyn ContainerRuntime>>,
+    shared_outputs: Arc<Mutex<BTreeMap<String, String>>>,
+) -> Result<JobExecution, RunnerError> {
+    let job = rc.job().ok_or_else(|| RunnerError::MissingJob {
+        job_id: rc
+            .run
+            .as_ref()
+            .map(|run| run.job_id.clone())
+            .unwrap_or_default(),
+    })?;
+    let job_type = job.job_type().map_err(RunnerError::JobType)?;
+    let uses = job.uses.clone();
+    let (source_key, workflow) = match job_type {
+        act_workflow::workflow::JobType::ReusableWorkflowLocal => {
+            let relative = uses.strip_prefix("./").unwrap_or(&uses);
+            let path = act_actions::join_under(&config.workdir, relative).map_err(|error| {
+                RunnerError::Message {
+                    message: error.to_string(),
+                }
+            })?;
+            let source_key = format!("local:{}", path.display());
+            check_reusable_chain(&rc.reusable_sources, &source_key, &uses)?;
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let contents = fs::read_to_string(&path).map_err(|error| RunnerError::Message {
+                message: error.to_string(),
+            })?;
+            let workflow = parse_loaded_workflow(&name, &contents)?;
+            (source_key, workflow)
+        }
+        act_workflow::workflow::JobType::ReusableWorkflowRemote => {
+            let remote = parse_remote_reusable_workflow(&uses).ok_or_else(|| {
+                RunnerError::Message {
+                    message: format!(
+                        "expected format {{owner}}/{{repo}}/.github/workflows/{{filename}}@{{ref}}. Actual '{uses}' Input string was not in a correct format"
+                    ),
+                }
+            })?;
+            let source_key = format!(
+                "remote:{}/{}@{}:{}",
+                remote.org, remote.repo, remote.ref_, remote.filename
+            );
+            check_reusable_chain(&rc.reusable_sources, &source_key, &uses)?;
+            let workflow = load_remote_reusable_workflow(&rc, &remote, &logger)?;
+            (source_key, workflow)
+        }
+        act_workflow::workflow::JobType::Default | act_workflow::workflow::JobType::Invalid => {
+            return Err(RunnerError::Message {
+                message: format!("job '{}' is not a reusable workflow", uses),
+            });
+        }
+    };
+
+    let planner = WorkflowPlanner::new(vec![workflow]);
+    let (mut callee_plan, planner_error) = planner.plan_event("workflow_call");
+    if let Some(error) = planner_error {
+        return Err(RunnerError::Message {
+            message: error.to_string(),
+        });
+    }
+
+    let mut caller_snapshot = rc.clone_for_caller();
+    let mut chain = rc.reusable_sources.clone();
+    chain.push(source_key);
+    caller_snapshot.reusable_sources.clone_from(&chain);
+
+    let inner = Runner::nested(
+        config.clone(),
+        event_json.to_owned(),
+        runtime,
+        rc.local_repository_cache_dirs.clone(),
+    );
+    // Erase the nested future type: reusable workflows can call reusable
+    // workflows, and Rust's async-fn opaque type cycle checker requires a
+    // boxed trait object at the recursive boundary.
+    run_nested_plan(
+        &inner,
+        &mut callee_plan,
+        logger.root(),
+        cancellation.child_token(),
+        Some(Box::new(caller_snapshot.clone_for_caller())),
+    )
+    .await?;
+
+    let mut any_ran = false;
+    let mut caller_result: Option<String> = None;
+    let mut last_ran: Option<(String, Arc<Workflow>)> = None;
+    for stage in &callee_plan.stages {
+        for run in &stage.runs {
+            let Some(job) = run.job() else {
+                continue;
+            };
+            // Mirrors Go: only default callee jobs run jobExecutor and call
+            // setJobResult/setJobOutputs on the caller. A callee job that is
+            // itself reusable updates its own caller (the intermediate job),
+            // not the outer caller.
+            if !job.uses.is_empty() {
+                continue;
+            }
+            if job.result == "success" || job.result == "failure" {
+                any_ran = true;
+                caller_result = Some(job.result.clone());
+                last_ran = Some((run.job_id.clone(), Arc::clone(&run.workflow)));
+            }
+        }
+    }
+    if !any_ran {
+        return Ok(JobExecution { result: None });
+    }
+
+    let caller_outputs = if let Some((job_id, workflow)) = last_ran {
+        let mut eval_rc = RunContext {
+            config: config.clone(),
+            run: Some(ModelRun {
+                job_id,
+                workflow: (*workflow).clone(),
+            }),
+            event_json: event_json.to_owned(),
+            matrix: BTreeMap::new(),
+            masks: config.masks.clone(),
+            caller: Some(Box::new(caller_snapshot)),
+            reusable_sources: chain,
+            local_repository_cache_dirs: rc.local_repository_cache_dirs.clone(),
+            ..RunContext::default()
+        };
+        eval_rc.init_expression_evaluator();
+        let evaluator = eval_rc.new_expression_evaluator();
+        let call_config = eval_rc
+            .run
+            .as_ref()
+            .map(|run| run.workflow.workflow_call_config())
+            .unwrap_or_default();
+        let mut outputs = BTreeMap::new();
+        for (name, output) in call_config.outputs {
+            let once = evaluator.interpolate(&output.value);
+            let twice = evaluator.interpolate(&once);
+            outputs.insert(name, twice);
+        }
+        outputs
+    } else {
+        BTreeMap::new()
+    };
+    if let Ok(mut guard) = shared_outputs.lock() {
+        guard.clear();
+        guard.extend(caller_outputs);
+    }
+    Ok(JobExecution {
+        result: caller_result,
+    })
+}
+
+// Boxes the nested future so recursive reusable-workflow calls do not form an
+// async-fn opaque type cycle.
+fn run_nested_plan<'a>(
+    inner: &'a Runner,
+    plan: &'a mut act_workflow::Plan,
+    logger: RunLogger,
+    cancellation: CancellationToken,
+    caller: Option<Box<RunContext>>,
+) -> Pin<Box<dyn Future<Output = Result<(), RunnerError>> + Send + 'a>> {
+    Box::pin(inner.run_plan_inner(plan, logger, cancellation, caller))
+}
+
+fn check_reusable_chain(chain: &[String], source_key: &str, uses: &str) -> Result<(), RunnerError> {
+    if let Some(position) = chain.iter().position(|source| source == source_key) {
+        return Err(RunnerError::Message {
+            message: format!(
+                "reusable workflow cycle detected calling '{uses}' (already active at depth {})",
+                position + 1
+            ),
+        });
+    }
+    if chain.len() >= MAX_REUSABLE_WORKFLOW_DEPTH {
+        return Err(RunnerError::Message {
+            message: format!(
+                "reusable workflow nesting depth limit of {MAX_REUSABLE_WORKFLOW_DEPTH} exceeded at '{uses}'"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn parse_remote_reusable_workflow(uses: &str) -> Option<RemoteReusableWorkflow> {
+    // Mirrors newRemoteReusableWorkflow (pkg/runner/reusable_workflow.go:157-172
+    // @9ae6f10), including the unescaped dot before `github`.
+    let pattern = Regex::new(r"^([^/]+)/([^/]+)/.github/workflows/([^@]+)@(.*)$").ok()?;
+    let captures = pattern.captures(uses)?;
+    Some(RemoteReusableWorkflow {
+        org: captures.get(1)?.as_str().to_owned(),
+        repo: captures.get(2)?.as_str().to_owned(),
+        filename: captures.get(3)?.as_str().to_owned(),
+        ref_: captures.get(4)?.as_str().to_owned(),
+    })
+}
+
+fn load_remote_reusable_workflow(
+    rc: &RunContext,
+    remote: &RemoteReusableWorkflow,
+    logger: &RunLogger,
+) -> Result<Workflow, RunnerError> {
+    let github = rc.get_github_context();
+    let cache_dir = format!("{}/{}@{}", remote.org, remote.repo, remote.ref_);
+    let repo_url = format!("{}/{}/{}", github.server_url, remote.org, remote.repo);
+    let include_prefix = format!(".github/workflows/{}", remote.filename);
+    let archive = {
+        let cache = logged_action_cache(rc, logger);
+        let sha = cache
+            .fetch(&cache_dir, &repo_url, &remote.ref_, &github.token)
+            .map_err(|error| RunnerError::Message {
+                message: error.to_string(),
+            })?;
+        cache
+            .get_tar_archive(&cache_dir, &sha, &include_prefix)
+            .map_err(|error| RunnerError::Message {
+                message: error.to_string(),
+            })?
+    };
+    let mut archive = tar::Archive::new(archive.as_slice());
+    let mut entries = archive.entries().map_err(|error| RunnerError::Message {
+        message: error.to_string(),
+    })?;
+    let Some(entry) = entries.next() else {
+        return Err(RunnerError::Message {
+            message: "unexpected EOF reading reusable workflow archive".to_owned(),
+        });
+    };
+    let mut entry = entry.map_err(|error| RunnerError::Message {
+        message: error.to_string(),
+    })?;
+    let mut content = Vec::new();
+    entry
+        .read_to_end(&mut content)
+        .map_err(|error| RunnerError::Message {
+            message: error.to_string(),
+        })?;
+    let text = String::from_utf8_lossy(&content);
+    parse_loaded_workflow(&remote.filename, &text)
+}
+
+fn parse_loaded_workflow(name: &str, contents: &str) -> Result<Workflow, RunnerError> {
+    match parse_workflow(contents, false) {
+        Ok(mut workflow) => {
+            workflow.file = name.to_owned();
+            if workflow.name.is_empty() {
+                workflow.name = name.to_owned();
+            }
+            workflow
+                .validate_job_names()
+                .map_err(|error| RunnerError::Message {
+                    message: error.to_string(),
+                })?;
+            Ok(workflow)
+        }
+        Err(WorkflowError::Yaml(YamlError::EmptyDocument)) => Err(RunnerError::Message {
+            message: format!("unable to read workflow '{name}': file is empty: EOF"),
+        }),
+        Err(error) => Err(RunnerError::Message {
+            message: format!("workflow is not valid. '{name}': {error}"),
+        }),
+    }
+}

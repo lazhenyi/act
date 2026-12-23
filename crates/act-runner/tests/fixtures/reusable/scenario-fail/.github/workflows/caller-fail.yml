@@ -1,0 +1,10 @@
+name: fail-caller
+on: push
+jobs:
+  failing:
+    uses: ./.github/workflows/fail-callee.yml
+  next:
+    needs: failing
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo should-not-run

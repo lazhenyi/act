@@ -1,0 +1,19 @@
+name: nested-caller
+on: push
+jobs:
+  outer:
+    uses: ./.github/workflows/middle.yml
+    with:
+      value: outer-value
+    secrets:
+      TOKEN: ${{ secrets.SOURCE_TOKEN }}
+  check:
+    needs: outer
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: check nested output
+        run: |
+          echo "nested result=${{ needs.outer.result }} output=${{ needs.outer.outputs.result }}"
+          test "${{ needs.outer.outputs.result }}" = ""
+          echo "nested ok"

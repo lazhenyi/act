@@ -1001,3 +1001,49 @@ jobs:
     assert_eq!(reusable.with["count"], RawValue::Number("3".to_owned()));
     assert_eq!(reusable.with["text"], RawValue::String("hello".into()));
 }
+
+#[test]
+fn workflow_call_secrets_schema_and_explicit_job_secrets() {
+    let yaml = r#"
+name: Called
+on:
+  workflow_call:
+    secrets:
+      TOKEN:
+        description: API token
+        required: true
+      OPTIONAL:
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+    secrets:
+      TOKEN: ${{ secrets.SOURCE_TOKEN }}
+"#;
+    let workflow = parse_workflow(yaml, true).expect("workflow_call secrets validate");
+    // Go's model does not decode workflow_call.secrets; schema validation is
+    // the only consumer, matching WorkflowCall in pkg/model/workflow.go.
+    assert!(workflow.workflow_call_config().inputs.is_empty());
+    assert!(workflow.workflow_call_config().outputs.is_empty());
+    let call = &workflow.jobs["call"];
+    assert!(!call.inherit_secrets());
+    assert_eq!(
+        call.secrets(),
+        Some(BTreeMap::from([(
+            "TOKEN".to_owned(),
+            "${{ secrets.SOURCE_TOKEN }}".to_owned()
+        )]))
+    );
+
+    let invalid = r#"
+name: Bad
+on:
+  workflow_call:
+    secrets:
+      TOKEN: true
+jobs:
+  call:
+    uses: ./.github/workflows/other.yml
+"#;
+    let error = parse_workflow(invalid, true).expect_err("boolean secret definition rejected");
+    assert!(error.to_string().contains("Schema Validation"), "{error}");
+}

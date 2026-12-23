@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use act_actions::{
-    ActionCache, ActionCacheError, GoGitActionCache, GoGitActionCacheOfflineMode, RemoteAction,
-    join_under, os_safe_relative_path, reject_host_context_escape, resolve_docker_context,
-    resolve_local_action_dir, rooted_write, safe_filename, validate_remote_action_paths,
+    ActionCache, ActionCacheError, GoGitActionCache, GoGitActionCacheOfflineMode,
+    LocalRepositoryCache, RemoteAction, join_under, os_safe_relative_path,
+    reject_host_context_escape, resolve_docker_context, resolve_local_action_dir, rooted_write,
+    safe_filename, validate_remote_action_paths,
 };
 use act_container::{
     BuildImageRequest, ContainerRuntime, ContainerSpec, ImageRef, LogStream, log_sink,
@@ -213,9 +214,14 @@ struct CompositeState {
     steps: Result<Vec<StepExecutor>, String>,
 }
 
-struct LoggedCache<'a> {
+/// Action cache wrapper that mirrors Go's cache info logs.
+///
+/// Wraps `GoGitActionCache` (optionally offline) and `LocalRepositoryCache`
+/// so matched local repositories and parent fetches log in Go's order.
+pub(crate) struct LoggedCache<'a> {
     base: GoGitActionCache,
     offline: Option<GoGitActionCacheOfflineMode>,
+    local: Option<LocalRepositoryCache>,
     logger: &'a RunLogger,
     cache_root: String,
 }
@@ -223,6 +229,41 @@ struct LoggedCache<'a> {
 impl LoggedCache<'_> {
     fn git_path(&self, cache_dir: &str) -> PathBuf {
         Path::new(&self.cache_root).join(format!("{}.git", safe_filename(cache_dir)))
+    }
+}
+
+/// Builds a logged cache honoring offline mode and `--local-repository`.
+///
+/// Mirrors the `Config.ActionCache` construction in `cmd/root.go:651-677
+/// @9ae6f10`: offline mode wraps the bare git cache, and local repository
+/// overrides wrap the result and share the cache-dir mapping state.
+pub(crate) fn logged_action_cache<'a>(rc: &RunContext, logger: &'a RunLogger) -> LoggedCache<'a> {
+    let cache_root = action_cache_root(rc);
+    let base = GoGitActionCache::new(cache_root.clone());
+    let offline = if rc.config.action_offline_mode {
+        Some(GoGitActionCacheOfflineMode::new(base.clone()))
+    } else {
+        None
+    };
+    let local = if rc.config.local_repositories.is_empty() {
+        None
+    } else {
+        let dirs = rc
+            .local_repository_cache_dirs
+            .clone()
+            .unwrap_or_else(|| Arc::new(Mutex::new(BTreeMap::new())));
+        Some(LocalRepositoryCache::with_cache_dirs(
+            Arc::new(base.clone()),
+            rc.config.local_repositories.clone(),
+            dirs,
+        ))
+    };
+    LoggedCache {
+        base,
+        offline,
+        local,
+        logger,
+        cache_root,
     }
 }
 
@@ -234,6 +275,19 @@ impl ActionCache for LoggedCache<'_> {
         ref_: &str,
         token: &str,
     ) -> Result<String, ActionCacheError> {
+        if let Some(local) = &self.local {
+            self.logger
+                .debug(format!("LocalRepositoryCache fetch {url} with ref {ref_}"));
+            if let Some(destination) = local.match_local(cache_dir, url, ref_) {
+                self.logger.info(format!(
+                    "LocalRepositoryCache matched {url} with ref {ref_} to {destination}"
+                ));
+                return Ok(ref_.to_owned());
+            }
+            self.logger.info(format!(
+                "LocalRepositoryCache not matched {url} with Ref {ref_}"
+            ));
+        }
         let git_path = self.git_path(cache_dir);
         if self.offline.is_some() {
             self.logger.info(format!(
@@ -275,6 +329,17 @@ impl ActionCache for LoggedCache<'_> {
         sha: &str,
         include_prefix: &str,
     ) -> Result<Vec<u8>, ActionCacheError> {
+        if let Some(local) = &self.local {
+            if let Some(destination) = local.matched_destination(cache_dir, sha) {
+                self.logger.info(format!(
+                    "LocalRepositoryCache read cachedir {cache_dir} with ref {sha} and subpath '{include_prefix}' from {destination}"
+                ));
+                return local.read_local_tar_archive(cache_dir, sha, include_prefix);
+            }
+            self.logger.info(format!(
+                "LocalRepositoryCache not matched cachedir {cache_dir} with Ref {sha} and subpath '{include_prefix}'"
+            ));
+        }
         let git_path = self.git_path(cache_dir);
         self.logger.info(format!(
             "GoGitActionCache get content {cache_dir} with sha {sha} subpath '{include_prefix}' at {}",
@@ -318,19 +383,7 @@ impl ActionStep {
     }
 
     fn cache<'a>(&self, rc: &RunContext, logger: &'a RunLogger) -> LoggedCache<'a> {
-        let cache_root = action_cache_root(rc);
-        let base = GoGitActionCache::new(cache_root.clone());
-        let offline = if rc.config.action_offline_mode {
-            Some(GoGitActionCacheOfflineMode::new(base.clone()))
-        } else {
-            None
-        };
-        LoggedCache {
-            base,
-            offline,
-            logger,
-            cache_root,
-        }
+        logged_action_cache(rc, logger)
     }
 
     fn github_for_action(&self, rc: &RunContext) -> act_workflow::model::GithubContext {
@@ -1641,6 +1694,7 @@ impl ActionStep {
             node_tool_full_path: parent.node_tool_full_path.clone(),
             composite_ancestors: ancestors,
             container_runtime: parent.container_runtime.clone(),
+            local_repository_cache_dirs: parent.local_repository_cache_dirs.clone(),
             ..RunContext::default()
         };
         composite_rc.init_expression_evaluator();

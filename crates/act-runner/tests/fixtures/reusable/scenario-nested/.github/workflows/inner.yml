@@ -1,0 +1,22 @@
+name: inner
+on:
+  workflow_call:
+    inputs:
+      inner_value:
+        required: true
+        type: string
+    outputs:
+      inner_result:
+        value: ${{ jobs.innerjob.outputs.value }}
+jobs:
+  innerjob:
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.s.outputs.value }}
+    steps:
+      - id: s
+        run: |
+          echo "inner=${{ inputs.inner_value }} token=${{ secrets.TOKEN }}"
+          test "${{ inputs.inner_value }}" = "outer-value-suffix"
+          test "${{ secrets.TOKEN }}" = "alpha123"
+          echo "value=${{ inputs.inner_value }}-inner" >> "$GITHUB_OUTPUT"

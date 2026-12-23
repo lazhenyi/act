@@ -1,0 +1,17 @@
+name: remote-caller
+on: push
+jobs:
+  remote_call:
+    uses: org/repo/.github/workflows/called.yml@main
+    with:
+      name: remote-input
+    secrets:
+      TOKEN: ${{ secrets.SOURCE_TOKEN }}
+  after:
+    needs: remote_call
+    runs-on: ubuntu-latest
+    steps:
+      - name: check remote outputs
+        run: |
+          test "${{ needs.remote_call.outputs.result }}" = "remote-remote-input"
+          echo "remote outputs ok"

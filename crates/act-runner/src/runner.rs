@@ -5,8 +5,8 @@
 //! (`newJobExecutor`, `setJobResult`, `setJobOutputs`) @9ae6f10 using
 //! async/await, `JoinSet`, and `Semaphore` instead of Go's executor chain.
 //! Container jobs and service containers are wired through
-//! [`crate::container`]; action steps through `action.rs` and `act-actions`.
-//! Reusable workflows remain deferred.
+//! [`crate::container`]; action steps through `action.rs` and `act-actions`;
+//! reusable workflow calls through [`crate::reusable`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -33,11 +33,11 @@ use crate::step::{StepStage, matrix_value_to_json};
 
 /// Result of one job matrix member execution.
 #[derive(Debug, Clone)]
-struct JobExecution {
+pub(crate) struct JobExecution {
     /// Aggregated job result recorded in the plan (`success`, `failure`,
     /// `skipped`), or `None` when the job produced no result (empty steps or
     /// unsupported platform).
-    result: Option<String>,
+    pub(crate) result: Option<String>,
 }
 
 /// Result of running one planner `Run` (all of its matrix members).
@@ -75,6 +75,7 @@ pub struct Runner {
     config: Config,
     event_json: String,
     runtime: Option<Arc<dyn ContainerRuntime>>,
+    local_repository_cache_dirs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
 }
 
 impl fmt::Debug for Runner {
@@ -84,6 +85,10 @@ impl fmt::Debug for Runner {
             .field("config", &self.config)
             .field("event_json", &self.event_json)
             .field("has_container_runtime", &self.runtime.is_some())
+            .field(
+                "has_local_repository_cache",
+                &self.local_repository_cache_dirs.is_some(),
+            )
             .finish()
     }
 }
@@ -109,11 +114,33 @@ impl Runner {
         } else if !config.inputs.is_empty() {
             event_json = json!({ "inputs": config.inputs }).to_string();
         }
+        let local_repository_cache_dirs = if config.local_repositories.is_empty() {
+            None
+        } else {
+            Some(Arc::new(Mutex::new(BTreeMap::new())))
+        };
         Ok(Self {
             config,
             event_json,
             runtime: None,
+            local_repository_cache_dirs,
         })
+    }
+
+    /// Builds a runner for a nested reusable-workflow plan, sharing the
+    /// caller's local-repository cache mappings and container runtime.
+    pub(crate) fn nested(
+        config: Config,
+        event_json: String,
+        runtime: Option<Arc<dyn ContainerRuntime>>,
+        local_repository_cache_dirs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
+    ) -> Self {
+        Self {
+            config,
+            event_json,
+            runtime,
+            local_repository_cache_dirs,
+        }
     }
 
     /// Attaches the container runtime used for non-host jobs and services.
@@ -165,17 +192,40 @@ impl Runner {
         sink: Arc<dyn EventSink>,
         cancellation: CancellationToken,
     ) -> Result<(), RunnerError> {
-        let base_logger = RunLogger::new(Some(sink));
+        self.run_plan_inner(plan, RunLogger::new(Some(sink)), cancellation, None)
+            .await
+    }
+
+    /// Runs `plan` with an optional calling context for reusable workflows.
+    ///
+    /// Go's `NewReusableWorkflowRunner` creates a runner sharing the caller's
+    /// config/event JSON with `caller` set, so every callee `RunContext` sees
+    /// the caller job through `rc.caller`. The nested plan keeps its own
+    /// `maxJobNameLen` and logs through a fresh root logger, matching each
+    /// `NewPlanExecutor` call.
+    pub(crate) async fn run_plan_inner(
+        &self,
+        plan: &mut Plan,
+        base_logger: RunLogger,
+        cancellation: CancellationToken,
+        caller: Option<Box<RunContext>>,
+    ) -> Result<(), RunnerError> {
         let concurrent_jobs = self.config.get_concurrent_jobs().max(1);
         let event_json = self.event_json.clone();
         let runtime = self.runtime.clone();
+        let local_cache_dirs = self.local_repository_cache_dirs.clone();
         let mut max_job_name_len = 0usize;
 
         for stage_index in 0..plan.stages.len() {
             // Mirrors pkg/runner/runner.go:131-218 @9ae6f10: matrices and
             // names are evaluated when the stage executor runs, then the
             // running maximum job-name width is applied to this stage's jobs.
-            let stage_prepared = self.prepare_stage(&plan.stages[stage_index].runs, &base_logger);
+            let stage_prepared = self.prepare_stage(
+                &plan.stages[stage_index].runs,
+                &base_logger,
+                caller.as_deref(),
+                local_cache_dirs.as_ref(),
+            );
             for prepared_run in &stage_prepared {
                 for member in &prepared_run.members {
                     if member.full_name.len() > max_job_name_len {
@@ -202,6 +252,10 @@ impl Runner {
                     let base_logger = base_logger.clone();
                     let event_json = event_json.clone();
                     let runtime = runtime.clone();
+                    let local_cache_dirs = local_cache_dirs.clone();
+                    let caller = caller
+                        .as_deref()
+                        .map(|ctx| Box::new(ctx.clone_for_caller()));
                     let token = cancellation.child_token();
                     stage_tasks.spawn(async move {
                         execute_run_group(
@@ -214,6 +268,8 @@ impl Runner {
                             runtime,
                             token,
                             max_job_name_len,
+                            caller,
+                            local_cache_dirs,
                         )
                         .await
                     });
@@ -276,14 +332,26 @@ impl Runner {
         handle_failure(plan)
     }
 
-    fn prepare_stage(&self, runs: &[PlanRun], base_logger: &RunLogger) -> Vec<PreparedRun> {
+    fn prepare_stage(
+        &self,
+        runs: &[PlanRun],
+        base_logger: &RunLogger,
+        caller: Option<&RunContext>,
+        local_cache_dirs: Option<&Arc<Mutex<BTreeMap<String, String>>>>,
+    ) -> Vec<PreparedRun> {
         let mut prepared_stage = Vec::with_capacity(runs.len());
         for run in runs {
             let workflow_name = run.workflow.name.clone();
             let mut job = run.job().map(|job| job.into_owned()).unwrap_or_default();
             if job.strategy.is_some() {
-                let mut strategy_rc =
-                    build_run_context(&self.config, run, &BTreeMap::new(), &self.event_json);
+                let mut strategy_rc = build_run_context(
+                    &self.config,
+                    run,
+                    &BTreeMap::new(),
+                    &self.event_json,
+                    caller,
+                    local_cache_dirs,
+                );
                 strategy_rc.init_expression_evaluator();
                 let mut raw_matrix = job
                     .strategy
@@ -335,14 +403,23 @@ impl Runner {
                     .iter()
                     .map(|(key, value)| (key.clone(), matrix_value_to_json(value)))
                     .collect();
-                let mut rc = build_run_context(&self.config, run, &matrix, &self.event_json);
+                let mut rc = build_run_context(
+                    &self.config,
+                    run,
+                    &matrix,
+                    &self.event_json,
+                    caller,
+                    local_cache_dirs,
+                );
                 rc.init_expression_evaluator();
                 let mut name = rc.new_expression_evaluator().interpolate(&run.to_string());
                 let job_name = name.clone();
                 if selected.len() > 1 {
                     name = format!("{}-{}", name, index + 1);
                 }
-                let full_name = if workflow_name.is_empty() {
+                let full_name = if let Some(caller) = caller {
+                    format!("{}/{workflow_name}/{name}", caller.name)
+                } else if workflow_name.is_empty() {
                     name.clone()
                 } else {
                     format!("{workflow_name}/{name}")
@@ -375,6 +452,8 @@ async fn execute_run_group(
     runtime: Option<Arc<dyn ContainerRuntime>>,
     token: CancellationToken,
     max_job_name_len: usize,
+    caller: Option<Box<RunContext>>,
+    local_cache_dirs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
 ) -> Result<RunGroupOutcome, RunnerError> {
     let shared_outputs: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(
         plan_run
@@ -400,8 +479,17 @@ async fn execute_run_group(
             let runtime = runtime.clone();
             let token = token.child_token();
             let shared_outputs = Arc::clone(&shared_outputs);
+            let member_caller = caller.as_deref().map(|ctx| ctx.clone_for_caller());
+            let member_cache_dirs = local_cache_dirs.clone();
             tasks.spawn(async move {
-                let mut rc = build_run_context(&config, &plan_run, &member.matrix, &event_json);
+                let mut rc = build_run_context(
+                    &config,
+                    &plan_run,
+                    &member.matrix,
+                    &event_json,
+                    member_caller.as_ref(),
+                    member_cache_dirs.as_ref(),
+                );
                 rc.name.clone_from(&member.name);
                 rc.job_name.clone_from(&member.job_name);
                 let job_display = format!("{:<width$}", member.full_name, width = max_job_name_len);
@@ -487,6 +575,8 @@ fn build_run_context(
     run: &PlanRun,
     matrix: &BTreeMap<String, Value>,
     event_json: &str,
+    caller: Option<&RunContext>,
+    local_cache_dirs: Option<&Arc<Mutex<BTreeMap<String, String>>>>,
 ) -> RunContext {
     let workflow = (*run.workflow).clone();
     RunContext {
@@ -498,6 +588,11 @@ fn build_run_context(
         event_json: event_json.to_owned(),
         matrix: matrix.clone(),
         masks: config.masks.clone(),
+        caller: caller.map(|ctx| Box::new(ctx.clone_for_caller())),
+        reusable_sources: caller
+            .map(|ctx| ctx.reusable_sources.clone())
+            .unwrap_or_default(),
+        local_repository_cache_dirs: local_cache_dirs.cloned(),
         ..RunContext::default()
     }
 }
@@ -694,6 +789,25 @@ async fn execute_job(
             ));
         }
         return Ok(JobExecution { result: None });
+    }
+
+    let job_type = rc
+        .job()
+        .map(act_workflow::workflow::Job::job_type)
+        .transpose()
+        .map_err(RunnerError::JobType)?
+        .unwrap_or(act_workflow::workflow::JobType::Default);
+    if job_type != act_workflow::workflow::JobType::Default {
+        return crate::reusable::execute_reusable_workflow(
+            rc,
+            logger,
+            cancellation,
+            config,
+            event_json,
+            runtime,
+            shared_outputs,
+        )
+        .await;
     }
 
     let run_label = rc

@@ -3,11 +3,14 @@
 //! Formatters live only in `act-cli`; library crates emit [`LogEvent`] values
 //! and never format user-facing text. Behaviour mirrors the non-colored path
 //! of `jobLogFormatter` and logrus's `JSONFormatter` in
-//! `pkg/runner/logger.go` @9ae6f10, without ANSI colors or terminal
-//! sanitization (deferred to the log-parity step).
+//! `pkg/runner/logger.go` @9ae6f10, without ANSI colors. Text output masks
+//! first and then applies [`sanitize_terminal`] to the message and job prefix
+//! like `maskedFormatter` wrapping `jobLogFormatter`; JSON output is masked
+//! but not terminal-sanitized.
 
 use act_core::logging::{LogEvent, LogLevel};
 use act_core::mask::mask_values;
+use act_core::sanitize::sanitize_terminal;
 use serde_json::{Map, Value};
 
 fn mask_text(text: &str, secrets: &[String], masks: &[String]) -> String {
@@ -166,21 +169,23 @@ impl TextFormatter {
     /// Formats one event as one text line terminated by `\n`.
     ///
     /// Mirrors the non-colored branch of `jobLogFormatter` in
-    /// `pkg/runner/logger.go:350-375` @9ae6f10: trailing newlines in the
-    /// message are stripped, debug events gain `[DEBUG] `, dryrun events gain
-    /// `*DRYRUN* `, and raw output uses the `| ` gutter.
+    /// `pkg/runner/logger.go:350-375` @9ae6f10: masking runs first, trailing
+    /// newlines in the message are stripped, control sequences are removed
+    /// from the message and job prefix, debug events gain `[DEBUG] `, dryrun
+    /// events gain `*DRYRUN* `, and raw output uses the `| ` gutter.
     pub fn format(&self, event: &LogEvent) -> String {
         let secrets = &self.secrets;
         let masks = &self.masks;
         let masked = mask_text(&event.message, secrets, masks);
-        let message = masked.strip_suffix('\n').unwrap_or(&masked);
+        let stripped = masked.strip_suffix('\n').unwrap_or(&masked);
+        let message = sanitize_terminal(stripped);
         let job_value = if self.log_prefix_job_id {
             event.job_id.as_deref()
         } else {
             event.job.as_deref()
         }
         .unwrap_or("");
-        let job = mask_text(job_value, secrets, masks);
+        let job = sanitize_terminal(&mask_text(job_value, secrets, masks));
         let debug_flag = if event.level == LogLevel::Debug {
             "[DEBUG] "
         } else {
@@ -366,5 +371,40 @@ mod tests {
     fn text_formatter_handles_missing_job() {
         let event = LogEvent::new(timestamp(), LogLevel::Info, "no job");
         assert_eq!(TextFormatter::new(false).format(&event), "[] no job\n");
+    }
+
+    // Mirrors TestJobLogFormatterStripsControlSequences
+    // (pkg/runner/log_sanitize_test.go:40-49 @9ae6f10) for the non-colored
+    // text formatter.
+    #[test]
+    fn text_formatter_strips_control_sequences_after_masking() {
+        let mut event = LogEvent::new(
+            timestamp(),
+            LogLevel::Info,
+            "topsecret \u{1b}]0;pwned\u{7}\u{1b}[32mgreen\u{1b}[0m\n",
+        );
+        event.job = Some("build\u{1b}]0;x\u{7}".to_owned());
+        event.raw_output = true;
+        let formatter =
+            TextFormatter::new(false).with_masks(Vec::new(), vec!["topsecret".to_owned()]);
+        let output = formatter.format(&event);
+        assert_eq!(output, "[build]   | *** \u{1b}[32mgreen\u{1b}[0m\n");
+        assert!(!output.contains("pwned"));
+        assert!(!output.contains("topsecret"));
+    }
+
+    #[test]
+    fn json_formatter_keeps_messages_verbatim_but_masks_secrets() {
+        let mut event = LogEvent::new(
+            timestamp(),
+            LogLevel::Info,
+            "token=topsecret \u{1b}]0;title\u{7}",
+        );
+        event.job = Some("job-topsecret".to_owned());
+        let formatter = JsonFormatter::new().with_masks(Vec::new(), vec!["topsecret".to_owned()]);
+        let line = formatter.format(&event);
+        let parsed: Value = serde_json::from_str(&line).expect("valid json");
+        assert_eq!(parsed["msg"], "token=*** \u{1b}]0;title\u{7}");
+        assert_eq!(parsed["job"], "job-***");
     }
 }

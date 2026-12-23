@@ -220,6 +220,14 @@ pub struct RunContext {
     /// Container runtime shared with the job, used by docker steps/actions in
     /// host jobs and by step containers.
     pub container_runtime: Option<std::sync::Arc<dyn act_container::ContainerRuntime>>,
+    /// Shared `cacheDir@ref -> directory` map for `--local-repository`
+    /// overrides. Clones share the same map so a fetch mapping is visible to
+    /// later archive reads across actions, reusable workflows, and jobs.
+    pub local_repository_cache_dirs:
+        Option<std::sync::Arc<std::sync::Mutex<BTreeMap<String, String>>>>,
+    /// Resolved reusable-workflow sources on the current call chain, used to
+    /// detect cycles and nesting depth.
+    pub reusable_sources: Vec<String>,
 }
 
 impl fmt::Display for RunContext {
@@ -242,6 +250,49 @@ impl fmt::Display for RunContext {
 }
 
 impl RunContext {
+    /// Builds a snapshot for a callee's `caller` field.
+    ///
+    /// Go stores a pointer to the calling `RunContext` in each callee; Rust
+    /// cannot share the mutable context, so a detached copy is built for
+    /// expression evaluation, display names, and container naming. The
+    /// expression evaluator is rebuilt from the copied state like Go's
+    /// `newRunContext` evaluator.
+    pub(crate) fn clone_for_caller(&self) -> Self {
+        let mut snapshot = RunContext {
+            name: self.name.clone(),
+            config: self.config.clone(),
+            matrix: self.matrix.clone(),
+            run: self.run.clone(),
+            event_json: self.event_json.clone(),
+            env: self.env.clone(),
+            global_env: self.global_env.clone(),
+            extra_path: self.extra_path.clone(),
+            current_step: self.current_step.clone(),
+            step_results: self.step_results.clone(),
+            expr_eval: None,
+            job_name: self.job_name.clone(),
+            action_path: self.action_path.clone(),
+            runner: self.runner.clone(),
+            caller: self
+                .caller
+                .as_ref()
+                .map(|caller| Box::new(caller.clone_for_caller())),
+            cancelled: self.cancelled,
+            masks: self.masks.clone(),
+            intra_action_state: self.intra_action_state.clone(),
+            output_mappings: self.output_mappings.clone(),
+            host_env: self.host_env.clone(),
+            container_env: self.container_env.clone(),
+            node_tool_full_path: self.node_tool_full_path.clone(),
+            composite_ancestors: self.composite_ancestors.clone(),
+            container_runtime: self.container_runtime.clone(),
+            local_repository_cache_dirs: self.local_repository_cache_dirs.clone(),
+            reusable_sources: self.reusable_sources.clone(),
+        };
+        snapshot.init_expression_evaluator();
+        snapshot
+    }
+
     /// Builds the script basename for `step_id`, applying Go's composite
     /// `getScriptName` prefix chain (`pkg/runner/step_run.go:88-94 @9ae6f10`).
     #[must_use]

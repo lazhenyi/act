@@ -1,0 +1,10 @@
+name: fail-callee
+on: workflow_call
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    steps:
+      - name: before fail
+        run: echo before-fail
+      - name: fail step
+        run: exit 1

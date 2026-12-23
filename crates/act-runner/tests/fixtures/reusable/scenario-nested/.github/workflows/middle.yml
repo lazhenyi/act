@@ -1,0 +1,17 @@
+name: middle
+on:
+  workflow_call:
+    inputs:
+      value:
+        required: true
+        type: string
+    outputs:
+      result:
+        value: ${{ jobs.mid.outputs.inner_result }}
+jobs:
+  mid:
+    uses: ./.github/workflows/inner.yml
+    with:
+      inner_value: ${{ inputs.value }}-suffix
+    secrets:
+      TOKEN: ${{ secrets.TOKEN }}

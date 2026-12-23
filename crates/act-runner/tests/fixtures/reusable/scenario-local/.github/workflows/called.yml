@@ -1,0 +1,64 @@
+name: called
+defaults:
+  run:
+    shell: sh
+on:
+  workflow_call:
+    inputs:
+      string_required:
+        required: true
+        type: string
+      string_optional:
+        required: false
+        type: string
+        default: string
+      bool_required:
+        required: true
+        type: boolean
+      bool_optional:
+        required: false
+        type: boolean
+        default: true
+      number_required:
+        required: true
+        type: number
+      number_optional:
+        required: false
+        type: number
+        default: ${{ 1 }}
+    outputs:
+      output:
+        description: "A workflow output"
+        value: ${{ jobs.build.outputs.job-output }}
+      secret_output:
+        value: ${{ jobs.build.outputs.secret-output }}
+    secrets:
+      TOKEN:
+        required: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      job-output: ${{ steps.out_value.outputs.value }}
+      secret-output: ${{ steps.out_secret.outputs.secret }}
+    steps:
+      - name: check values
+        id: out_value
+        run: |
+          echo "inputs=${{ inputs.string_required }}|${{ inputs.string_optional }}|${{ tojson(inputs.bool_required) }}|${{ tojson(inputs.bool_optional) }}|${{ tojson(inputs.number_required) }}|${{ tojson(inputs.number_optional) }}"
+          test "${{ inputs.string_required }}" = "pinned"
+          test "${{ inputs.string_optional }}" = "string"
+          test "${{ tojson(inputs.bool_required) }}" = "true"
+          test "${{ tojson(inputs.bool_optional) }}" = "true"
+          test "${{ tojson(inputs.number_required) }}" = "7"
+          test "${{ tojson(inputs.number_optional) }}" = "1"
+          test "${{ github.event_name }}" = "push"
+          echo "value=out-${{ inputs.string_required }}" >> "$GITHUB_OUTPUT"
+      - name: check secret
+        id: out_secret
+        run: |
+          echo "token=${{ secrets.TOKEN }}"
+          test "${{ secrets.TOKEN }}" = "alpha123"
+          echo "secret=${{ secrets.TOKEN }}" >> "$GITHUB_OUTPUT"
+      - name: post check
+        run: echo "job name=${{ github.job }} workflow=${{ github.workflow }}"

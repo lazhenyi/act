@@ -386,7 +386,67 @@ PASS action-remote (exit=0, 70 normalized lines)
 
 ### Known differences and deferred items (S11)
 
-- Remote actions always use the bare-repository `GoGitActionCache` layout (equivalent to Go's `--use-new-action-cache`); the legacy go-git clone checkout mode is not ported. `--local-repository` is parsed into `Config.local_repositories` but the local repository cache override is deferred (remote fetch uses GitHub/local bare URL); path containment/symlink tests from `local_repository_cache.go` are covered at the path-helper level in `act-actions`.
+- Remote actions always use the bare-repository `GoGitActionCache` layout (equivalent to Go's `--use-new-action-cache`); the legacy go-git clone checkout mode is not ported. `--local-repository` was parsed into `Config.local_repositories` in S11 with the local repository cache override deferred; S12 implements that override for both remote actions and remote reusable workflows.
 - Go's local-action `pre()` is a no-op (no action read/pre hook), and local composite/JS actions therefore skip pre-stage in both Go oracle and Rust; remote pre/main/post, post-if, reverse post order, state restoration, composite nested actions, and docker pre/post-entrypoint dispatch match the oracle.
 - Step containers for docker actions/docker:// steps do not apply `--container-options` (`Config.container_options`) or reuse container state beyond image/container name removal; pulls/creates/runs/exec/file-command/output/cleanup match the oracle for the tested paths. Dockerfile build uses bollard `build_image` (no auth config load from `~/.docker/config.json` except secret-based DOCKER_USERNAME/PASSWORD auth).
 - `actions/checkout` local fast-path skips copying workdir (Go does not copy workspace at job start either); remote checkout without `--no-skip-checkout` is skipped when step with repository/ref matches the event context.
+
+## Step S12: Reusable workflows, local repository cache, and terminal log sanitization
+
+### Go source to Rust mapping
+
+| Go source (`9ae6f10`) | Rust implementation |
+| --- | --- |
+| `pkg/runner/reusable_workflow.go` newLocal/newRemote/newActionCache/newReusableWorkflowExecutor, newRemoteReusableWorkflow, NewReusableWorkflowRunner; `pkg/runner/job_executor.go` setJobResult/setJobOutputs; `pkg/runner/run_context.go` Executor/isEnabled/String/Display/caller; `pkg/runner/expression.go` setupWorkflowInputs/getWorkflowSecrets/getEvaluatorInputs jobs map | `act-runner/src/reusable.rs` (`execute_reusable_workflow`, `parse_remote_reusable_workflow`, `load_remote_reusable_workflow`, `parse_loaded_workflow`, `check_reusable_chain`); `act-runner/src/runner.rs` (`run_plan_inner`, nested caller plumbing, caller-prefixed job names); `act-runner/src/context.rs` (`clone_for_caller`, `reusable_sources`, `local_repository_cache_dirs`); existing `expression.rs` workflow-call input/secret/jobs logic |
+| `pkg/runner/local_repository_cache.go` LocalRepositoryCache.Fetch/GetTarArchive, localPrefixWithinRoot; `pkg/runner/action_path.go` joinUnder | `act-actions/src/local_repository.rs` (`LocalRepositoryCache`, `read_local_archive`, `local_prefix_within_root`, URL/path key matching, tar collection with symlinks); `act-runner/src/action.rs` `LoggedCache` logs/matches; `act-runner/src/runner.rs` shared cache-dir state; `act-cli/src/run.rs` existing `--local-repository` map wiring |
+| `pkg/runner/log_sanitize.go` sanitizeTerminal/skipEscape/scanCSI/isSGRParams/skipString/skipC1String; `pkg/runner/logger.go` jobLogFormatter print/printColored | `act-core/src/sanitize.rs` (`sanitize_terminal` byte-level port); `act-cli/src/format.rs` TextFormatter masks first then strips trailing newline and sanitizes message and job prefix; JSONFormatter untouched |
+| `pkg/runner/run_context.go:189-245` startHostEnvironment MkdirAll scratch directories | `act-runner/src/host.rs` `HostEnvironment::create` creates missing cache parent directory |
+
+### Tests added
+
+- `crates/act-core/src/sanitize.rs` unit test (1): full Go `TestSanitizeTerminal` table (SGR preserved, OSC/DCS/APC/CSI/C0/C1 stripped, UTF-8 preserved).
+- `crates/act-cli/src/format.rs` unit tests (+2): `TestJobLogFormatterStripsControlSequences` equivalent after masking, plus JSON formatter masking without sanitization.
+- `crates/act-actions/src/local_repository.rs` unit tests (5): URL and repository-path override matching, reusable cache-dir key matching, `TestLocalRepositoryCacheRejectsEscapingPrefix`, Unix `TestLocalRepositoryCacheRejectsSymlinkPrefix`, deterministic directory tar relative paths.
+- `crates/act-runner/tests/reusable.rs` (6): local reusable inputs/defaults/types/secrets inherit/explicit/outputs/needs/matrix caller + caller display names; nested reusable Go result quirk; failure and skip propagation; path escape/format/cycle/depth errors; remote reusable via `--local-repository` offline; remote reusable via local bare git repo and GoGitActionCache.
+- `crates/act-runner/tests/local_repository.rs` (1): remote composite action served from `--local-repository` with matched/read logs and no parent cache access.
+- `crates/act-runner/src/host.rs` unit test (1): missing action cache parent directory creation.
+- `crates/act-workflow/tests/workflow.rs` (+1): `on.workflow_call.secrets` schema validation, explicit job `secrets` map decoding, invalid secret definition rejection (Go model ignores workflow_call secrets at runtime).
+- Workspace test count: 357 before S12 + 16 new = 373 (`cargo test --workspace`, twice consecutively, 0 failed/0 ignored).
+
+### WSL E2E differential (host, container, local bare cache)
+
+Fixtures live in `crates/act-runner/tests/fixtures/reusable/` with `run-e2e.sh`:
+
+```sh
+wsl -u root -- runuser -l act-verify -c "export HOME=/home/act-verify XDG_RUNTIME_DIR=/run/user/1001 XDG_CACHE_HOME=/home/act-verify/.cache DOCKER_HOST=unix:///run/user/1001/podman/podman.sock CARGO_TARGET_DIR=/home/act-verify/target-action/workspace; cd /mnt/c/Users/ZhenYi/Documents/Code/prepare/Action && cargo build -p act-cli && sh crates/act-runner/tests/fixtures/reusable/run-e2e.sh && sh crates/act-runner/tests/fixtures/reusable/run-e2e.sh local-container"
+```
+
+Normalization strips ANSI SGR, replaces durations with `[TIME]`, maps `.cache-go`/`.cache-rust` temp paths, and drops Go-only `time="..."` logrus lines and git-discovery warnings; line order is preserved (no sorting). Real output:
+
+```text
+PASS reusable-local (exit=0, 69 normalized lines)
+PASS reusable-remote (exit=0, 37 normalized lines)
+PASS reusable-nested (exit=0, 27 normalized lines)
+PASS reusable-fail (exit=1, 12 normalized lines)
+PASS reusable-skip (exit=0, 10 normalized lines)
+PASS local-repository-action (exit=0, 22 normalized lines)
+PASS reusable-bare (exit=0, 18 normalized lines)
+PASS reusable-local-container (exit=0, 101 normalized lines)
+```
+
+- `reusable-local` (host and alpine container modes): caller `with` inputs (string override, boolean `${{ true }}`, number, evaluated defaults `string`/`true`/`${{ 1 }}`), explicit secret mapping and `secrets: inherit`, callee multi-job needs, `on.workflow_call.outputs` remapping into caller `needs`, matrix caller with `max-parallel: 1` outputs, masked synthetic secret (`token=***`, no leak). Container mode exercises unique callee container names via caller-prefixed display names.
+- `reusable-remote`: `org/repo/.github/workflows/called.yml@main` resolved through `--local-repository`; identical `LocalRepositoryCache matched/read cachedir` logs, multi-job needs, skipped callee job, and caller outputs.
+- `reusable-bare`: local bare git repository injected via `GITHUB_SERVER_URL=file://...` with Go `--use-new-action-cache` vs Rust gix `GoGitActionCache`; identical fetch/resolved/get-content logs and outputs.
+- `reusable-nested`: caller -> middle -> inner local workflows with input/secret mapping; works and matches Go's quirk that the intermediate reusable job does not propagate result/outputs to the outer caller. Cycle/depth errors covered by integration tests.
+- `reusable-fail` / `reusable-skip`: callee step failure exits 1 with `Error: Job 'work' failed` identical; callee-only skip leaves caller job result empty while caller-level `if: false` sets `skipped`, and `if: always()` consumers run; identical logs/exits.
+- `local-repository-action`: remote composite action resolved from `--local-repository` with identical matched/read logs and no GoGit parent fetch.
+- Regression: existing `crates/act-runner/tests/fixtures/action/run-e2e.sh scenario-a scenario-docker` -> `PASS action-local-composite (exit=0, 52 normalized lines)` and `PASS action-docker (exit=0, 36 normalized lines)`; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `scripts/compare-cli-surface.ps1` all pass.
+
+### Known differences and deferred items (S12)
+
+- Remote actions and remote reusable workflows always use the bare-repository `GoGitActionCache` layout (equivalent to Go's `--use-new-action-cache`); the legacy go-git clone checkout mode is not ported and `--use-new-action-cache` remains an accepted no-op. `--local-repository` is active for both remote actions and remote reusable workflows, including offline-matched bypass of the parent cache.
+- Go has no reusable-workflow recursion guard (unbounded recursion); Rust adds cycle detection on the active source chain and a nesting depth limit of 10 with clear errors instead of stack overflow. Normal nested workflows match the oracle.
+- Nested reusable result/output propagation faithfully mirrors Go: only default callee jobs run `setJobResult`/`setJobOutputs` on the caller, so an intermediate reusable job does not update the outer caller's result/outputs (verified identical to oracle).
+- `on.workflow_call.secrets` declarations are schema-validated by the shared schema asset but ignored at runtime, and `with` inputs are passed as Go's evaluated YAML values without extra required/type rejection; both mirror Go `WorkflowCall`/`setupWorkflowInputs`.
+- Terminal sanitization applies only to the non-colored text formatter (matching Go `jobLogFormatter`); JSON rendering is masked but not sanitized. ANSI colors and full CLI parity (including `--use-new-action-cache` legacy mode) remain for S14; the full 116-fixture sweep remains for S15.
+- Job-level `timeout-minutes`, `continue-on-error`, and `permissions` are parsed/validated but not enforced by Go's runner; Rust mirrors that. Step/action timeout, continue-on-error, cancellation, dryrun, reuse/rm, and file command/summary handling remain as implemented in S08-S11.

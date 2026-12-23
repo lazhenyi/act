@@ -1,0 +1,14 @@
+name: action-override
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - id: s
+        uses: org/action-repo@main
+        with:
+          greeting: hello
+      - run: echo "step used override"

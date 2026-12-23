@@ -1,0 +1,23 @@
+name: matrix-called
+defaults:
+  run:
+    shell: sh
+on:
+  workflow_call:
+    inputs:
+      who:
+        required: true
+        type: string
+    outputs:
+      last:
+        value: ${{ jobs.work.outputs.who }}
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    outputs:
+      who: ${{ steps.w.outputs.who }}
+    steps:
+      - id: w
+        run: |
+          echo "who=${{ inputs.who }} matrix=${{ tojson(matrix) }}"
+          echo "who=${{ inputs.who }}" >> "$GITHUB_OUTPUT"

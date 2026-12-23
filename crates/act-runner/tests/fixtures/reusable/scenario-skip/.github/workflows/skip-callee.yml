@@ -1,0 +1,8 @@
+name: skip-callee
+on: workflow_call
+jobs:
+  work:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo never-runs

@@ -1,0 +1,15 @@
+name: skip-caller
+on: push
+jobs:
+  skipped_callee:
+    uses: ./.github/workflows/skip-callee.yml
+  skipped_caller:
+    if: false
+    uses: ./.github/workflows/skip-callee.yml
+  after:
+    needs: [skipped_callee, skipped_caller]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "after callee result=${{ needs.skipped_callee.result }} caller result=${{ needs.skipped_caller.result }}"

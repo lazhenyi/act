@@ -1,0 +1,21 @@
+name: inherited
+defaults:
+  run:
+    shell: sh
+on:
+  workflow_call:
+    outputs:
+      inherited:
+        value: ${{ jobs.inner.outputs.inherited }}
+jobs:
+  inner:
+    runs-on: ubuntu-latest
+    outputs:
+      inherited: ${{ steps.s.outputs.secret }}
+    steps:
+      - id: s
+        run: |
+          echo "inherited=${{ secrets.SOURCE_TOKEN }}"
+          test "${{ secrets.SOURCE_TOKEN }}" = "alpha123"
+          test "${{ secrets.TOKEN }}" = ""
+          echo "secret=${{ secrets.SOURCE_TOKEN }}" >> "$GITHUB_OUTPUT"

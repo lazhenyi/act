@@ -73,6 +73,10 @@ impl HostEnvironment {
         } else {
             PathBuf::from(cache_dir)
         };
+        // Mirrors startHostEnvironment (pkg/runner/run_context.go:205-215
+        // @9ae6f10): every scratch directory is created with MkdirAll, so a
+        // missing --action-cache-path parent must be created here.
+        fs::create_dir_all(&base)?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -373,5 +377,22 @@ fn clean_lexical(path: &str) -> String {
         ".".to_owned()
     } else {
         joined
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HostEnvironment;
+
+    // Mirrors startHostEnvironment's MkdirAll behavior
+    // (pkg/runner/run_context.go:205-215 @9ae6f10).
+    #[test]
+    fn creates_missing_action_cache_parent_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = dir.path().join("missing").join("nested");
+        let host = HostEnvironment::create(&cache.to_string_lossy(), "work").expect("host env");
+        assert!(host.root.starts_with(&cache));
+        assert!(cache.is_dir());
+        host.remove();
     }
 }

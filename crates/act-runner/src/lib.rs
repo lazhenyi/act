@@ -17,8 +17,10 @@
 //! service containers through `act-container`: platform to image mapping,
 //! workspace bind/mount setup, container run steps, and cleanup.
 //! S11 adds local, composite, JavaScript, Docker, and remote action steps
-//! through `act-actions` and `action.rs`. Reusable workflows and artifact
-//! services remain for later steps.
+//! through `act-actions` and `action.rs`. S12 adds local and remote reusable
+//! workflows (`reusable.rs`), `--local-repository` cache overrides, and
+//! terminal control-sequence sanitization support. Artifact services remain
+//! for later steps.
 
 mod action;
 pub mod auth;
@@ -30,6 +32,7 @@ pub mod expression;
 pub mod hash_files;
 pub mod host;
 pub mod log;
+mod reusable;
 pub mod runner;
 mod sha256;
 pub mod step;

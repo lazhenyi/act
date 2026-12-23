@@ -10,11 +10,13 @@
 
 pub mod cache;
 pub mod error;
+pub mod local_repository;
 pub mod path;
 pub mod remote;
 
 pub use cache::{ActionCache, GoGitActionCache, GoGitActionCacheOfflineMode};
 pub use error::{ActionCacheError, ActionPathError};
+pub use local_repository::LocalRepositoryCache;
 pub use path::{
     clean_path, join_under, os_safe_relative_path, reject_host_context_escape,
     resolve_docker_context, resolve_local_action_dir, rooted_write, slash_within, symlink_join,

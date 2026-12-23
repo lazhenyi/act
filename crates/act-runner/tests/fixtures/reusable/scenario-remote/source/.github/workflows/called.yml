@@ -1,0 +1,35 @@
+name: remote-called
+on:
+  workflow_call:
+    inputs:
+      name:
+        required: true
+        type: string
+    outputs:
+      result:
+        value: ${{ jobs.first.outputs.result }}
+    secrets:
+      TOKEN:
+        required: false
+jobs:
+  first:
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.s.outputs.result }}
+    steps:
+      - id: s
+        run: |
+          echo "remote input=${{ inputs.name }} secret=${{ secrets.TOKEN }} event=${{ github.event_name }} job=${{ github.job }}"
+          test "${{ inputs.name }}" = "remote-input"
+          test "${{ secrets.TOKEN }}" = "alpha123"
+          echo "result=remote-${{ inputs.name }}" >> "$GITHUB_OUTPUT"
+  second:
+    needs: first
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "second job sees ${{ needs.first.outputs.result }}"
+  skipped:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo never

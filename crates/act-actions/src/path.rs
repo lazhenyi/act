@@ -58,7 +58,7 @@ fn path_split(path: &str) -> (String, String) {
     }
 }
 
-fn clean_os_path(path: &Path) -> PathBuf {
+pub(crate) fn clean_os_path(path: &Path) -> PathBuf {
     let mut parts: Vec<Component<'_>> = Vec::new();
     for component in path.components() {
         match component {

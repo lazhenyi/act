@@ -1,0 +1,11 @@
+name: local-override
+description: local repository action fixture
+inputs:
+  greeting:
+    description: greeting text
+    default: hi
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: echo "override-${{ inputs.greeting }}"

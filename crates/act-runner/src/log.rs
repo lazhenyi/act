@@ -87,6 +87,19 @@ impl RunLogger {
         }
     }
 
+    /// Returns a copy with the same sink and no job, step, or stage fields.
+    ///
+    /// Used when a reusable workflow starts a nested plan: Go creates a fresh
+    /// job logger for each callee job instead of inheriting the caller job's
+    /// fields (`WithJobLogger`, `pkg/runner/logger.go:74-112 @9ae6f10`).
+    #[must_use]
+    pub fn root(&self) -> Self {
+        Self {
+            sink: self.sink.clone(),
+            ..Self::default()
+        }
+    }
+
     /// Returns a logger carrying the job fields used by Go's `WithJobLogger`.
     #[must_use]
     pub fn with_job(

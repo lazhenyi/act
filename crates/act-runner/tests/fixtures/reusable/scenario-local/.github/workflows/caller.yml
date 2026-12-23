@@ -1,0 +1,38 @@
+name: caller
+on: push
+defaults:
+  run:
+    shell: sh
+jobs:
+  call:
+    uses: ./.github/workflows/called.yml
+    with:
+      string_required: pinned
+      bool_required: ${{ true }}
+      number_required: 7
+    secrets:
+      TOKEN: ${{ secrets.SOURCE_TOKEN }}
+  inherit_call:
+    needs: call
+    uses: ./.github/workflows/inherited.yml
+    secrets: inherit
+  matrix_call:
+    needs: inherit_call
+    strategy:
+      max-parallel: 1
+      matrix:
+        who: [a, b]
+    uses: ./.github/workflows/matrix-called.yml
+    with:
+      who: ${{ matrix.who }}
+  consumer:
+    needs: [call, inherit_call, matrix_call]
+    runs-on: ubuntu-latest
+    steps:
+      - name: check needs outputs
+        run: |
+          test "${{ needs.call.outputs.output }}" = "out-pinned"
+          test "${{ needs.call.outputs.secret_output }}" = "alpha123"
+          test "${{ needs.inherit_call.outputs.inherited }}" = "alpha123"
+          test "${{ needs.matrix_call.outputs.last }}" = "b"
+          echo "needs outputs ok"
