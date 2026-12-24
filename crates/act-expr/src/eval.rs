@@ -263,6 +263,18 @@ impl<'a> Evaluator<'a> {
                     .collect(),
             )),
             "inputs" => Ok(Value::Object(self.env.inputs.clone())),
+            "gitea" => self
+                .env
+                .gitea
+                .clone()
+                .map(Value::Object)
+                .ok_or_else(|| EvalError::UnavailableContext("gitea".to_string())),
+            "forgejo" => self
+                .env
+                .forgejo
+                .clone()
+                .map(Value::Object)
+                .ok_or_else(|| EvalError::UnavailableContext("forgejo".to_string())),
             "infinity" => Ok(Value::Float(f64::INFINITY)),
             "nan" => Ok(Value::Float(f64::NAN)),
             _ => Err(EvalError::UnavailableContext(lowered)),

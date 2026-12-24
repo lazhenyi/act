@@ -7,7 +7,7 @@ act [event] [flags]
 ```
 
 The binary prints `act version 0.3.0` for `--version`. The canonical flag table
-contains 84 options, including operations (`--list`, `--graph`, `--validate`, and
+contains 85 options, including operations (`--list`, `--graph`, `--validate`, and
 others) and `--help`/`--version`. `--help` shows usage; `--list-options` prints the
 same table as a JSON array of `{name, default, type, description}` objects in
 lexicographic order.
@@ -97,7 +97,7 @@ is available.
 | Group | Flags |
 | --- | --- |
 | Run selection | event positional arg, `-j/--job`, `-W/--workflows`, `-C/--directory`, `-w/--watch`, `-n/--dryrun`, `-q/--quiet`, `-v/--verbose`, `--json`, `--log-prefix-job-id`, `--concurrent-jobs`, `--matrix`, `--detect-event`, `--no-recurse`, `--strict` |
-| Context and inputs | `-a/--actor`, `-e/--eventpath`, `--defaultbranch`, `--env`, `--env-file`, `--input`, `--input-file`, `--secret`, `--secret-file`, `--var`, `--var-file`, `--insecure-secrets`, `--github-instance`, `--remote-name` |
+| Context and inputs | `-a/--actor`, `-e/--eventpath`, `--defaultbranch`, `--env`, `--env-file`, `--input`, `--input-file`, `--secret`, `--secret-file`, `--var`, `--var-file`, `--insecure-secrets`, `--github-instance`, `--forge`, `--remote-name` |
 | Platforms and containers | `-P/--platform`, `-b/--bind`, `-p/--pull`, `--rebuild`, `--rm`, `-r/--reuse`, `--network`, `--container-architecture`, `--container-daemon-socket`, `--container-options`, `--container-options-policy`, `--use-gitignore`, `--no-skip-checkout`, `--privileged`, `--userns`, `--container-cap-add`, `--container-cap-drop` |
 | Actions | `--action-cache-path`, `--action-offline-mode`, `--use-new-action-cache`, `--local-repository`, `--replace-ghe-action-with-github-com`, `--replace-ghe-action-token-with-github-com` |
 | Artifact and cache servers | `--artifact-server-path`, `--artifact-server-addr`, `--artifact-server-port`, `--artifact-server-external-url`, `--artifact-server-storage`, `--artifact-server-storage-config`, `--artifact-server-storage-mode`, `--artifact-server-storage-prefix`, `--cache-server-path`, `--cache-server-addr`, `--cache-server-port`, `--cache-server-external-url`, `--no-cache-server`, `--cache-server-storage`, `--cache-server-storage-config`, `--cache-server-storage-mode`, `--cache-server-storage-prefix`, `--cache-server-max-size`, `--cache-server-max-entries`, `--cache-server-keep-used`, `--cache-server-keep-unused`, `--cache-server-keep-temp`, `--cache-server-keep-old`, `--cache-server-gc-interval` |

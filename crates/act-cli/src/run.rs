@@ -456,7 +456,8 @@ pub(crate) fn execute(
         go_matrix_debug(&matrix)
     ));
 
-    let workflows_path = resolve_input_path(&workdir, &string_arg(matches, "workflows"));
+    let forge = crate::forge::resolve_forge(matches, Some(logger))?;
+    let workflows_path = crate::forge::resolve_workflow_path(matches, &workdir, forge);
     let planner = load_planner(
         &workflows_path,
         get_bool(matches, "no-recurse"),
@@ -662,6 +663,7 @@ pub(crate) fn execute(
         token,
         platforms,
         github_instance: string_arg(matches, "github-instance"),
+        forge,
         replace_ghe_action_with_github_com: get_string_array(
             matches,
             "replace-ghe-action-with-github-com",

@@ -196,6 +196,10 @@ pub struct EvalEnvironment {
     pub needs: BTreeMap<String, Needs>,
     /// `inputs` context.
     pub inputs: BTreeMap<String, Value>,
+    /// `gitea` context; `None` makes it unavailable, as on GitHub.
+    pub gitea: Option<BTreeMap<String, Value>>,
+    /// `forgejo` context; `None` makes it unavailable, as on GitHub.
+    pub forgejo: Option<BTreeMap<String, Value>>,
 }
 
 /// Default status check injected around expressions that do not call a status

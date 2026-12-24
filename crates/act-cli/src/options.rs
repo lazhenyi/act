@@ -129,14 +129,14 @@ pub(crate) fn flag_table() -> FlagTable<'static> {
 
 // Built at compile time from OPTIONS so `.actrc` parsing and clap cannot
 // diverge; flag-table tests verify its count.
-static FLAG_SPECS: [FlagSpec; 84] = build_flag_specs();
+static FLAG_SPECS: [FlagSpec; 85] = build_flag_specs();
 
-const fn build_flag_specs() -> [FlagSpec; 84] {
+const fn build_flag_specs() -> [FlagSpec; 85] {
     let mut out = [FlagSpec {
         name: "",
         short: None,
         takes_value: false,
-    }; 84];
+    }; 85];
     let mut index = 0;
     while index < OPTIONS.len() {
         let spec = OPTIONS[index];
@@ -150,7 +150,7 @@ const fn build_flag_specs() -> [FlagSpec; 84] {
     out
 }
 
-/// Builds the root clap command with all 84 options.
+/// Builds the root clap command with all 85 options.
 pub(crate) fn build_command(defaults: &RuntimeDefaults) -> Command {
     let mut command = Command::new("act")
         .about("Run GitHub actions locally by specifying the event name (e.g. `push`) or an action name directly.")
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn table_covers_every_go_option_and_is_sorted() {
-        assert_eq!(OPTIONS.len(), 84);
+        assert_eq!(OPTIONS.len(), 85);
         let names: Vec<&str> = OPTIONS.iter().map(|spec| spec.name).collect();
         let mut sorted = names.clone();
         sorted.sort_unstable();
@@ -586,7 +586,7 @@ mod tests {
         let json = list_options_json(&defaults());
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         let array = parsed.as_array().expect("json array");
-        assert_eq!(array.len(), 84);
+        assert_eq!(array.len(), 85);
         let first = &array[0];
         assert_eq!(first["name"], "action-cache-path");
         assert_eq!(first["default"], r"C:\Users\tester\.cache\act");

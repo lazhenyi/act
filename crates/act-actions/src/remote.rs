@@ -25,18 +25,20 @@ pub struct RemoteAction {
 }
 
 impl RemoteAction {
-    /// Parses `uses: owner/repo[/path]@ref`.
+    /// Parses `uses: owner/repo[/path]@ref` and the explicit-server form
+    /// `uses: https://host/owner/repo[/path]@ref` supported by Gitea/Forgejo.
     ///
     /// The ref is mandatory, repository segments may not be `.`,
     /// `..`, or contain backslashes, and the subpath must stay inside the
     /// repository.
     #[must_use]
     pub fn parse(action: &str) -> Option<Self> {
-        let (repo_part, ref_) = action.split_once('@')?;
+        let (repo_part, ref_) = action.rsplit_once('@')?;
         if ref_.is_empty() || repo_part.is_empty() || repo_part.starts_with('/') {
             return None;
         }
-        let mut segments = repo_part.split('/');
+        let (url, repo_path) = split_explicit_server(repo_part);
+        let mut segments = repo_path.split('/');
         let org = segments.next()?;
         let repo = segments.next()?;
         let rest: Vec<&str> = segments.collect();
@@ -52,7 +54,7 @@ impl RemoteAction {
             return None;
         }
         Some(Self {
-            url: "https://github.com".to_owned(),
+            url,
             org: org.to_owned(),
             repo: repo.to_owned(),
             path,
@@ -77,6 +79,24 @@ impl RemoteAction {
     pub fn repository(&self) -> String {
         format!("{}/{}", self.org, self.repo)
     }
+}
+
+/// Splits an explicit `https://host/...` prefix into the server origin and the
+/// remaining `owner/repo...` path. Bare `owner/repo` references keep the
+/// default GitHub origin.
+fn split_explicit_server(repo_part: &str) -> (String, &str) {
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = repo_part.strip_prefix(scheme) {
+            if let Some((host, path)) = rest.split_once('/')
+                && !host.is_empty()
+                && !path.is_empty()
+            {
+                return (format!("{scheme}{host}"), path);
+            }
+            return ("https://github.com".to_owned(), repo_part);
+        }
+    }
+    ("https://github.com".to_owned(), repo_part)
 }
 
 fn is_repo_segment(segment: &str) -> bool {

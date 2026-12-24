@@ -56,6 +56,8 @@ pub struct Config {
     pub platforms: BTreeMap<String, String>,
     /// GitHub instance host (`github.com` or a GHES hostname).
     pub github_instance: String,
+    /// Hosting platform of `github_instance` (`Forge::GitHub` by default).
+    pub forge: act_core::config::forge::Forge,
     /// Action repositories fetched from github.com instead of the configured
     /// GitHub Enterprise instance (`ReplaceGheActionWithGithubCom`).
     pub replace_ghe_action_with_github_com: Vec<String>,
@@ -654,14 +656,10 @@ impl RunContext {
             github.set_sha(&repo_path, git);
         }
         github.set_ref_type_and_name();
-        github.server_url = "https://github.com".to_owned();
-        github.api_url = "https://api.github.com".to_owned();
-        github.graphql_url = "https://api.github.com/graphql".to_owned();
-        if self.config.github_instance != "github.com" {
-            github.server_url = format!("https://{}", self.config.github_instance);
-            github.api_url = format!("https://{}/api/v3", self.config.github_instance);
-            github.graphql_url = format!("https://{}/api/graphql", self.config.github_instance);
-        }
+        let forge = self.config.forge;
+        github.server_url = forge.server_url(&self.config.github_instance);
+        github.api_url = forge.api_url(&self.config.github_instance);
+        github.graphql_url = forge.graphql_url(&self.config.github_instance);
         let server_override = self.config_env("GITHUB_SERVER_URL");
         if !server_override.is_empty() {
             github.server_url = server_override;
@@ -729,6 +727,11 @@ impl RunContext {
         set("GITHUB_SERVER_URL", &github.server_url);
         set("GITHUB_API_URL", &github.api_url);
         set("GITHUB_GRAPHQL_URL", &github.graphql_url);
+        if let Some(token_env) = self.config.forge.token_env()
+            && !github.token.is_empty()
+        {
+            set(token_env, &github.token);
+        }
         if !self.config.artifact_server_path.is_empty() {
             set_action_runtime_vars(self, env, runtime);
         }

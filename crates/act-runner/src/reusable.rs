@@ -22,7 +22,6 @@ use act_workflow::model::Run as ModelRun;
 use act_workflow::planner::WorkflowPlanner;
 use act_workflow::workflow::Workflow;
 use act_workflow::{WorkflowError, YamlError, parse_workflow};
-use regex::Regex;
 use tokio_util::sync::CancellationToken;
 
 use crate::action::logged_action_cache;
@@ -34,8 +33,12 @@ use crate::runner::{JobExecution, Runner};
 const MAX_REUSABLE_WORKFLOW_DEPTH: usize = 10;
 
 struct RemoteReusableWorkflow {
+    /// Explicit server origin (`https://host`) when the reference used a URL.
+    url: Option<String>,
     org: String,
     repo: String,
+    /// Workflow directory (`<platform>/workflows`) inside the repository.
+    workflow_dir: String,
     filename: String,
     ref_: String,
 }
@@ -89,7 +92,7 @@ pub(crate) async fn execute_reusable_workflow(
             let remote = parse_remote_reusable_workflow(&uses).ok_or_else(|| {
                 RunnerError::Message {
                     message: format!(
-                        "expected format {{owner}}/{{repo}}/.github/workflows/{{filename}}@{{ref}}. Actual '{uses}' Input string was not in a correct format"
+                        "expected format {{owner}}/{{repo}}/{{.github|.gitea|.forgejo}}/workflows/{{filename}}@{{ref}} (or an explicit https://host URL). Actual '{uses}' Input string was not in a correct format"
                     ),
                 }
             })?;
@@ -327,15 +330,43 @@ fn check_reusable_chain(chain: &[String], source_key: &str, uses: &str) -> Resul
 }
 
 fn parse_remote_reusable_workflow(uses: &str) -> Option<RemoteReusableWorkflow> {
-    // The dot before `github` is intentionally unescaped, so it matches any
-    // character.
-    let pattern = Regex::new(r"^([^/]+)/([^/]+)/.github/workflows/([^@]+)@(.*)$").ok()?;
-    let captures = pattern.captures(uses)?;
+    let (repo_part, ref_) = uses.rsplit_once('@')?;
+    if ref_.is_empty() {
+        return None;
+    }
+    let (url, path) = match repo_part
+        .strip_prefix("https://")
+        .or_else(|| repo_part.strip_prefix("http://"))
+    {
+        Some(rest) => {
+            let (host, path) = rest.split_once('/')?;
+            let scheme = if repo_part.starts_with("https://") {
+                "https://"
+            } else {
+                "http://"
+            };
+            (Some(format!("{scheme}{host}")), path)
+        }
+        None => (None, repo_part),
+    };
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() < 5 {
+        return None;
+    }
+    let org = segments[0];
+    let repo = segments[1];
+    let platform_dir = segments[2];
+    if segments[3] != "workflows" || !matches!(platform_dir, ".github" | ".gitea" | ".forgejo") {
+        return None;
+    }
+    let filename = segments[4..].join("/");
     Some(RemoteReusableWorkflow {
-        org: captures.get(1)?.as_str().to_owned(),
-        repo: captures.get(2)?.as_str().to_owned(),
-        filename: captures.get(3)?.as_str().to_owned(),
-        ref_: captures.get(4)?.as_str().to_owned(),
+        url,
+        org: org.to_owned(),
+        repo: repo.to_owned(),
+        workflow_dir: format!("{platform_dir}/workflows"),
+        filename,
+        ref_: ref_.to_owned(),
     })
 }
 
@@ -346,8 +377,9 @@ fn load_remote_reusable_workflow(
 ) -> Result<Workflow, RunnerError> {
     let github = rc.get_github_context();
     let cache_dir = format!("{}/{}@{}", remote.org, remote.repo, remote.ref_);
-    let repo_url = format!("{}/{}/{}", github.server_url, remote.org, remote.repo);
-    let include_prefix = format!(".github/workflows/{}", remote.filename);
+    let server_url = remote.url.as_deref().unwrap_or(&github.server_url);
+    let repo_url = format!("{}/{}/{}", server_url, remote.org, remote.repo);
+    let include_prefix = format!("{}/{}", remote.workflow_dir, remote.filename);
     let archive = {
         let cache = logged_action_cache(rc, logger);
         let sha = cache

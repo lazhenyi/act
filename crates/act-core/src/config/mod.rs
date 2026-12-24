@@ -9,6 +9,7 @@
 pub mod args_file;
 pub mod dotenv;
 pub mod env_expand;
+pub mod forge;
 pub mod host_platform;
 pub mod paths;
 pub mod project_files;

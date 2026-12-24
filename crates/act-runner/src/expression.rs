@@ -466,6 +466,30 @@ pub fn get_workflow_vars(rc: &RunContext) -> BTreeMap<String, String> {
     rc.config.vars.clone()
 }
 
+/// Builds the platform-specific context (`gitea` or `forgejo`) from the shared
+/// instance addresses and token. The other platform's context stays
+/// unavailable so GitHub workflows observe the same errors as before.
+type PlatformContext = Option<BTreeMap<String, Value>>;
+
+fn platform_contexts(
+    github: &GithubContext,
+    forge: act_core::config::forge::Forge,
+) -> (PlatformContext, PlatformContext) {
+    use act_core::config::forge::Forge;
+    let mut context = BTreeMap::new();
+    context.insert(
+        "server_url".to_owned(),
+        Value::from(github.server_url.clone()),
+    );
+    context.insert("api_url".to_owned(), Value::from(github.api_url.clone()));
+    context.insert("token".to_owned(), Value::from(github.token.clone()));
+    match forge {
+        Forge::Gitea => (Some(context), None),
+        Forge::Forgejo => (None, Some(context)),
+        Forge::GitHub => (None, None),
+    }
+}
+
 fn strategy_map(run: Option<&act_workflow::model::Run>) -> BTreeMap<String, Value> {
     let mut strategy = BTreeMap::new();
     if let Some(job) = run.and_then(act_workflow::model::Run::job)
@@ -673,10 +697,13 @@ impl RunContext {
             }
         }
         let job_context = self.get_job_context();
+        let (gitea, forgejo) = platform_contexts(&github, self.config.forge);
         let eval_env = EvalEnvironment {
             github: Some((&github).into()),
             env,
             job: Some((&job_context).into()),
+            gitea,
+            forgejo,
             jobs: Some(jobs),
             steps: self
                 .get_steps_context()
@@ -715,10 +742,13 @@ impl RunContext {
         let inputs =
             get_evaluator_inputs(self, if rc_inputs { None } else { Some(step_env) }, &github);
         let job_context = self.get_job_context();
+        let (gitea, forgejo) = platform_contexts(&github, self.config.forge);
         let eval_env = EvalEnvironment {
             github: Some((&github).into()),
             env: step_env.clone(),
             job: Some((&job_context).into()),
+            gitea,
+            forgejo,
             jobs: None,
             steps: self
                 .get_steps_context()

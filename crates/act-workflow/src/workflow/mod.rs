@@ -912,12 +912,13 @@ impl Step {
         }
         if self.uses.starts_with("docker://") {
             StepType::UsesDockerUrl
-        } else if self.uses.starts_with("./.github/workflows")
+        } else if self.uses.starts_with("./")
+            && is_platform_workflow_path(&self.uses[2..])
             && (self.uses.ends_with(".yml") || self.uses.ends_with(".yaml"))
         {
             StepType::ReusableWorkflowLocal
         } else if !self.uses.starts_with("./")
-            && self.uses.contains(".github/workflows")
+            && contains_platform_workflow_path(&self.uses)
             && (self.uses.contains(".yml@") || self.uses.contains(".yaml@"))
         {
             StepType::ReusableWorkflowRemote
@@ -927,6 +928,23 @@ impl Step {
             StepType::UsesActionRemote
         }
     }
+}
+
+// Workflow directories recognized across GitHub, Gitea, and Forgejo.
+const PLATFORM_WORKFLOW_DIRS: [&str; 3] = [
+    ".github/workflows/",
+    ".gitea/workflows/",
+    ".forgejo/workflows/",
+];
+
+fn is_platform_workflow_path(path: &str) -> bool {
+    PLATFORM_WORKFLOW_DIRS
+        .iter()
+        .any(|dir| path.starts_with(dir))
+}
+
+fn contains_platform_workflow_path(uses: &str) -> bool {
+    PLATFORM_WORKFLOW_DIRS.iter().any(|dir| uses.contains(dir))
 }
 
 /// Classification of a workflow job.

@@ -7,7 +7,7 @@ changing code, scripts, fixtures, or documentation.
 
 - This repository is a Rust implementation of a local GitHub Actions runner, exposing
   the `act` binary. Release version `0.3.0` implements the `act` 0.2.91 CLI
-  surface plus additive remote-storage and cache-lifecycle flags (84 flags total), the
+  surface plus additive remote-storage, forge, and cache-lifecycle flags (85 flags total), the
   `--list`/`--graph`/`--validate`/`--bug-report`/`--man-page`/`--watch` operations,
   project-file configuration, host and container execution, actions, reusable
   workflows, and artifact/cache services.

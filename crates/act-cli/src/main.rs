@@ -13,6 +13,7 @@
 mod actrc;
 mod bug_report;
 mod error;
+mod forge;
 mod format;
 mod graph;
 mod list;

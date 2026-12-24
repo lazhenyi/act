@@ -411,7 +411,9 @@ impl ActionStep {
         })?;
         let github = rc.get_github_context();
         let mut remote = remote;
-        remote.url = github.server_url.clone();
+        if !(self.step.uses.starts_with("https://") || self.step.uses.starts_with("http://")) {
+            remote.url = github.server_url.clone();
+        }
         let mut fetch_token = github.token.clone();
         // Matching GHE actions are fetched from github.com with the configured
         // token.

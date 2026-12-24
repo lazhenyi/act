@@ -29,9 +29,14 @@ debug CI without pushing a commit.
   servers with local or OpenDAL remote storage (S3, OSS, Azure Blob, GCS,
   WebDAV), direct presigned transfers where supported, and cache lifecycle
   management (quota, retention, orphan cleanup).
+- 🦊 **Gitea and Forgejo workflows** — run Actions-compatible workflows from
+  `.gitea/workflows` and `.forgejo/workflows` with `--forge gitea|forgejo`
+  (or `--forge auto` to probe `--github-instance`), including platform contexts
+  (`gitea.*` / `forgejo.*`), `/api/v1` addresses, token environment variables,
+  and `uses: https://host/owner/repo@ref` action references.
 - 🔐 **Safe by default** — secret masking, terminal sanitization, and interactive
   secret prompts.
-- 🎛️ **Full CLI surface** — 84 flags, `--list` / `--graph` / `--validate` /
+- 🎛️ **Full CLI surface** — 85 flags, `--list` / `--graph` / `--validate` /
   `--bug-report` / `--man-page` / `--watch`, and text, colored, or `--json` output.
 - ☁️ **Cloud runners over SSH** — split scheduler/worker mode provisions
   on-demand or pooled instances on Alibaba Cloud ECS, AWS EC2, Google Compute

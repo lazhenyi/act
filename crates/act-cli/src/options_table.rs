@@ -301,6 +301,13 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         description: "path to event JSON file",
     },
     OptionSpec {
+        name: "forge",
+        short: None,
+        kind: FlagKind::String,
+        default: DefaultValue::Static("github"),
+        description: "Hosting platform of --github-instance: github, gitea, forgejo, or auto to probe a self-hosted instance",
+    },
+    OptionSpec {
         name: "github-instance",
         short: None,
         kind: FlagKind::String,
