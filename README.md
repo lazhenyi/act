@@ -1,5 +1,10 @@
 # act
 
+[![CI](https://github.com/lazhenyi/act/actions/workflows/ci.yml/badge.svg)](https://github.com/lazhenyi/act/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/lazhenyi/act)](https://github.com/lazhenyi/act/releases/latest)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](rust-toolchain.toml)
+
 `act` is a Rust implementation of a local GitHub Actions runner. It reads workflow
 definitions from a repository, plans the jobs selected by an event, and runs steps
 either directly on the host or inside Docker-compatible containers.
