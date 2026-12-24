@@ -26,10 +26,12 @@ debug CI without pushing a commit.
 - 🔁 **Reusable workflows** — local and remote `workflow_call` with cycle and depth
   protection.
 - 📦 **Built-in artifact & cache services** — artifact (v3/v4) and cache protocol
-  servers with on-disk persistence.
+  servers with local or OpenDAL remote storage (S3, OSS, Azure Blob, GCS,
+  WebDAV), direct presigned transfers where supported, and cache lifecycle
+  management (quota, retention, orphan cleanup).
 - 🔐 **Safe by default** — secret masking, terminal sanitization, and interactive
   secret prompts.
-- 🎛️ **Full CLI surface** — 68 flags, `--list` / `--graph` / `--validate` /
+- 🎛️ **Full CLI surface** — 84 flags, `--list` / `--graph` / `--validate` /
   `--bug-report` / `--man-page` / `--watch`, and text, colored, or `--json` output.
 
 ## 🚀 Quick start

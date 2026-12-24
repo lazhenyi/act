@@ -42,7 +42,7 @@ dependencies.
 1. **Configuration load (`act-cli` + `act-core`)** — `.actrc` files are merged in
    order (platform config file, user home file, project file) before CLI arguments;
    project `.actrc` lines are restricted unless `--trust-project-actrc` is set.
-   Flag values come from the canonical 68-entry option table in
+   Flag values come from the canonical 84-entry option table in
    `crates/act-cli/src/options_table.rs`.
 2. **Input and project files (`act-cli`)** — `.env`, `.input`, `.secrets`, and
    `.vars` files (or explicit `--env-file`, etc.) fill only missing keys; explicit
@@ -131,8 +131,20 @@ limits nesting depth to 10 with explicit errors.
 `ArtifactServer` serves artifact v3 upload/download routes and the artifact v4 JSON
 API with signed upload/download URLs and token authentication. `CacheServer`
 implements cache reserve/upload/commit/get/clean routes with single-range download
-support and JSON metadata persisted on disk. Tokens are signed with a per-process
-key; runtime URLs and tokens are exposed to jobs as environment variables.
+support, JSON metadata with a cross-process lock file, and quota/age/orphan garbage
+collection. Tokens are signed with a per-process key; runtime URLs and tokens are
+exposed to jobs as environment variables.
+
+Both servers share a storage abstraction backed by either the capability-rooted
+local filesystem or Apache OpenDAL (`s3`, `oss`, `azblob`, `gcs`, `webdav`).
+`--artifact-server-storage*` and `--cache-server-storage*` select the backend,
+key prefix, YAML/JSON options map, and transfer policy (`auto`, `direct`, or
+`gateway`). In `auto` mode any route the backend can presign is served as a direct
+URL (artifact downloads and v4 uploads on Azblob, cache downloads); routes the
+GitHub client protocols cannot express as presigned requests (v3 chunked uploads,
+v4 block-blob uploads on S3/OSS/GCS, cache PATCH chunk uploads, and backends
+without presign such as WebDAV or local files) are relayed through the act
+gateway. `direct` mode fails startup when a required route would need the gateway.
 
 ### Logging, masking, and rendering (`act-core` + `act-cli`)
 

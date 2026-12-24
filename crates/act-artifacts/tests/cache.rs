@@ -5,7 +5,9 @@ mod support;
 
 use std::net::SocketAddr;
 
-use act_artifacts::{CacheServer, CacheServerConfig, start_cache_server};
+use act_artifacts::{
+    CacheError, CacheServer, CacheServerConfig, StorageConfig, TransferMode, start_cache_server,
+};
 use support::{request, try_request_host, url_path};
 
 const VERSION: &str = "c19da02a2bd7e77277f1ac29ab45c09b7d46a4ee758284e26bb3045ad11d9d20";
@@ -16,6 +18,8 @@ async fn start(dir: &std::path::Path) -> (CacheServer, SocketAddr, String) {
         custom_external_url: String::new(),
         outbound_ip: "127.0.0.1".to_owned(),
         port: 0,
+        storage: Default::default(),
+        retention: Default::default(),
     })
     .await
     .expect("start cache server");
@@ -451,4 +455,23 @@ async fn range_download_matches_serve_content_basics() {
     assert_eq!(response.status, 416);
     assert_eq!(response.header("content-range"), Some("bytes */10"));
     server.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn direct_mode_is_rejected_for_cache_storage() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let error = start_cache_server(CacheServerConfig {
+        dir: dir.path().to_path_buf(),
+        custom_external_url: String::new(),
+        outbound_ip: "127.0.0.1".to_owned(),
+        port: 0,
+        storage: StorageConfig {
+            mode: TransferMode::Direct,
+            ..StorageConfig::default()
+        },
+        retention: Default::default(),
+    })
+    .await
+    .expect_err("direct mode must be rejected because cache uploads need the gateway");
+    assert!(matches!(error, CacheError::Storage(_)), "{error}");
 }

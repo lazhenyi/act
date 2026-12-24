@@ -6,7 +6,8 @@ changing code, scripts, fixtures, or documentation.
 ## Project overview
 
 - This repository is a Rust implementation of a local GitHub Actions runner, exposing
-  the `act` binary. It implements the `act` 0.2.91 CLI surface: 68 flags, the
+  the `act` binary. It implements the `act` 0.2.91 CLI surface plus additive
+  remote-storage and cache-lifecycle flags (84 flags total), the
   `--list`/`--graph`/`--validate`/`--bug-report`/`--man-page`/`--watch` operations,
   project-file configuration, host and container execution, actions, reusable
   workflows, and artifact/cache services.
@@ -94,10 +95,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\compare-cli-su
 
 Additional verification helpers under `scripts/`:
 
-- `scripts/compare-cli-surface.ps1` checks `--version`, the 68-entry
-  `--list-options` schema, `--help`, and invalid-flag exit codes against a locally
-  prepared compatibility baseline binary and captured version baseline (local
-  baseline files are ignored by git).
+- `scripts/compare-cli-surface.ps1` checks `--version`, the shared
+  `--list-options` schema entries, `--help`, and invalid-flag exit codes against a
+  locally prepared compatibility baseline binary and captured version baseline
+  (local baseline files are ignored by git). Additive storage/lifecycle flags are
+  validated for help coverage but are not compared against the 0.2.91 oracle.
 - `scripts/sync-fixtures.ps1` refreshes the read-only compatibility fixtures under
   `tests/fixtures/`.
 - `scripts/fixture-differential.sh` / `scripts/fixture_differential.py` and

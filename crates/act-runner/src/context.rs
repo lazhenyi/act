@@ -72,6 +72,10 @@ pub struct Config {
     pub artifact_server_port: String,
     /// HMAC key used to sign `ACTIONS_RUNTIME_TOKEN`.
     pub artifact_server_auth_key: Vec<u8>,
+    /// External base URL advertised by the artifact server for gateway URLs.
+    pub artifact_server_external_url: String,
+    /// Artifact storage backend, prefix, and transfer mode.
+    pub artifact_server_storage: act_artifacts::StorageConfig,
     /// Directory where the cache server stores caches (`CacheServerPath`);
     /// empty uses the user home default when the cache server is configured.
     pub cache_server_path: String,
@@ -85,6 +89,10 @@ pub struct Config {
     pub cache_server_port: u16,
     /// Disable the cache server (`NoCacheServer`).
     pub no_cache_server: bool,
+    /// Cache storage backend, prefix, and transfer mode.
+    pub cache_server_storage: act_artifacts::StorageConfig,
+    /// Cache retention, quota, and garbage-collection policy.
+    pub cache_server_retention: act_artifacts::CacheRetention,
     /// Path to the event JSON file (`EventPath`).
     pub event_path: String,
     /// Log raw step output at info level when true (`LogOutput`).

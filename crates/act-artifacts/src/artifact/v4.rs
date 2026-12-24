@@ -6,13 +6,15 @@
 //! lowerCamelCase names, encode 64-bit integers as decimal strings, omit
 //! default values, and emit timestamps as RFC 3339 UTC.
 
-use std::io::Write as _;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -314,10 +316,61 @@ fn parse_delete_request(bytes: &[u8]) -> ParseResult<DeleteArtifactRequest> {
 }
 
 async fn read_body(body: Body) -> ParseResult<Vec<u8>> {
-    axum::body::to_bytes(body, usize::MAX)
+    axum::body::to_bytes(body, MAX_REQUEST_BODY)
         .await
         .map(|bytes| bytes.to_vec())
         .map_err(|_| ())
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn block_stage_key(artifact_key: &str, block_id: &str) -> String {
+    let encoded: String = block_id
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{artifact_key}.blocks/{encoded}")
+}
+
+fn parse_block_list(body: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(body);
+    let mut ids = Vec::new();
+    for tag in ["Latest", "Uncommitted", "Committed"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        let mut rest = text.as_ref();
+        while let Some(start) = rest.find(&open) {
+            let after = &rest[start + open.len()..];
+            let Some(end) = after.find(&close) else {
+                break;
+            };
+            let value = after[..end].trim();
+            if !value.is_empty() {
+                ids.push(percent_decode_xml(value));
+            }
+            rest = &after[end + close.len()..];
+        }
+    }
+    ids
+}
+
+fn percent_decode_xml(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
 }
 
 fn validate_run_id_v4(raw: &str) -> Option<i64> {
@@ -347,7 +400,10 @@ fn verify_signature(
     let task_id = raw_task_id.parse::<i64>().unwrap_or(0);
     let decoded = base64_url_decode(&signature);
     let expected = state.build_signature(endpoint, &expires, &artifact_name, task_id);
-    if decoded.as_deref() != Some(expected.as_slice()) {
+    if !decoded
+        .as_deref()
+        .is_some_and(|signature| constant_time_eq(signature, &expected))
+    {
         return Err(empty_status(StatusCode::UNAUTHORIZED));
     }
     let now_utc = Utc::now();
@@ -398,23 +454,36 @@ pub(super) async fn create_artifact(
     let Some(relative) = artifact_relative_path(run_id, &request.name) else {
         return empty_status(StatusCode::BAD_REQUEST);
     };
-    let Some(host) = resolve_signed_url_host(&state, &headers) else {
-        return empty_status(StatusCode::BAD_REQUEST);
-    };
-    if let Ok(file) = state.base.open_writable(&relative) {
-        drop(file);
-    } else {
-        return empty_status(StatusCode::INTERNAL_SERVER_ERROR);
+    if let Err(error) = state.store.write(&relative, Bytes::new()).await {
+        return storage_error_response(&error);
     }
+    let signed_upload_url = if state.direct_v4_upload() {
+        match state
+            .store
+            .presign_put(
+                &relative,
+                Duration::from_secs(SIGNED_URL_LIFETIME_SECONDS as u64),
+            )
+            .await
+        {
+            Ok(Some(url)) => url,
+            Ok(None) => {
+                let Some(host) = resolve_signed_url_host(&state, &headers) else {
+                    return empty_status(StatusCode::BAD_REQUEST);
+                };
+                build_artifact_url(&state, &host, "UploadArtifact", &request.name, run_id)
+            }
+            Err(error) => return storage_error_response(&error),
+        }
+    } else {
+        let Some(host) = resolve_signed_url_host(&state, &headers) else {
+            return empty_status(StatusCode::BAD_REQUEST);
+        };
+        build_artifact_url(&state, &host, "UploadArtifact", &request.name, run_id)
+    };
     v4_json_response(CreateArtifactResponse {
         ok: true,
-        signed_upload_url: build_artifact_url(
-            &state,
-            &host,
-            "UploadArtifact",
-            &request.name,
-            run_id,
-        ),
+        signed_upload_url,
     })
 }
 
@@ -432,20 +501,42 @@ pub(super) async fn upload_artifact(
         return empty_status(StatusCode::BAD_REQUEST);
     };
     let comp = uri_query_get(&uri, "comp");
+    let block_id = uri_query_get(&uri, "blockid");
     match comp.as_str() {
         "block" | "appendBlock" => {
-            let Ok(mut file) = state.base.open_appendable(&relative) else {
-                return empty_status(StatusCode::INTERNAL_SERVER_ERROR);
-            };
             let Ok(bytes) = read_body(body).await else {
                 return empty_status(StatusCode::INTERNAL_SERVER_ERROR);
             };
-            if file.write_all(&bytes).is_err() || file.flush().is_err() {
-                return empty_status(StatusCode::INTERNAL_SERVER_ERROR);
+            let result = if block_id.is_empty() {
+                state.store.append(&relative, Bytes::from(bytes)).await
+            } else {
+                let stage = block_stage_key(&relative, &block_id);
+                state.store.write(&stage, Bytes::from(bytes)).await
+            };
+            if let Err(error) = result {
+                return storage_error_response(&error);
             }
             empty_status(StatusCode::CREATED)
         }
-        "blocklist" => empty_status(StatusCode::CREATED),
+        "blocklist" => {
+            let Ok(bytes) = read_body(body).await else {
+                return empty_status(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let mut parts = Vec::new();
+            for id in parse_block_list(&bytes) {
+                let stage = block_stage_key(&relative, &id);
+                if state.store.exists(&stage).await.unwrap_or(false) {
+                    parts.push(stage);
+                }
+            }
+            if !parts.is_empty()
+                && let Err(error) = state.store.compose(&relative, &parts).await
+            {
+                return storage_error_response(&error);
+            }
+            let _ = state.store.delete(&format!("{relative}.blocks")).await;
+            empty_status(StatusCode::CREATED)
+        }
         _ => empty_status(StatusCode::OK),
     }
 }
@@ -484,13 +575,35 @@ pub(super) async fn list_artifacts(
     let Some(run_id) = validate_run_id_v4(&request.workflow_run_backend_id) else {
         return empty_status(StatusCode::BAD_REQUEST);
     };
-    let relative = PathBuf::from(run_id.to_string());
-    let entries = match state.base.read_dir_sorted(&relative) {
-        Ok(entries) => entries,
-        Err(_) => return empty_status(StatusCode::INTERNAL_SERVER_ERROR),
+    let run_key = run_id.to_string();
+    let keys = match state.store.list_keys(&run_key).await {
+        Ok(keys) => keys,
+        Err(error) => return storage_error_response(&error),
     };
+    if keys.is_empty() {
+        match state.store.stat(&run_key).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return empty_status(StatusCode::INTERNAL_SERVER_ERROR),
+            Err(error) => return storage_error_response(&error),
+        }
+    }
+    let prefix = format!("{run_key}/");
+    let mut names = BTreeSet::new();
+    for key in keys {
+        if let Some(rest) = key.strip_prefix(&prefix)
+            && let Some((name, _)) = rest.split_once('/')
+        {
+            names.insert(name.to_owned());
+        }
+    }
     let mut artifacts = Vec::new();
-    for (name, metadata) in entries {
+    for name in names {
+        let Some(artifact_key) = artifact_relative_path(run_id, &name) else {
+            continue;
+        };
+        let Some(metadata) = state.store.stat(&artifact_key).await.unwrap_or(None) else {
+            continue;
+        };
         let id = artifact_name_to_id(&name);
         if let Some(filter) = &request.name_filter
             && filter != &name
@@ -502,11 +615,10 @@ pub(super) async fn list_artifacts(
         {
             continue;
         }
-        let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
+        let size = i64::try_from(metadata.len).unwrap_or(i64::MAX);
         let created_at = metadata
-            .modified()
-            .ok()
-            .map(|time| format_timestamp(time.into_std()))
+            .modified
+            .map(format_timestamp)
             .unwrap_or_else(|| format_timestamp(std::time::SystemTime::now()));
         artifacts.push(MonolithArtifact {
             workflow_run_backend_id: request.workflow_run_backend_id.clone(),
@@ -543,12 +655,34 @@ pub(super) async fn get_signed_artifact_url(
     if !valid_artifact_name(&request.name) {
         return empty_status(StatusCode::BAD_REQUEST);
     }
-    let Some(host) = resolve_signed_url_host(&state, &headers) else {
+    let Some(artifact_key) = artifact_relative_path(run_id, &request.name) else {
         return empty_status(StatusCode::BAD_REQUEST);
     };
-    v4_json_response(GetSignedArtifactUrlResponse {
-        signed_url: build_artifact_url(&state, &host, "DownloadArtifact", &request.name, run_id),
-    })
+    let signed_url = if state.direct_read() {
+        match state
+            .store
+            .presign_get(
+                &artifact_key,
+                Duration::from_secs(SIGNED_URL_LIFETIME_SECONDS as u64),
+            )
+            .await
+        {
+            Ok(Some(url)) => url,
+            Ok(None) => {
+                let Some(host) = resolve_signed_url_host(&state, &headers) else {
+                    return empty_status(StatusCode::BAD_REQUEST);
+                };
+                build_artifact_url(&state, &host, "DownloadArtifact", &request.name, run_id)
+            }
+            Err(error) => return storage_error_response(&error),
+        }
+    } else {
+        let Some(host) = resolve_signed_url_host(&state, &headers) else {
+            return empty_status(StatusCode::BAD_REQUEST);
+        };
+        build_artifact_url(&state, &host, "DownloadArtifact", &request.name, run_id)
+    };
+    v4_json_response(GetSignedArtifactUrlResponse { signed_url })
 }
 
 /// `GET DownloadArtifact` (signed URL; no bearer token)
@@ -563,13 +697,11 @@ pub(super) async fn download_artifact(
     let Some(relative) = artifact_relative_path(task_id, &artifact_name) else {
         return empty_status(StatusCode::BAD_REQUEST);
     };
-    let Ok(file) = state.base.open_read(&relative) else {
-        return empty_status(StatusCode::NOT_FOUND);
-    };
-    let std_file = file.into_std();
-    let tokio_file = tokio::fs::File::from_std(std_file);
-    let stream = tokio_util::io::ReaderStream::new(tokio_file);
-    (StatusCode::OK, Body::from_stream(stream)).into_response()
+    match state.store.read(&relative).await {
+        Ok(Some(blob)) => (StatusCode::OK, blob.into_body()).into_response(),
+        Ok(None) => empty_status(StatusCode::NOT_FOUND),
+        Err(error) => storage_error_response(&error),
+    }
 }
 
 /// `POST DeleteArtifact`
@@ -592,7 +724,7 @@ pub(super) async fn delete_artifact(
     let Some(relative) = relative_under(&PathBuf::from(run_id.to_string()), &request.name) else {
         return empty_status(StatusCode::BAD_REQUEST);
     };
-    let _ = state.base.remove_all(&relative);
+    let _ = state.store.delete(&path_to_key(&relative)).await;
     v4_json_response(DeleteArtifactResponse {
         ok: true,
         artifact_id: artifact_name_to_id(&request.name),
@@ -602,11 +734,12 @@ pub(super) async fn delete_artifact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fsroot::RootedDir;
 
     fn test_state(dir: &std::path::Path) -> ArtifactState {
+        let storage = StorageConfig::default();
         ArtifactState {
-            base: RootedDir::new(dir.to_path_buf()).expect("base"),
+            store: Store::new(&storage, dir.to_path_buf()).expect("store"),
+            storage,
             auth_key: Vec::new(),
             signing_key: vec![0xba, 0xdb, 0xee, 0xf0],
             app_url: Some("localhost".to_owned()),

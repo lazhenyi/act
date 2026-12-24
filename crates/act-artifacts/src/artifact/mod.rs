@@ -28,7 +28,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ArtifactError;
-use crate::fsroot::{RootedDir, clean_relative, has_path_traversal, relative_under};
+use crate::fsroot::{clean_relative, has_path_traversal, relative_under};
+use crate::storage::{
+    StorageBackend, StorageConfig, StorageError, Store, TransferMode, validate_transfer_mode,
+};
 use crate::token::validate_authorization_token;
 
 pub(crate) use query::{
@@ -38,6 +41,9 @@ pub(crate) use query::{
 
 /// Base path of the v4 artifact service RPCs.
 pub const V4_ROUTE_BASE: &str = "/twirp/github.actions.results.api.v1.ArtifactService";
+
+/// Largest request body buffered in memory while relaying through act.
+pub(crate) const MAX_REQUEST_BODY: usize = 512 * 1024 * 1024;
 
 /// Content type stored for v4 artifact archives.
 pub const V4_CONTENT_ENCODING: &str = "application/zip";
@@ -62,6 +68,8 @@ pub struct ArtifactServerConfig {
     /// Optional `host[:port]` override used in v4 signed URLs instead of the
     /// request's `Host` header.
     pub app_url: Option<String>,
+    /// Storage backend and direct-link policy.
+    pub storage: StorageConfig,
 }
 
 impl Default for ArtifactServerConfig {
@@ -72,6 +80,7 @@ impl Default for ArtifactServerConfig {
             port: "34567".to_owned(),
             auth_key: Vec::new(),
             app_url: None,
+            storage: StorageConfig::default(),
         }
     }
 }
@@ -79,13 +88,26 @@ impl Default for ArtifactServerConfig {
 /// Shared server state for the artifact routes.
 #[derive(Debug)]
 pub(crate) struct ArtifactState {
-    pub(crate) base: RootedDir,
+    pub(crate) store: Store,
+    pub(crate) storage: StorageConfig,
     pub(crate) auth_key: Vec<u8>,
     pub(crate) signing_key: Vec<u8>,
     pub(crate) app_url: Option<String>,
 }
 
 impl ArtifactState {
+    /// Returns whether downloads may use direct presigned backend URLs.
+    pub(crate) fn direct_read(&self) -> bool {
+        self.storage.mode != TransferMode::Gateway && self.store.presign_read()
+    }
+
+    /// Returns whether artifact v4 uploads may use direct presigned URLs.
+    pub(crate) fn direct_v4_upload(&self) -> bool {
+        self.storage.mode != TransferMode::Gateway
+            && self.storage.backend == StorageBackend::Azblob
+            && self.store.presign_write()
+    }
+
     /// Builds an HMAC-SHA256 signature over the length-prefixed signed-URL
     /// fields.
     pub(crate) fn build_signature(
@@ -141,10 +163,21 @@ impl ArtifactServer {
             .port
             .parse()
             .map_err(|_| ArtifactError::Address(format!("invalid port {:?}", config.port)))?;
-        let base = RootedDir::new(config.path)?;
+        let store = Store::new(&config.storage, config.path)?;
+        let v4_upload_direct =
+            config.storage.backend == StorageBackend::Azblob && store.presign_write();
+        validate_transfer_mode(
+            "artifact",
+            &config.storage,
+            &[
+                ("artifact downloads", store.presign_read()),
+                ("artifact v4 uploads", v4_upload_direct),
+            ],
+        )?;
         let signing_key = new_signing_key()?;
         let state = Arc::new(ArtifactState {
-            base,
+            store,
+            storage: config.storage,
             auth_key: config.auth_key,
             signing_key,
             app_url: config.app_url.filter(|value| !value.is_empty()),
@@ -327,6 +360,15 @@ pub(crate) fn body_error(status: StatusCode, message: &'static str) -> Response 
     plain(status, message)
 }
 
+pub(crate) fn error_text(status: StatusCode, message: impl Into<String>) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        message.into(),
+    )
+        .into_response()
+}
+
 pub(crate) fn reject_run_id(run_id: &str) -> Option<Response> {
     if is_valid_run_id(run_id) {
         None
@@ -474,19 +516,6 @@ async fn require_runtime_token(
     next.run(request).await
 }
 
-/// Appends `suffix` to the final path component.
-pub(crate) fn append_suffix(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
-    let mut name = path
-        .file_name()
-        .map(|name| name.to_os_string())
-        .unwrap_or_default();
-    name.push(suffix);
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
-        _ => std::path::PathBuf::from(name),
-    }
-}
-
 /// Encodes bytes with padded URL-safe base64.
 pub(crate) fn base64_url_encode(input: &[u8]) -> String {
     URL_SAFE.encode(input)
@@ -538,13 +567,35 @@ pub(crate) fn resolve_signed_url_host(
     }
 }
 
-pub(crate) fn artifact_relative_path(run_id: i64, name: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn artifact_relative_path(run_id: i64, name: &str) -> Option<String> {
     if !valid_artifact_name(name) {
         return None;
     }
     let run_dir = clean_relative(&run_id.to_string());
     let dir = relative_under(&run_dir, name)?;
-    relative_under(&dir, &format!("{name}.zip"))
+    relative_under(&dir, &format!("{name}.zip")).map(|path| path_to_key(&path))
+}
+
+/// Converts a validated relative path to a slash-separated storage key.
+pub(crate) fn path_to_key(path: &std::path::Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Maps a storage failure to an internal server error response.
+pub(crate) fn storage_error_response(error: &StorageError) -> Response {
+    if matches!(error, StorageError::Io(_)) {
+        return body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n");
+    }
+    error_text(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("internal server error: {error}\n"),
+    )
 }
 
 /// Rejects traversal in raw paths, mirroring `hasPathTraversal`.

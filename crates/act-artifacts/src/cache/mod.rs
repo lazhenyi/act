@@ -1,15 +1,14 @@
 //! GitHub Actions cache server (`_apis/artifactcache` protocol).
 //!
 //! Cache metadata is kept in `<dir>/metadata.json` with atomic rename
-//! replacement; records store the cache entry fields, ids are allocated
-//! sequentially from 1, cache keys are matched case-insensitively, blobs use
-//! the on-disk layout in the `storage` module, and garbage collection applies
-//! the age and duplicate-key retention rules.
+//! replacement and a cross-process lock file; records store the cache entry
+//! fields, ids are allocated sequentially from 1, cache keys are matched
+//! case-insensitively, blobs use the backend layout in the `storage` module,
+//! and garbage collection applies age, duplicate-key, quota, and orphan rules.
 
 mod storage;
 
-use std::collections::BTreeMap;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,14 +23,18 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
+use bytes::Bytes;
+use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::artifact::MAX_REQUEST_BODY;
 use crate::artifact::query::{parse_query, query_get};
 use crate::error::CacheError;
-use storage::{CacheStorage, CommitError};
+use crate::storage::{StorageConfig, TransferMode, validate_transfer_mode};
+use storage::{CacheStorage, CommitError, blob_key_id, temp_key_id};
 
 /// Path prefix below the per-run URL token.
 pub const API_PATH: &str = "/_apis/artifactcache";
@@ -40,13 +43,49 @@ const KEEP_USED_SECONDS: i64 = 30 * 24 * 60 * 60;
 const KEEP_UNUSED_SECONDS: i64 = 7 * 24 * 60 * 60;
 const KEEP_TEMP_SECONDS: i64 = 5 * 60;
 const KEEP_OLD_SECONDS: i64 = 5 * 60;
-const GC_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const GC_INTERVAL_SECONDS: u64 = 60 * 60;
+const DEFAULT_MAX_SIZE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+const MAX_RESERVE_BODY: usize = 1024 * 1024;
+const PRESIGN_EXPIRE_SECONDS: u64 = 60 * 60;
+
+/// Retention and quota policy applied by cache garbage collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheRetention {
+    /// Maximum total size of complete cache blobs; `0` disables the quota.
+    pub max_size_bytes: u64,
+    /// Maximum number of complete cache entries; `0` disables the limit.
+    pub max_entries: usize,
+    /// Maximum age of any entry since creation, in seconds.
+    pub keep_used_seconds: i64,
+    /// Maximum time since last use before eviction, in seconds.
+    pub keep_unused_seconds: i64,
+    /// Maximum age of an incomplete reservation, in seconds.
+    pub keep_temp_seconds: i64,
+    /// Grace period for superseded duplicate keys, in seconds.
+    pub keep_old_seconds: i64,
+    /// Minimum interval between background garbage collection runs.
+    pub gc_interval_seconds: u64,
+}
+
+impl Default for CacheRetention {
+    fn default() -> Self {
+        Self {
+            max_size_bytes: DEFAULT_MAX_SIZE_BYTES,
+            max_entries: 0,
+            keep_used_seconds: KEEP_USED_SECONDS,
+            keep_unused_seconds: KEEP_UNUSED_SECONDS,
+            keep_temp_seconds: KEEP_TEMP_SECONDS,
+            keep_old_seconds: KEEP_OLD_SECONDS,
+            gc_interval_seconds: GC_INTERVAL_SECONDS,
+        }
+    }
+}
 
 /// Configuration for starting a cache server.
 #[derive(Debug, Clone, Default)]
 pub struct CacheServerConfig {
-    /// Base directory for cache blobs and metadata. An empty path uses
+    /// Base directory for cache metadata. An empty path uses
     /// `<user home>/.cache/actcache`.
     pub dir: PathBuf,
     /// External base URL advertised instead of the bound address.
@@ -55,6 +94,10 @@ pub struct CacheServerConfig {
     pub outbound_ip: String,
     /// Bind port; `0` selects an ephemeral port.
     pub port: u16,
+    /// Storage backend for cache blobs and direct-link policy.
+    pub storage: StorageConfig,
+    /// Retention, quota, and GC policy.
+    pub retention: CacheRetention,
 }
 
 /// Handle to a running cache server.
@@ -128,7 +171,8 @@ impl Drop for CacheServer {
 /// # Errors
 ///
 /// Returns [`CacheError`] for an unresolvable home/outbound address, metadata
-/// load or directory failures, token generation failure, or a bind failure.
+/// load or directory failures, invalid storage configuration, token generation
+/// failure, or a bind failure.
 pub async fn start_cache_server(config: CacheServerConfig) -> Result<CacheServer, CacheError> {
     let dir = if config.dir.as_os_str().is_empty() {
         let home = user_home_dir(PlatformOs::CURRENT, &|key| std::env::var(key).ok())
@@ -138,8 +182,15 @@ pub async fn start_cache_server(config: CacheServerConfig) -> Result<CacheServer
         config.dir.clone()
     };
     std::fs::create_dir_all(&dir).map_err(|error| CacheError::path(&dir, error))?;
-    let storage = CacheStorage::new(dir.join("cache"))
-        .map_err(|error| CacheError::path(dir.join("cache"), error))?;
+    let storage = CacheStorage::new(dir.join("cache"), &config.storage)?;
+    validate_transfer_mode(
+        "cache",
+        &config.storage,
+        &[
+            ("cache downloads", storage.presign_read()),
+            ("cache chunk uploads", false),
+        ],
+    )?;
     let outbound_ip = if config.outbound_ip.is_empty() {
         act_core::net::outbound_ip()
             .map(|ip| ip.to_string())
@@ -149,7 +200,7 @@ pub async fn start_cache_server(config: CacheServerConfig) -> Result<CacheServer
     };
     let token = random_token()?;
     let metadata_path = dir.join("metadata.json");
-    let store = load_store(&metadata_path, &dir)?;
+    let _ = load_store(&metadata_path, &dir)?;
     let listener = TcpListener::bind((outbound_ip.as_str(), config.port))
         .await
         .map_err(|error| CacheError::Bind(format!("{}:{}: {error}", outbound_ip, config.port)))?;
@@ -158,15 +209,16 @@ pub async fn start_cache_server(config: CacheServerConfig) -> Result<CacheServer
         dir,
         metadata_path,
         storage,
+        storage_config: config.storage,
+        retention: config.retention,
         token,
         outbound_ip,
         custom_external_url: config.custom_external_url,
         port: local_addr.port(),
-        store: Mutex::new(store),
         gc_at: Mutex::new(None),
         gcing: AtomicBool::new(false),
     });
-    state.gc_if_due();
+    state.gc_if_due().await;
     let app = build_router(state.clone());
     let shutdown = CancellationToken::new();
     let token = shutdown.clone();
@@ -222,11 +274,12 @@ struct CacheState {
     dir: PathBuf,
     metadata_path: PathBuf,
     storage: CacheStorage,
+    storage_config: StorageConfig,
+    retention: CacheRetention,
     token: String,
     outbound_ip: String,
     custom_external_url: String,
     port: u16,
-    store: Mutex<StoreData>,
     gc_at: Mutex<Option<Instant>>,
     gcing: AtomicBool,
 }
@@ -238,6 +291,14 @@ impl CacheState {
         } else {
             format!("http://{}:{}/{}", self.outbound_ip, self.port, self.token)
         }
+    }
+
+    fn gateway_artifact_url(&self, id: u64) -> String {
+        format!("{}{}/artifacts/{}", self.external_url(), API_PATH, id)
+    }
+
+    fn direct_read(&self) -> bool {
+        self.storage_config.mode != TransferMode::Gateway && self.storage.presign_read()
     }
 
     fn persist(&self, store: &StoreData) -> Result<(), CacheError> {
@@ -264,7 +325,37 @@ impl CacheState {
         Ok(())
     }
 
-    fn gc_if_due(&self) {
+    /// Runs `action` against freshly loaded metadata while holding the
+    /// cross-process lock file, persisting the result when `mutate` is true.
+    fn with_metadata<R>(
+        &self,
+        mutate: bool,
+        action: impl FnOnce(&mut StoreData) -> Result<R, CacheError>,
+    ) -> Result<R, CacheError> {
+        std::fs::create_dir_all(&self.dir).map_err(|error| CacheError::path(&self.dir, error))?;
+        let lock_path = self.dir.join("metadata.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| CacheError::path(&lock_path, error))?;
+        lock.lock_exclusive()
+            .map_err(|error| CacheError::path(&lock_path, error))?;
+        let result = (|| {
+            let mut store = load_store(&self.metadata_path, &self.dir)?;
+            let output = action(&mut store)?;
+            if mutate {
+                self.persist(&store)?;
+            }
+            Ok(output)
+        })();
+        let _ = lock.unlock();
+        result
+    }
+
+    async fn gc_if_due(&self) {
         if self
             .gcing
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -272,74 +363,131 @@ impl CacheState {
         {
             return;
         }
-        let mut gc_at = self.gc_at.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(last) = *gc_at
-            && last.elapsed() < GC_INTERVAL
-        {
-            drop(gc_at);
-            self.gcing.store(false, Ordering::SeqCst);
-            return;
+        let due = {
+            let mut gc_at = self.gc_at.lock().unwrap_or_else(|e| e.into_inner());
+            let interval = Duration::from_secs(self.retention.gc_interval_seconds);
+            match *gc_at {
+                Some(last) if last.elapsed() < interval => false,
+                _ => {
+                    *gc_at = Some(Instant::now());
+                    true
+                }
+            }
+        };
+        if due {
+            self.run_gc(now_unix()).await;
         }
-        *gc_at = Some(Instant::now());
-        drop(gc_at);
-        self.run_gc(now_unix());
         self.gcing.store(false, Ordering::SeqCst);
     }
 
-    fn run_gc(&self, now: i64) {
-        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        let mut removed = Vec::new();
-        for (id, record) in &store.caches {
-            let stale_incomplete = !record.complete && record.used_at < now - KEEP_TEMP_SECONDS;
-            let unused = record.used_at < now - KEEP_UNUSED_SECONDS;
-            let too_old = record.created_at < now - KEEP_USED_SECONDS;
-            if stale_incomplete || unused || too_old {
-                removed.push(*id);
+    async fn run_gc(&self, now: i64) {
+        let disk_keys = self.storage.list_keys().await.unwrap_or_default();
+        let collected = self.with_metadata(true, |store| {
+            let mut removed_ids = Vec::new();
+            for (id, record) in &store.caches {
+                let stale_incomplete =
+                    !record.complete && record.used_at < now - self.retention.keep_temp_seconds;
+                let unused = record.used_at < now - self.retention.keep_unused_seconds;
+                let too_old = record.created_at < now - self.retention.keep_used_seconds;
+                if stale_incomplete || unused || too_old {
+                    removed_ids.push(*id);
+                }
             }
-        }
-        for id in removed {
-            remove_record(&mut store, &self.storage, id);
-        }
-
-        type GroupKey = (String, String);
-        type GroupMember = (i64, u64, i64);
-        let mut groups: BTreeMap<GroupKey, Vec<GroupMember>> = BTreeMap::new();
-        for record in store.caches.values() {
-            if record.complete {
-                groups
-                    .entry((record.key.clone(), record.version.clone()))
-                    .or_default()
-                    .push((record.created_at, record.id, record.used_at));
+            for id in removed_ids.iter() {
+                store.caches.remove(id);
             }
-        }
-        let mut old = Vec::new();
-        for members in groups.values() {
-            if members.len() <= 1 {
-                continue;
+            type GroupKey = (String, String);
+            type GroupMember = (i64, u64, i64);
+            let mut groups: BTreeMap<GroupKey, Vec<GroupMember>> = BTreeMap::new();
+            for record in store.caches.values() {
+                if record.complete {
+                    groups
+                        .entry((record.key.clone(), record.version.clone()))
+                        .or_default()
+                        .push((record.created_at, record.id, record.used_at));
+                }
             }
-            let mut sorted = members.clone();
-            sorted.sort_by_key(|(created_at, id, _)| (*created_at, *id));
-            for (_, id, used_at) in &sorted[..sorted.len() - 1] {
-                if now - *used_at < KEEP_OLD_SECONDS {
+            let mut old = Vec::new();
+            for members in groups.values() {
+                if members.len() <= 1 {
                     continue;
                 }
-                old.push(*id);
+                let mut sorted = members.clone();
+                sorted.sort_by_key(|(created_at, id, _)| (*created_at, *id));
+                for (_, id, used_at) in &sorted[..sorted.len() - 1] {
+                    if now - *used_at < self.retention.keep_old_seconds {
+                        continue;
+                    }
+                    old.push(*id);
+                }
             }
-        }
-        if !old.is_empty() {
             for id in old {
-                remove_record(&mut store, &self.storage, id);
+                if store.caches.remove(&id).is_some() {
+                    removed_ids.push(id);
+                }
+            }
+            // Enforce total size and entry count with least-recently-used order.
+            let max_size = self.retention.max_size_bytes;
+            let max_entries = self.retention.max_entries;
+            if max_size > 0 || max_entries > 0 {
+                let mut complete: Vec<(i64, u64, u64)> = store
+                    .caches
+                    .values()
+                    .filter(|record| record.complete)
+                    .map(|record| (record.used_at, record.id, record.cache_size.max(0) as u64))
+                    .collect();
+                let mut total: u64 = complete
+                    .iter()
+                    .map(|(_, _, size)| *size)
+                    .fold(0u64, u64::saturating_add);
+                let mut count = complete.len();
+                let mut over =
+                    (max_size > 0 && total > max_size) || (max_entries > 0 && count > max_entries);
+                if over {
+                    complete.sort_by_key(|(used_at, id, _)| (*used_at, *id));
+                    for (_, id, size) in complete {
+                        if !over {
+                            break;
+                        }
+                        if store.caches.remove(&id).is_some() {
+                            removed_ids.push(id);
+                            total = total.saturating_sub(size);
+                            count = count.saturating_sub(1);
+                            over = (max_size > 0 && total > max_size)
+                                || (max_entries > 0 && count > max_entries);
+                        }
+                    }
+                }
+            }
+            let known: BTreeSet<u64> = store.caches.keys().copied().collect();
+            let complete_ids: BTreeSet<u64> = store
+                .caches
+                .values()
+                .filter(|record| record.complete)
+                .map(|record| record.id)
+                .collect();
+            let mut orphan_keys = Vec::new();
+            for key in &disk_keys {
+                if let Some(id) = blob_key_id(key) {
+                    if !complete_ids.contains(&id) {
+                        orphan_keys.push(key.clone());
+                    }
+                } else if let Some(id) = temp_key_id(key)
+                    && !known.contains(&id)
+                {
+                    orphan_keys.push(key.clone());
+                }
+            }
+            Ok((removed_ids, orphan_keys))
+        });
+        if let Ok((removed_ids, orphan_keys)) = collected {
+            for id in removed_ids {
+                self.storage.remove(id).await;
+            }
+            for key in orphan_keys {
+                self.storage.delete_key(&key).await;
             }
         }
-        if let Err(error) = self.persist(&store) {
-            let _ = error;
-        }
-    }
-}
-
-fn remove_record(store: &mut StoreData, storage: &CacheStorage, id: u64) {
-    if store.caches.remove(&id).is_some() {
-        storage.remove(id);
     }
 }
 
@@ -363,9 +511,18 @@ fn random_token() -> Result<String, CacheError> {
 fn load_store(metadata_path: &Path, dir: &Path) -> Result<StoreData, CacheError> {
     match std::fs::read(metadata_path) {
         Ok(bytes) => {
-            let metadata: PersistedMetadata = serde_json::from_slice(&bytes).map_err(|error| {
-                CacheError::Metadata(format!("{}: {error}", metadata_path.display()))
-            })?;
+            let metadata: PersistedMetadata = match serde_json::from_slice(&bytes) {
+                Ok(metadata) => metadata,
+                Err(_) => {
+                    let backup =
+                        metadata_path.with_extension(format!("json.corrupt-{}", now_unix()));
+                    let _ = std::fs::rename(metadata_path, backup);
+                    return Ok(StoreData {
+                        next_id: 1,
+                        caches: BTreeMap::new(),
+                    });
+                }
+            };
             let mut caches = BTreeMap::new();
             for record in metadata.caches {
                 caches.insert(record.id, record);
@@ -437,6 +594,15 @@ fn no_content() -> Response {
         .into_response()
 }
 
+fn not_found_body() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "404 page not found\n",
+    )
+        .into_response()
+}
+
 fn build_router(state: Arc<CacheState>) -> Router {
     let base = format!("/{}{}", state.token, API_PATH);
     Router::new()
@@ -464,7 +630,7 @@ async fn gc_middleware(
     let response = next.run(request).await;
     let state = state.clone();
     tokio::spawn(async move {
-        state.gc_if_due();
+        state.gc_if_due().await;
     });
     response
 }
@@ -512,27 +678,42 @@ async fn find(State(state): State<Arc<CacheState>>, uri: Uri) -> Response {
         .map(str::to_lowercase)
         .collect();
     let version = query_get(&pairs, "version");
-    let mut store = state.store.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(cache) = find_cache(&store, &keys, &version).cloned() else {
-        return no_content();
+    let found = state.with_metadata(false, |store| {
+        Ok(find_cache(store, &keys, &version).cloned())
+    });
+    let cache = match found {
+        Ok(Some(cache)) => cache,
+        Ok(None) => return no_content(),
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
-    match state.storage.exist(cache.id) {
-        Ok(true) => json_body(
-            StatusCode::OK,
-            CacheHitResponse {
-                archive_location: format!(
-                    "{}{}/artifacts/{}",
-                    state.external_url(),
-                    API_PATH,
-                    cache.id
-                ),
-                cache_key: cache.key.clone(),
-                result: "hit".to_owned(),
-            },
-        ),
+    match state.storage.exist(cache.id).await {
+        Ok(true) => {
+            let archive_location = if state.direct_read() {
+                match state
+                    .storage
+                    .presign_get(cache.id, Duration::from_secs(PRESIGN_EXPIRE_SECONDS))
+                    .await
+                {
+                    Ok(Some(url)) => url,
+                    _ => state.gateway_artifact_url(cache.id),
+                }
+            } else {
+                state.gateway_artifact_url(cache.id)
+            };
+            json_body(
+                StatusCode::OK,
+                CacheHitResponse {
+                    archive_location,
+                    cache_key: cache.key.clone(),
+                    result: "hit".to_owned(),
+                },
+            )
+        }
         Ok(false) => {
-            store.caches.remove(&cache.id);
-            let _ = state.persist(&store);
+            let _ = state.with_metadata(true, |store| {
+                store.caches.remove(&cache.id);
+                Ok(())
+            });
             no_content()
         }
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
@@ -540,7 +721,7 @@ async fn find(State(state): State<Arc<CacheState>>, uri: Uri) -> Response {
 }
 
 async fn reserve(State(state): State<Arc<CacheState>>, body: Body) -> Response {
-    let bytes = match axum::body::to_bytes(body, usize::MAX).await {
+    let bytes = match axum::body::to_bytes(body, MAX_RESERVE_BODY).await {
         Ok(bytes) => bytes,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
@@ -555,25 +736,27 @@ async fn reserve(State(state): State<Arc<CacheState>>, body: Body) -> Response {
         request.cache_size
     };
     let now = now_unix();
-    let mut store = state.store.lock().unwrap_or_else(|e| e.into_inner());
-    let id = store.next_id;
-    store.next_id = store.next_id.saturating_add(1);
-    store.caches.insert(
-        id,
-        CacheRecord {
+    let allocated = state.with_metadata(true, |store| {
+        let id = store.next_id;
+        store.next_id = store.next_id.saturating_add(1);
+        store.caches.insert(
             id,
-            key,
-            version: request.version,
-            cache_size: size,
-            complete: false,
-            used_at: now,
-            created_at: now,
-        },
-    );
-    if let Err(error) = state.persist(&store) {
-        return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+            CacheRecord {
+                id,
+                key: key.clone(),
+                version: request.version.clone(),
+                cache_size: size,
+                complete: false,
+                used_at: now,
+                created_at: now,
+            },
+        );
+        Ok(id)
+    });
+    match allocated {
+        Ok(id) => json_body(StatusCode::OK, ReserveResponse { cache_id: id }),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
-    json_body(StatusCode::OK, ReserveResponse { cache_id: id })
 }
 
 fn parse_content_range(header: &str) -> Result<(i64, i64), String> {
@@ -601,17 +784,22 @@ async fn upload(
             format!("invalid cache id {id_text:?}"),
         );
     };
-    {
-        let store = state.store.lock().unwrap_or_else(|e| e.into_inner());
+    let check = state.with_metadata(false, |store| {
         let Some(cache) = store.caches.get(&id) else {
-            return error_response(StatusCode::BAD_REQUEST, format!("cache {id}: not reserved"));
+            return Ok(Some(format!("cache {id}: not reserved")));
         };
         if cache.complete {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                format!("cache {} {:?}: already complete", cache.id, cache.key),
-            );
+            return Ok(Some(format!(
+                "cache {} {:?}: already complete",
+                cache.id, cache.key
+            )));
         }
+        Ok(None)
+    });
+    match check {
+        Ok(Some(message)) => return error_response(StatusCode::BAD_REQUEST, message),
+        Ok(None) => {}
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
     let content_range = headers
         .get(header::CONTENT_RANGE)
@@ -621,18 +809,19 @@ async fn upload(
         Ok(range) => range,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error),
     };
-    let bytes = match axum::body::to_bytes(body, usize::MAX).await {
+    let bytes: Bytes = match axum::body::to_bytes(body, MAX_REQUEST_BODY).await {
         Ok(bytes) => bytes,
-        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
-    let mut store = state.store.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(error) = state.storage.write(id, start, &bytes) {
+    if let Err(error) = state.storage.write(id, start, bytes).await {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
     }
-    if let Some(cache) = store.caches.get_mut(&id) {
-        cache.used_at = now_unix();
-    }
-    let _ = state.persist(&store);
+    let _ = state.with_metadata(true, |store| {
+        if let Some(cache) = store.caches.get_mut(&id) {
+            cache.used_at = now_unix();
+        }
+        Ok(())
+    });
     json_body(StatusCode::OK, serde_json::json!({}))
 }
 
@@ -646,31 +835,37 @@ async fn commit(
             format!("invalid cache id {id_text:?}"),
         );
     };
-    let mut store = state.store.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(cache) = store.caches.get(&id) else {
-        return error_response(StatusCode::BAD_REQUEST, format!("cache {id}: not reserved"));
+    let lookup = state.with_metadata(false, |store| {
+        let Some(cache) = store.caches.get(&id) else {
+            return Ok(Err(format!("cache {id}: not reserved")));
+        };
+        if cache.complete {
+            return Ok(Err(format!(
+                "cache {} {:?}: already complete",
+                cache.id, cache.key
+            )));
+        }
+        Ok(Ok(cache.cache_size))
+    });
+    let size = match lookup {
+        Ok(Ok(size)) => size,
+        Ok(Err(message)) => return error_response(StatusCode::BAD_REQUEST, message),
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
-    if cache.complete {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            format!("cache {} {:?}: already complete", cache.id, cache.key),
-        );
-    }
-    let size = cache.cache_size;
-    let written = match state.storage.commit(id, size) {
+    let written = match state.storage.commit(id, size).await {
         Ok(written) => written,
-        Err(CommitError::Io(error)) => {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-        }
-        Err(error @ CommitError::Broken { .. }) => {
+        Err(error @ (CommitError::Storage(_) | CommitError::Broken { .. })) => {
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
         }
     };
-    if let Some(cache) = store.caches.get_mut(&id) {
-        cache.cache_size = written;
-        cache.complete = true;
-    }
-    if let Err(error) = state.persist(&store) {
+    let updated = state.with_metadata(true, |store| {
+        if let Some(cache) = store.caches.get_mut(&id) {
+            cache.cache_size = written;
+            cache.complete = true;
+        }
+        Ok(())
+    });
+    if let Err(error) = updated {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
     }
     json_body(StatusCode::OK, serde_json::json!({}))
@@ -687,32 +882,18 @@ async fn get_artifact(
             format!("invalid cache id {id_text:?}"),
         );
     };
-    {
-        let mut store = state.store.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = state.with_metadata(true, |store| {
         if let Some(cache) = store.caches.get_mut(&id) {
             cache.used_at = now_unix();
-            let _ = state.persist(&store);
         }
-    }
-    match state.storage.open_regular(id) {
-        Ok(Some((file, metadata))) => serve_file(file, &metadata, &headers),
-        Ok(None) | Err(_) => (
-            StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            "404 page not found\n",
-        )
-            .into_response(),
-    }
-}
-
-fn serve_file(
-    file: cap_std::fs::File,
-    metadata: &cap_std::fs::Metadata,
-    headers: &HeaderMap,
-) -> Response {
-    let len = metadata.len();
-    let mut std_file = file.into_std();
-    let modified = metadata.modified().ok().map(|time| time.into_std());
+        Ok(())
+    });
+    let metadata = match state.storage.stat(id).await {
+        Ok(Some(metadata)) => metadata,
+        Ok(None) => return not_found_body(),
+        Err(_) => return not_found_body(),
+    };
+    let len = metadata.len;
     let mut status = StatusCode::OK;
     let mut content_range = None;
     let mut partial: Option<(u64, u64)> = None;
@@ -738,18 +919,21 @@ fn serve_file(
         }
     }
     let body = if let Some((first, last)) = partial {
-        if std_file.seek(SeekFrom::Start(first)).is_err() {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        match state.storage.read_range(id, first, last).await {
+            Ok(Some(bytes)) => Body::from(bytes),
+            Ok(None) => return not_found_body(),
+            Err(error) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+            }
         }
-        let count = usize::try_from(last - first + 1).unwrap_or(0);
-        let mut buffer = vec![0u8; count];
-        if std_file.read_exact(&mut buffer).is_err() {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-        Body::from(buffer)
     } else {
-        let tokio_file = tokio::fs::File::from_std(std_file);
-        Body::from_stream(tokio_util::io::ReaderStream::new(tokio_file))
+        match state.storage.open_blob(id).await {
+            Ok(Some(blob)) => blob.into_body(),
+            Ok(None) => return not_found_body(),
+            Err(error) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+            }
+        }
     };
     let mut response = (status, body).into_response();
     let response_headers = response.headers_mut();
@@ -761,7 +945,7 @@ fn serve_file(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static("application/octet-stream"),
     );
-    if let Some(modified) = modified
+    if let Some(modified) = metadata.modified
         && let Ok(formatted) = header::HeaderValue::from_str(&httpdate::fmt_http_date(modified))
     {
         response_headers.insert(header::LAST_MODIFIED, formatted);
@@ -803,7 +987,8 @@ fn parse_byte_range(spec: &str, len: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
-async fn clean(State(_state): State<Arc<CacheState>>) -> Response {
+async fn clean(State(state): State<Arc<CacheState>>) -> Response {
+    state.run_gc(now_unix()).await;
     json_body(StatusCode::OK, serde_json::json!({}))
 }
 
@@ -815,15 +1000,14 @@ mod tests {
         Arc::new(CacheState {
             dir: dir.to_path_buf(),
             metadata_path: dir.join("metadata.json"),
-            storage: CacheStorage::new(dir.join("cache")).expect("storage"),
+            storage: CacheStorage::new(dir.join("cache"), &StorageConfig::default())
+                .expect("storage"),
+            storage_config: StorageConfig::default(),
+            retention: CacheRetention::default(),
             token: "token".to_owned(),
             outbound_ip: "127.0.0.1".to_owned(),
             custom_external_url: String::new(),
             port: 12345,
-            store: Mutex::new(StoreData {
-                next_id: 1,
-                caches: BTreeMap::new(),
-            }),
             gc_at: Mutex::new(None),
             gcing: AtomicBool::new(false),
         })
@@ -831,11 +1015,15 @@ mod tests {
 
     fn insert(state: &CacheState, record: CacheRecord) {
         let id = record.id;
-        let mut store = state.store.lock().expect("lock");
-        store.caches.insert(id, record);
-        if id >= store.next_id {
-            store.next_id = id + 1;
-        }
+        state
+            .with_metadata(true, |store| {
+                store.caches.insert(id, record);
+                if id >= store.next_id {
+                    store.next_id = id + 1;
+                }
+                Ok(())
+            })
+            .expect("insert");
     }
 
     #[test]
@@ -865,8 +1053,8 @@ mod tests {
         assert_eq!(state.external_url(), "https://cache.example.com//token");
     }
 
-    #[test]
-    fn gc_cache_matches_go_rules() {
+    #[tokio::test]
+    async fn gc_cache_matches_go_rules() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = test_state(dir.path());
         let now = now_unix();
@@ -945,17 +1133,19 @@ mod tests {
         std::fs::write(&removed_blob, "x").expect("write");
         std::fs::write(&kept_blob, "x").expect("write");
 
-        state.run_gc(now);
-        let store = state.store.lock().expect("lock");
+        state.run_gc(now).await;
         for (id, key, _, _, _, kept) in cases {
-            assert_eq!(store.caches.contains_key(&id), kept, "case {id} {key}");
+            let present = state
+                .with_metadata(false, |store| Ok(store.caches.contains_key(&id)))
+                .expect("read");
+            assert_eq!(present, kept, "case {id} {key}");
         }
         assert!(!removed_blob.exists());
         assert!(kept_blob.exists());
     }
 
-    #[test]
-    fn gc_if_due_is_throttled_to_hourly() {
+    #[tokio::test]
+    async fn gc_if_due_is_throttled_to_hourly() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = test_state(dir.path());
         let now = now_unix();
@@ -972,13 +1162,107 @@ mod tests {
             },
         );
         *state.gc_at.lock().expect("lock") = Some(Instant::now());
-        state.gc_if_due();
-        assert!(state.store.lock().expect("lock").caches.contains_key(&9));
+        state.gc_if_due().await;
+        let present = state
+            .with_metadata(false, |store| Ok(store.caches.contains_key(&9)))
+            .expect("read");
+        assert!(present);
         let earlier = Instant::now()
             .checked_sub(Duration::from_secs(3601))
             .expect("instant");
         *state.gc_at.lock().expect("lock") = Some(earlier);
-        state.gc_if_due();
-        assert!(!state.store.lock().expect("lock").caches.contains_key(&9));
+        state.gc_if_due().await;
+        let present = state
+            .with_metadata(false, |store| Ok(store.caches.contains_key(&9)))
+            .expect("read");
+        assert!(!present);
+    }
+
+    #[test]
+    fn corrupt_metadata_is_quarantined_and_reset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(dir.path());
+        std::fs::write(&state.metadata_path, b"not json").expect("write corrupt");
+        let next_id = state
+            .with_metadata(true, |store| {
+                let id = store.next_id;
+                store.next_id += 1;
+                Ok(id)
+            })
+            .expect("recover");
+        assert_eq!(next_id, 1);
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains("corrupt"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn metadata_is_reloaded_across_handles_sharing_a_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = test_state(dir.path());
+        let second = test_state(dir.path());
+        insert(
+            &first,
+            CacheRecord {
+                id: 5,
+                key: "shared".to_owned(),
+                version: "v".to_owned(),
+                cache_size: 1,
+                complete: true,
+                used_at: 1,
+                created_at: 1,
+            },
+        );
+        let visible = second
+            .with_metadata(false, |store| Ok(store.caches.contains_key(&5)))
+            .expect("read second");
+        assert!(visible);
+    }
+
+    #[tokio::test]
+    async fn gc_enforces_quota_and_removes_orphans() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = test_state(dir.path());
+        let now = now_unix();
+        for (id, used_at, size) in [(1u64, now - 100, 60u64), (2, now - 10, 60)] {
+            insert(
+                &state,
+                CacheRecord {
+                    id,
+                    key: format!("k{id}"),
+                    version: "v".to_owned(),
+                    cache_size: size as i64,
+                    complete: true,
+                    used_at,
+                    created_at: used_at,
+                },
+            );
+            let blob = state
+                .dir
+                .join("cache")
+                .join(format!("{id:02x}"))
+                .join(id.to_string());
+            std::fs::create_dir_all(blob.parent().unwrap()).expect("mkdir");
+            std::fs::write(blob, vec![0u8; size as usize]).expect("write");
+        }
+        let orphan = state.dir.join("cache/09/9");
+        std::fs::create_dir_all(orphan.parent().unwrap()).expect("mkdir");
+        std::fs::write(&orphan, "x").expect("write");
+        let retention = CacheRetention {
+            max_size_bytes: 100,
+            ..CacheRetention::default()
+        };
+        let mut state_mut = Arc::try_unwrap(state).ok().expect("unique");
+        state_mut.retention = retention;
+        let state = Arc::new(state_mut);
+        state.run_gc(now).await;
+        let kept: Vec<u64> = state
+            .with_metadata(false, |store| Ok(store.caches.keys().copied().collect()))
+            .expect("read");
+        assert_eq!(kept, vec![2]);
+        assert!(!orphan.exists());
     }
 }
