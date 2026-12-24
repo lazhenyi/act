@@ -24,6 +24,7 @@ mod options_table;
 mod project_files;
 mod run;
 mod secrets;
+mod trigger_context;
 mod watch;
 mod workflow_loader;
 

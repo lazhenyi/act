@@ -42,6 +42,12 @@ pub struct Config {
     pub inputs: BTreeMap<String, String>,
     /// Secrets exposed through the `secrets` context.
     pub secrets: BTreeMap<String, String>,
+    /// Environment-scoped secrets keyed by deployment environment name.
+    pub environment_secrets: BTreeMap<String, BTreeMap<String, String>>,
+    /// Environment-scoped variables keyed by deployment environment name.
+    pub environment_variables: BTreeMap<String, BTreeMap<String, String>>,
+    /// Caller permission ceiling propagated into reusable workflows.
+    pub permission_ceiling: Option<crate::job_policy::PermissionSet>,
     /// Repository variables exposed through the `vars` context.
     pub vars: BTreeMap<String, String>,
     /// GitHub token exposed through `github.token`.
