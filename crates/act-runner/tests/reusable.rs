@@ -533,11 +533,9 @@ jobs:
         .await
         .expect_err("remote format rejected");
     assert!(
-        error
-            .to_string()
-            .contains(
-                "expected format {owner}/{repo}/{.github|.gitea|.forgejo}/workflows/{filename}@{ref}"
-            ),
+        error.to_string().contains(
+            "expected format {owner}/{repo}/{.github|.gitea|.forgejo}/workflows/{filename}@{ref}"
+        ),
         "{error}"
     );
 
