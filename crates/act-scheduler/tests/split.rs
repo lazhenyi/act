@@ -437,14 +437,14 @@ async fn dynamic_matrix_runs_on_labels_route_to_matching_workers() {
 on: push
 jobs:
   build:
-    runs-on: ${{{{ matrix.os }}}}
+    runs-on: ${{{{ matrix.runner }}}}
     strategy:
       fail-fast: false
       matrix:
-        os: [linux, windows]
+        runner: [linux-x64, windows-x64]
     steps:
       - shell: {shell}
-        run: echo matrix-os=${{{{ matrix.os }}}}
+        run: echo matrix-os=${{{{ matrix.runner }}}}
 "#
     );
     let mut config = SchedulerConfig::new("127.0.0.1:0", "enroll-secret");
@@ -459,7 +459,10 @@ jobs:
 
     let mut handles = Vec::new();
     let mut shutdowns = Vec::new();
-    for (id, label) in [("worker-linux", "linux"), ("worker-windows", "windows")] {
+    for (id, label) in [
+        ("worker-linux", "linux-x64"),
+        ("worker-windows", "windows-x64"),
+    ] {
         let mut options = WorkerOptions::new(&base_url, "enroll-secret", id);
         options.labels = vec![label.to_owned()];
         options.workspace_root = dir.path().join(id);
@@ -494,23 +497,27 @@ jobs:
             job.worker_id.clone().unwrap_or_default(),
         );
         assert!(
-            job.job_name.contains("os="),
+            job.job_name.contains("runner="),
             "matrix job name should include combination: {}",
             job.job_name
         );
     }
     assert_eq!(
-        routed.get("linux").map(String::as_str),
+        routed.get("linux-x64").map(String::as_str),
         Some("worker-linux")
     );
     assert_eq!(
-        routed.get("windows").map(String::as_str),
+        routed.get("windows-x64").map(String::as_str),
         Some("worker-windows")
     );
     let logs = client.logs(&submitted.run_id).await.expect("logs");
-    assert!(logs.logs.contains("matrix-os=linux"), "logs: {}", logs.logs);
     assert!(
-        logs.logs.contains("matrix-os=windows"),
+        logs.logs.contains("matrix-os=linux-x64"),
+        "logs: {}",
+        logs.logs
+    );
+    assert!(
+        logs.logs.contains("matrix-os=windows-x64"),
         "logs: {}",
         logs.logs
     );
