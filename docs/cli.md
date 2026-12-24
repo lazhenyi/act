@@ -6,7 +6,7 @@
 act [event] [flags]
 ```
 
-The binary prints `act version 0.2.91` for `--version`. The canonical flag table
+The binary prints `act version 0.3.0` for `--version`. The canonical flag table
 contains 84 options, including operations (`--list`, `--graph`, `--validate`, and
 others) and `--help`/`--version`. `--help` shows usage; `--list-options` prints the
 same table as a JSON array of `{name, default, type, description}` objects in
@@ -23,7 +23,7 @@ lexicographic order.
 | `--bug-report` | Print host, Docker, configuration, and build information for a bug report. The report is printed before a Docker connection error; returns exit 1 if Docker host information cannot be read. |
 | `--man-page` | Generate a roff manual page on stdout. `SOURCE_DATE_EPOCH` fixes the date for deterministic output. |
 | `-w`, `--watch` | Run once, then watch the current working directory (not `--directory`) for file changes, polling every 2 seconds and respecting `.gitignore`. The first `SIGINT`/`SIGTERM` cancels the run and exits 0. |
-| `--version` | Print `act version 0.2.91`. |
+| `--version` | Print `act version 0.3.0`. |
 | `-h`, `--help` | Print usage and the flag list. |
 | `--list-options` | Print the option table as JSON. |
 

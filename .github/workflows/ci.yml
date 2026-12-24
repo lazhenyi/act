@@ -82,16 +82,16 @@ jobs:
         run: |
           version="$(${{ matrix.bin }} --version)"
           echo "$version"
-          test "$version" = "act version 0.2.91"
+          test "$version" = "act version 0.3.0"
           ${{ matrix.bin }} --help > /dev/null
           ${{ matrix.bin }} --list-options | grep -q '"name"'
           scheduler_version="$(${{ matrix.scheduler_bin }} --version)"
           echo "$scheduler_version"
-          test "$scheduler_version" = "act-scheduler 0.2.91"
+          test "$scheduler_version" = "act-scheduler 0.3.0"
           ${{ matrix.scheduler_bin }} --help > /dev/null
           worker_version="$(${{ matrix.worker_bin }} --version)"
           echo "$worker_version"
-          test "$worker_version" = "act-worker 0.2.91"
+          test "$worker_version" = "act-worker 0.3.0"
           ${{ matrix.worker_bin }} --help > /dev/null
 
   cli-surface:
@@ -125,10 +125,10 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - name: Build baseline binary
         working-directory: .oracle/act-src
-        run: go build -trimpath -ldflags "-X main.version=0.2.91" -o ../act-go-linux-amd64 .
+        run: go build -trimpath -ldflags "-X main.version=0.3.0" -o ../act-go-linux-amd64 .
       - name: Build Rust act
         run: cargo build -p act-cli --locked
       - name: Prepare version baseline
-        run: printf 'act version 0.2.91\n' > .oracle/version-linux.txt
+        run: printf 'act version 0.3.0\n' > .oracle/version-linux.txt
       - name: Compare CLI surface
         run: pwsh -NoProfile -File scripts/compare-cli-surface.ps1 -GoOracle .oracle/act-go-linux-amd64 -RustBinary target/debug/act -Baseline .oracle/version-linux.txt

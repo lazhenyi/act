@@ -217,8 +217,8 @@ mod tests {
     #[test]
     fn field_width_matches_go_sprintf() {
         assert_eq!(
-            field("act version:", "0.2.91"),
-            "act version:            0.2.91\n"
+            field("act version:", "0.3.0"),
+            "act version:            0.3.0\n"
         );
         assert_eq!(field("\tOS CPU:", "4"), "\tOS CPU:                4\n");
     }
@@ -280,7 +280,7 @@ mod tests {
 
         let unset = |_key: &str| None;
         let report = head_report(&unset);
-        assert!(report.starts_with("act version:            0.2.91\n"));
+        assert!(report.starts_with("act version:            0.3.0\n"));
         assert!(report.contains(&format!("GOOS:                   {}\n", goos())));
         assert!(report.contains(&format!("GOARCH:                 {}\n", goarch())));
         assert!(

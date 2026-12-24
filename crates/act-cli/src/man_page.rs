@@ -179,9 +179,9 @@ mod tests {
 
     #[test]
     fn man_page_matches_cobra_sections_and_escaping() {
-        let page = render_man_page(&defaults(), &dates(), "0.2.91").expect("man page");
+        let page = render_man_page(&defaults(), &dates(), "0.3.0").expect("man page");
         assert!(page.starts_with(
-            ".nh\n.TH \"act\" \"1\" \"Dec 2026\" \"act 0.2.91\" \"\"\n\n.SH NAME\nact - Run GitHub actions locally by specifying the event name (e.g. \\fBpush\\fR) or an action name directly.\n"
+            ".nh\n.TH \"act\" \"1\" \"Dec 2026\" \"act 0.3.0\" \"\"\n\n.SH NAME\nact - Run GitHub actions locally by specifying the event name (e.g. \\fBpush\\fR) or an action name directly.\n"
         ));
         assert!(page.contains(
             "\\fB--action-cache-path\\fP=\"C:\\\\Users\\\\tester\\\\\\&.cache\\\\act\"\n\tDefines the path where the actions get cached and host workspaces created.\n"

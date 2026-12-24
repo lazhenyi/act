@@ -6,7 +6,7 @@ Builds the reference act binaries and captures baseline outputs.
 Verifies that the source repository is at the expected commit with a clean
 working tree (unless -AllowDifferentCommit / -AllowDirty is given),
 cross-compiles the Windows and Linux amd64 binaries of act with
-main.version=0.2.91, writes BUILD-INFO.txt, and captures --version / --help
+main.version=0.3.0, writes BUILD-INFO.txt, and captures --version / --help
 baselines. The Linux binary is executed inside WSL as user act-verify. The
 source repository is only read.
 
@@ -36,7 +36,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $ExpectedShortCommit = '9ae6f10'
-$ActVersion = '0.2.91'
+$ActVersion = '0.3.0'
 $WslUser = 'act-verify'
 $Ldflags = "-X main.version=$ActVersion"
 

@@ -2,7 +2,7 @@
 # Packages a release `act` binary for a Unix platform and verifies its surface.
 #
 # Usage:
-#   bash scripts/package-release.sh --binary <path> --version 0.2.91 \
+#   bash scripts/package-release.sh --binary <path> --version 0.3.0 \
 #     --os linux|macos --arch x86_64|aarch64 [--out-dir dist] \
 #     [--extra-binary act-scheduler=<path>]... [--extra-binary act-worker=<path>]...
 #

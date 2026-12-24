@@ -1,4 +1,4 @@
-# Compares the Rust act CLI surface with the 0.2.91 reference outputs.
+# Compares the Rust act CLI surface with the compatibility reference outputs.
 # Checks --version (against the captured baseline), shared --list-options JSON
 # fields, help coverage for every flag, and exit-code smoke checks. Flags added
 # after 0.2.91 (remote storage and cache lifecycle) are additive and are not

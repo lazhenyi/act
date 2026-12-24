@@ -42,11 +42,11 @@ Download the package for your platform from the [latest release](https://github.
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| Debian / Ubuntu x86_64 | `act_0.2.91_amd64.deb` | `sudo dpkg -i act_0.2.91_amd64.deb` |
-| Debian / Ubuntu arm64 | `act_0.2.91_arm64.deb` | `sudo dpkg -i act_0.2.91_arm64.deb` |
-| Fedora / RHEL x86_64 | `act-0.2.91-1.x86_64.rpm` | `sudo rpm -i act-0.2.91-1.x86_64.rpm` |
-| Arch Linux x86_64 | `act-0.2.91-1-x86_64.pkg.tar.zst` | `sudo pacman -U act-0.2.91-1-x86_64.pkg.tar.zst` |
-| Linux archive / Windows zip | `act-0.2.91-linux-*.tar.gz`, `act-0.2.91-windows-x86_64.zip` | Extract and run `act` |
+| Debian / Ubuntu x86_64 | `act_0.3.0_amd64.deb` | `sudo dpkg -i act_0.3.0_amd64.deb` |
+| Debian / Ubuntu arm64 | `act_0.3.0_arm64.deb` | `sudo dpkg -i act_0.3.0_arm64.deb` |
+| Fedora / RHEL x86_64 | `act-0.3.0-1.x86_64.rpm` | `sudo rpm -i act-0.3.0-1.x86_64.rpm` |
+| Arch Linux x86_64 | `act-0.3.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U act-0.3.0-1-x86_64.pkg.tar.zst` |
+| Linux archive / Windows zip | `act-0.3.0-linux-*.tar.gz`, `act-0.3.0-windows-x86_64.zip` | Extract and run `act` |
 
 Every release asset has a matching `.sha256` file, and all assets are listed in
 `SHA256SUMS`. Linux packages are published for both `x86_64` and `aarch64`.

@@ -84,7 +84,7 @@ See [fixture-status.md](fixture-status.md) for the per-directory evidence and
   `.pkg.tar.zst` packages. `scripts/package-release.ps1` builds Windows archives.
   Linux package builds require `dpkg-deb`, `rpmbuild`, `zstd`, and `bsdtar`
   (the release workflow installs `rpm`, `zstd`, and `libarchive-tools`).
-- Both verify `--version` equals `act version 0.2.91`, `--help` exits 0, and
+- Both verify `--version` equals `act version 0.3.0`, `--help` exits 0, and
   `--list-options` returns a JSON structure containing `"name"` before packaging.
 - CI builds linux x86_64/aarch64 (archives plus deb/rpm/pkg.tar.zst) and windows
   x86_64, uploads artifacts with per-file `.sha256` files, and publishes a

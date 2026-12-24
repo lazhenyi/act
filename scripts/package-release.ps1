@@ -3,7 +3,7 @@
 # Usage:
 #   powershell -File .\scripts\package-release.ps1 -Binary target\release\act.exe `
 #     -ExtraBinaries "act-scheduler=target\release\act-scheduler.exe;act-worker=target\release\act-worker.exe" `
-#     -Version 0.2.91 -Os windows -Arch x86_64 -OutDir dist
+#     -Version 0.3.0 -Os windows -Arch x86_64 -OutDir dist
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Binary,

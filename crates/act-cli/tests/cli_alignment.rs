@@ -114,7 +114,7 @@ fn man_page_is_deterministic_with_source_date_epoch() {
     assert!(output.status.success(), "stderr={}", stderr(&output));
     let page = stdout(&output);
     assert!(page.starts_with(
-        ".nh\n.TH \"act\" \"1\" \"Jan 1970\" \"act 0.2.91\" \"\"\n\n.SH NAME\nact - Run GitHub actions locally by specifying the event name (e.g. \\fBpush\\fR) or an action name directly.\n"
+        ".nh\n.TH \"act\" \"1\" \"Jan 1970\" \"act 0.3.0\" \"\"\n\n.SH NAME\nact - Run GitHub actions locally by specifying the event name (e.g. \\fBpush\\fR) or an action name directly.\n"
     ));
     assert!(page.contains("\n.PP\n\\fB-v\\fP, \\fB--verbose\\fP[=false]\n\tverbose output\n"));
     assert!(page.contains("\n.PP\n\\fB--version\\fP[=false]\n\tversion for act\n"));
@@ -139,7 +139,7 @@ fn bug_report_prints_header_and_docker_error() {
     );
     assert_eq!(output.status.code(), Some(1), "stderr={}", stderr(&output));
     let text = stdout(&output);
-    assert!(text.starts_with("act version:            0.2.91\n"));
+    assert!(text.starts_with("act version:            0.3.0\n"));
     assert!(text.contains(&format!("Docker host:            {docker_host}\n")));
     assert!(text.contains("Sockets found:\n"));
     assert!(text.contains("Config files:"));
