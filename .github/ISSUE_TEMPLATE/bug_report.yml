@@ -1,0 +1,71 @@
+name: Bug report
+description: Report a reproducible problem with act
+title: "bug: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing a bug report. Please remove secrets, tokens, and credentials
+        from workflow files and logs before submitting.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the actual behavior and how it differs from what you expected.
+      placeholder: Running `act push` fails with...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Include the workflow YAML, command flags, and repository layout needed to reproduce the issue.
+      render: yaml
+      placeholder: |
+        # .github/workflows/ci.yml
+        name: CI
+        on: push
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: echo hello
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: act version and environment
+      description: Paste `act --version`, your OS, and whether the job ran on the host or in a container.
+      placeholder: act version 0.2.91, Windows 11, host execution
+    validations:
+      required: true
+
+  - type: textarea
+    id: bug-report
+    attributes:
+      label: Diagnostic output
+      description: Paste the output of `act --bug-report` and relevant logs. Remove sensitive values first.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Add any other details that may help diagnose the issue.
+    validations:
+      required: false

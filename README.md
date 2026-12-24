@@ -5,65 +5,94 @@
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](rust-toolchain.toml)
 
-`act` is a Rust implementation of a local GitHub Actions runner. It reads workflow
-definitions from a repository, plans the jobs selected by an event, and runs steps
-either directly on the host or inside Docker-compatible containers.
+**Run GitHub Actions workflows locally, written in Rust.**
 
-The project tracks the `act` 0.2.91 command-line surface: 68 flags, the
-`--list`/`--graph`/`--validate`/`--bug-report`/`--man-page`/`--watch` modes, and
-text or JSON log output.
+`act` is a fast, single-binary local runner for GitHub Actions. It reads workflow
+definitions from a repository, plans the jobs selected by an event, and runs them
+either directly on the host or inside Docker-compatible containers — so you can
+debug CI without pushing a commit.
 
-## Features
+![act terminal demo](docs/assets/demo.svg)
 
-- Host and container job execution, including job containers and service containers.
-- Workflow planning with events, `needs`, matrices, and include/exclude rules.
-- Local, composite, JavaScript, Docker, and remote actions, with a local action cache
-  and `--local-repository` overrides.
-- Local and remote reusable workflows with cycle and depth protection.
-- Built-in artifact (v3 and v4) and cache services for jobs.
-- `.actrc`, `.env`, `.input`, `.secrets`, and `.vars` configuration loading,
-  interactive secret prompts, terminal sanitization, and secret masking.
-- Text, colored, and `--json` log formats, plus dry runs, reuse, and watch mode.
+## ✨ Highlights
 
-## Quick start
+- ⚡ **Fast and self-contained** — a single Rust binary with no runtime dependencies.
+- 🖥️ **Host execution without Docker** — run workflows directly with
+  `-P ubuntu-latest=-self-hosted`.
+- 🐳 **Container jobs and services** — Docker-compatible runtime with job containers,
+  service containers, bind mounts, and workspace handling.
+- 🧩 **Actions included** — local, composite, JavaScript, Docker, and remote actions,
+  with an action cache and `--local-repository` overrides.
+- 🔁 **Reusable workflows** — local and remote `workflow_call` with cycle and depth
+  protection.
+- 📦 **Built-in artifact & cache services** — artifact (v3/v4) and cache protocol
+  servers with on-disk persistence.
+- 🔐 **Safe by default** — secret masking, terminal sanitization, and interactive
+  secret prompts.
+- 🎛️ **Full CLI surface** — 68 flags, `--list` / `--graph` / `--validate` /
+  `--bug-report` / `--man-page` / `--watch`, and text, colored, or `--json` output.
 
-Requirements: the Rust toolchain pinned in `rust-toolchain.toml` (Rust 1.100.1 with
-`rustfmt` and `clippy`). Container jobs require a Docker-compatible daemon; host jobs
-do not.
+## 🚀 Quick start
+
+### 1. Install
+
+Download the package for your platform from the [latest release](https://github.com/lazhenyi/act/releases/latest):
+
+| Platform | Package | Install |
+| --- | --- | --- |
+| Debian / Ubuntu x86_64 | `act_0.2.91_amd64.deb` | `sudo dpkg -i act_0.2.91_amd64.deb` |
+| Debian / Ubuntu arm64 | `act_0.2.91_arm64.deb` | `sudo dpkg -i act_0.2.91_arm64.deb` |
+| Fedora / RHEL x86_64 | `act-0.2.91-1.x86_64.rpm` | `sudo rpm -i act-0.2.91-1.x86_64.rpm` |
+| Arch Linux x86_64 | `act-0.2.91-1-x86_64.pkg.tar.zst` | `sudo pacman -U act-0.2.91-1-x86_64.pkg.tar.zst` |
+| Linux archive / Windows zip | `act-0.2.91-linux-*.tar.gz`, `act-0.2.91-windows-x86_64.zip` | Extract and run `act` |
+
+Every release asset has a matching `.sha256` file, and all assets are listed in
+`SHA256SUMS`. Linux packages are published for both `x86_64` and `aarch64`.
+macOS builds are currently not part of the release; build from source instead.
+
+Or build from source (Rust 1.100.1, pinned in `rust-toolchain.toml`):
 
 ```bash
-# Build the CLI
-cargo build -p act-cli
+cargo build --release -p act-cli
+```
+
+### 2. Run your first workflow
+
+From the root of a repository that contains `.github/workflows`:
+
+```bash
+# Inspect and validate the workflows
+act --list
+act --graph push
+act --validate
 
 # Run a workflow on the host (no container engine required)
-./target/debug/act push -P ubuntu-latest=-self-hosted
+act push -P ubuntu-latest=-self-hosted
 
-# Inspect and validate workflows
-./target/debug/act --list
-./target/debug/act --graph push
-./target/debug/act --validate
+# Or run in Docker-compatible containers (Docker / Podman)
+act push
 
 # Print the option table as JSON
-./target/debug/act --list-options
+act --list-options
 ```
 
-On Windows, use `.\target\debug\act.exe`. See [docs/cli.md](docs/cli.md) for the full
-CLI reference.
+On Windows, use `.\target\release\act.exe`. See [docs/cli.md](docs/cli.md) for the
+full CLI reference, configuration files, and log formats.
 
-## Development
+## 🏗️ Architecture
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace
-cargo doc --workspace --no-deps
+```mermaid
+flowchart TB
+  CLI[act-cli<br/>CLI & operations] --> RUN[act-runner<br/>execution engine]
+  RUN --> EXPR[act-expr<br/>expressions]
+  RUN --> WF[act-workflow<br/>models & planner]
+  RUN --> CONT[act-container<br/>container runtime]
+  RUN --> ACT[act-actions<br/>action resolution]
+  RUN --> ART[act-artifacts<br/>artifact & cache servers]
+  RUN --> CORE[act-core<br/>config & log events]
+  WF --> EXPR
+  ART --> CORE
 ```
-
-Additional verification helpers live in `scripts/`: CLI surface comparison, fixture
-differential runs, release packaging, and fixture snapshot refresh. See
-[docs/testing.md](docs/testing.md) for prerequisites and conventions.
-
-## Workspace layout
 
 | Crate | Responsibility |
 | --- | --- |
@@ -81,7 +110,21 @@ library crates it wires together; `act-runner` depends on the other library crat
 pure crates sit below. See [docs/architecture.md](docs/architecture.md) for the
 dependency graph and data flow.
 
-## Documentation
+## 🛠️ Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
+cargo doc --workspace --no-deps
+```
+
+Additional verification helpers live in `scripts/`: CLI surface comparison, fixture
+differential runs, release packaging, and fixture snapshot refresh. See
+[docs/testing.md](docs/testing.md) for prerequisites and conventions, and
+[CONTRIBUTING.md](CONTRIBUTING.md) for the contributor workflow.
+
+## 📚 Documentation
 
 - [Documentation index](docs/README.md)
 - [Architecture](docs/architecture.md)
@@ -90,6 +133,18 @@ dependency graph and data flow.
 - [Known limitations](docs/limitations.md)
 - [Compatibility fixture status](docs/fixture-status.md)
 
-## License
+## 🤝 Contributing
+
+Contributions, bug reports, and feature requests are welcome:
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+- [Report a bug](https://github.com/lazhenyi/act/issues/new?template=bug_report.yml)
+  or [request a feature](https://github.com/lazhenyi/act/issues/new?template=feature_request.yml).
+- Report security issues privately as described in [SECURITY.md](SECURITY.md).
+- Questions and ideas: open a [GitHub Issue](https://github.com/lazhenyi/act/issues).
+
+If `act` helps your workflow, consider giving the project a ⭐.
+
+## 📄 License
 
 MITNC-1.0 (MIT + NO CLAUDE License). See [LICENSE](LICENSE).
