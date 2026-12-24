@@ -535,7 +535,9 @@ jobs:
     assert!(
         error
             .to_string()
-            .contains("expected format {owner}/{repo}/.github/workflows/{filename}@{ref}"),
+            .contains(
+                "expected format {owner}/{repo}/{.github|.gitea|.forgejo}/workflows/{filename}@{ref}"
+            ),
         "{error}"
     );
 
