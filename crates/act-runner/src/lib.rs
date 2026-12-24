@@ -24,6 +24,7 @@
 mod action;
 pub mod auth;
 pub mod commands;
+mod concurrency;
 pub mod container;
 pub mod context;
 pub mod error;
@@ -31,6 +32,7 @@ pub mod expression;
 mod git_info;
 pub mod hash_files;
 pub mod host;
+pub mod job_policy;
 pub mod log;
 mod reusable;
 pub mod runner;
@@ -67,6 +69,7 @@ pub use expression::{
 };
 pub use hash_files::FsHashFilesSource;
 pub use host::{HostEnvironment, StepFiles};
+pub use job_policy::{Access, PermissionSet, effective_permissions};
 pub use log::{MaskRegistry, RunLogger};
 pub use runner::{Runner, select_matrixes};
 pub use step::{

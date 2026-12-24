@@ -11,6 +11,7 @@ pub mod action;
 pub mod model;
 pub mod planner;
 pub mod schema;
+pub mod trigger;
 pub mod workflow;
 pub mod workflow_pattern;
 pub mod yaml;
@@ -22,6 +23,7 @@ pub use model::{
 };
 pub use planner::{Plan, PlannerError, Run, Stage, WorkflowPlanner, create_stages};
 pub use schema::{Schema, SchemaError};
+pub use trigger::{RefKind, TriggerContext, TriggerFilterError, workflow_matches};
 pub use workflow::{
     ContainerSpec, Defaults, Job, JobType, Step, StepType, Strategy, Workflow, WorkflowError,
     parse_workflow, runs_on_labels,

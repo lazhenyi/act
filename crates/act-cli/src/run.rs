@@ -540,9 +540,24 @@ pub(crate) fn execute(
         let (plan, error) = planner.plan_job(&job_id);
         (plan, error.map(|error| error.to_string()))
     } else {
-        logger.debug(format!("Planning jobs for event: {event_name}"));
-        let (plan, error) = planner.plan_event(&event_name);
-        (plan, error.map(|error| error.to_string()))
+        logger.debug(format!("Planning filtered jobs for event: {event_name}"));
+        let event_path = resolve_input_path(&workdir, &string_arg(matches, "eventpath"));
+        let trigger = crate::trigger_context::build_trigger_context(
+            Path::new(&workdir),
+            &event_name,
+            Path::new(&event_path),
+        )
+        .map_err(CliError::Message)?;
+        let (plan, filter_errors, graph_errors) = planner.plan_event_filtered(&trigger);
+        if !filter_errors.is_empty() {
+            let messages: Vec<String> = filter_errors.iter().map(ToString::to_string).collect();
+            return Err(CliError::Message(messages.join("; ")));
+        }
+        let graph_messages: Vec<String> = graph_errors.iter().map(ToString::to_string).collect();
+        (
+            plan,
+            (!graph_messages.is_empty()).then(|| graph_messages.join("; ")),
+        )
     };
     planner_message = plan_error;
     if plan.stages.is_empty() {
@@ -640,6 +655,9 @@ pub(crate) fn execute(
         env: inputs.envs,
         inputs: inputs.inputs,
         secrets: inputs.secrets.clone(),
+        environment_secrets: BTreeMap::new(),
+        environment_variables: BTreeMap::new(),
+        permission_ceiling: None,
         vars: inputs.vars,
         token,
         platforms,

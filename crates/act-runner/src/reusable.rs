@@ -121,8 +121,9 @@ pub(crate) async fn execute_reusable_workflow(
     chain.push(source_key);
     caller_snapshot.reusable_sources.clone_from(&chain);
 
+    let effective_config = rc.config.clone();
     let inner = Runner::nested(
-        config.clone(),
+        effective_config,
         event_json.to_owned(),
         runtime,
         rc.local_repository_cache_dirs.clone(),
@@ -161,12 +162,15 @@ pub(crate) async fn execute_reusable_workflow(
         }
     }
     if !any_ran {
-        return Ok(JobExecution { result: None });
+        return Ok(JobExecution {
+            result: None,
+            raw_result: None,
+        });
     }
 
     let caller_outputs = if let Some((job_id, workflow)) = last_ran {
         let mut eval_rc = RunContext {
-            config: config.clone(),
+            config: rc.config.clone(),
             run: Some(ModelRun {
                 job_id,
                 workflow: (*workflow).clone(),
@@ -201,7 +205,8 @@ pub(crate) async fn execute_reusable_workflow(
         guard.extend(caller_outputs);
     }
     Ok(JobExecution {
-        result: caller_result,
+        result: caller_result.clone(),
+        raw_result: caller_result,
     })
 }
 

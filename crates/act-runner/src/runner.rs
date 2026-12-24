@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use act_container::ContainerRuntime;
@@ -37,6 +38,17 @@ pub(crate) struct JobExecution {
     /// `skipped`), or `None` when the job produced no result (empty steps or
     /// unsupported platform).
     pub(crate) result: Option<String>,
+    /// Result before job-level `continue-on-error` and for matrix fail-fast.
+    pub(crate) raw_result: Option<String>,
+}
+
+impl JobExecution {
+    fn from_result(result: &str) -> Self {
+        Self {
+            result: Some(result.to_owned()),
+            raw_result: Some(result.to_owned()),
+        }
+    }
 }
 
 /// Result of running one planner `Run` (all of its matrix members).
@@ -65,6 +77,7 @@ struct PreparedMember {
 #[derive(Debug, Clone)]
 struct PreparedRun {
     max_parallel: usize,
+    fail_fast: bool,
     members: Vec<PreparedMember>,
 }
 
@@ -75,6 +88,7 @@ pub struct Runner {
     event_json: String,
     runtime: Option<Arc<dyn ContainerRuntime>>,
     local_repository_cache_dirs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
+    concurrency: Arc<crate::concurrency::ConcurrencyCoordinator>,
 }
 
 impl fmt::Debug for Runner {
@@ -120,6 +134,7 @@ impl Runner {
             event_json,
             runtime: None,
             local_repository_cache_dirs,
+            concurrency: Arc::new(crate::concurrency::ConcurrencyCoordinator::default()),
         })
     }
 
@@ -136,6 +151,7 @@ impl Runner {
             event_json,
             runtime,
             local_repository_cache_dirs,
+            concurrency: Arc::new(crate::concurrency::ConcurrencyCoordinator::default()),
         }
     }
 
@@ -263,6 +279,7 @@ impl Runner {
                         .as_deref()
                         .map(|ctx| Box::new(ctx.clone_for_caller()));
                     let token = cancellation.child_token();
+                    let concurrency = Arc::clone(&self.concurrency);
                     stage_tasks.spawn(async move {
                         execute_run_group(
                             run_index,
@@ -276,6 +293,7 @@ impl Runner {
                             max_job_name_len,
                             caller,
                             local_cache_dirs,
+                            concurrency,
                         )
                         .await
                     });
@@ -373,6 +391,10 @@ impl Runner {
                     );
                 }
                 if let Some(strategy) = job.strategy.as_mut() {
+                    if let Some(evaluator) = strategy_rc.expr_eval.as_ref() {
+                        strategy.fail_fast_string =
+                            evaluator.interpolate(&strategy.fail_fast_string);
+                    }
                     strategy.raw_matrix = raw_matrix;
                 }
             }
@@ -438,8 +460,13 @@ impl Runner {
                     full_name,
                 });
             }
+            let fail_fast = job
+                .strategy
+                .as_ref()
+                .is_none_or(|strategy| bool_text(&strategy.fail_fast_string, true));
             prepared_stage.push(PreparedRun {
                 max_parallel,
+                fail_fast,
                 members,
             });
         }
@@ -460,6 +487,7 @@ async fn execute_run_group(
     max_job_name_len: usize,
     caller: Option<Box<RunContext>>,
     local_cache_dirs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
+    concurrency: Arc<crate::concurrency::ConcurrencyCoordinator>,
 ) -> Result<RunGroupOutcome, RunnerError> {
     let shared_outputs: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(
         plan_run
@@ -468,13 +496,16 @@ async fn execute_run_group(
             .unwrap_or_default(),
     ));
     let max_parallel = prepared_run.max_parallel.max(1);
+    let fail_fast = prepared_run.fail_fast;
     let members = prepared_run.members;
     let mut tasks: JoinSet<(usize, Result<JobExecution, RunnerError>)> = JoinSet::new();
     let mut next_member = 0usize;
     let mut results: Vec<Option<JobExecution>> = (0..members.len()).map(|_| None).collect();
     let mut first_error: Option<RunnerError> = None;
+    let mut fail_fast_tripped = false;
+    let group_cancel = token.child_token();
     loop {
-        while tasks.len() < max_parallel && next_member < members.len() {
+        while !fail_fast_tripped && tasks.len() < max_parallel && next_member < members.len() {
             let index = next_member;
             next_member += 1;
             let member = members[index].clone();
@@ -483,8 +514,9 @@ async fn execute_run_group(
             let base_logger = base_logger.clone();
             let event_json = event_json.clone();
             let runtime = runtime.clone();
-            let token = token.child_token();
+            let token = group_cancel.child_token();
             let shared_outputs = Arc::clone(&shared_outputs);
+            let concurrency = Arc::clone(&concurrency);
             let member_caller = caller.as_deref().map(|ctx| ctx.clone_for_caller());
             let member_cache_dirs = local_cache_dirs.clone();
             tasks.spawn(async move {
@@ -506,16 +538,35 @@ async fn execute_run_group(
                     config.dryrun,
                 );
                 rc.init_expression_evaluator();
-                let result = execute_job(
-                    rc,
-                    logger,
-                    token,
-                    &config,
-                    &event_json,
-                    runtime,
-                    shared_outputs,
-                )
-                .await;
+                let group = evaluate_concurrency(&mut rc);
+                let result = if let Some((group, cancel_in_progress)) = group {
+                    match concurrency.acquire(group, cancel_in_progress, &token).await {
+                        Some(_guard) => {
+                            execute_job(
+                                rc,
+                                logger,
+                                token,
+                                &config,
+                                &event_json,
+                                runtime,
+                                shared_outputs,
+                            )
+                            .await
+                        }
+                        None => Ok(JobExecution::from_result("cancelled")),
+                    }
+                } else {
+                    execute_job(
+                        rc,
+                        logger,
+                        token,
+                        &config,
+                        &event_json,
+                        runtime,
+                        shared_outputs,
+                    )
+                    .await
+                };
                 (index, result)
             });
         }
@@ -523,7 +574,16 @@ async fn execute_run_group(
             break;
         }
         match tasks.join_next().await {
-            Some(Ok((index, Ok(execution)))) => results[index] = Some(execution),
+            Some(Ok((index, Ok(execution)))) => {
+                if fail_fast
+                    && !fail_fast_tripped
+                    && execution.raw_result.as_deref() == Some("failure")
+                {
+                    fail_fast_tripped = true;
+                    group_cancel.cancel();
+                }
+                results[index] = Some(execution);
+            }
             Some(Ok((_, Err(error)))) => {
                 if first_error.is_none() {
                     first_error = Some(error);
@@ -537,6 +597,13 @@ async fn execute_run_group(
                 }
             }
             None => break,
+        }
+    }
+    if fail_fast_tripped {
+        for result in &mut results {
+            if result.is_none() {
+                *result = Some(JobExecution::from_result("cancelled"));
+            }
         }
     }
     if let Some(error) = first_error {
@@ -754,7 +821,221 @@ fn handle_failure(plan: &Plan) -> Result<(), RunnerError> {
     Ok(())
 }
 
+fn bool_text(text: &str, default: bool) -> bool {
+    match text.trim() {
+        "" => default,
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => true,
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => false,
+        _ => default,
+    }
+}
+
+fn evaluate_raw_bool(rc: &RunContext, value: &RawValue, default: bool) -> bool {
+    let text = match value {
+        RawValue::Bool(flag) => return *flag,
+        RawValue::String(text) => text.clone(),
+        RawValue::Number(number) => number.clone(),
+        RawValue::Null | RawValue::Sequence(_) | RawValue::Mapping(_) => return default,
+    };
+    let interpolated = rc
+        .expr_eval
+        .as_ref()
+        .map_or(text.clone(), |evaluator| evaluator.interpolate(&text));
+    bool_text(&interpolated, default)
+}
+
+fn job_timeout_minutes(rc: &RunContext) -> Result<Option<f64>, RunnerError> {
+    let Some(job) = rc.job() else {
+        return Ok(None);
+    };
+    let raw = job.timeout_minutes.clone();
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let interpolated = rc
+        .expr_eval
+        .as_ref()
+        .map_or(raw.clone(), |evaluator| evaluator.interpolate(&raw));
+    match interpolated.trim().parse::<f64>() {
+        Ok(minutes) if minutes.is_finite() && minutes > 0.0 => Ok(Some(minutes)),
+        _ => Err(RunnerError::Message {
+            message: format!(
+                "invalid timeout-minutes value `{raw}` for job `{}`",
+                job.name
+            ),
+        }),
+    }
+}
+
+fn evaluate_concurrency(rc: &mut RunContext) -> Option<(String, bool)> {
+    rc.init_expression_evaluator();
+    let concurrency = rc
+        .job()
+        .and_then(|job| job.concurrency.clone())
+        .or_else(|| {
+            rc.run
+                .as_ref()
+                .and_then(|run| run.workflow.concurrency.clone())
+        })?;
+    let evaluator = rc.expr_eval.as_ref()?;
+    let group = evaluator.interpolate(&concurrency.group).trim().to_owned();
+    if group.is_empty() {
+        return None;
+    }
+    let cancel_in_progress = concurrency
+        .cancel_in_progress
+        .as_ref()
+        .map(|value| match value {
+            RawValue::Bool(flag) => *flag,
+            RawValue::String(text) => bool_text(&evaluator.interpolate(text), false),
+            RawValue::Number(number) => number != "0",
+            RawValue::Null | RawValue::Sequence(_) | RawValue::Mapping(_) => false,
+        })
+        .unwrap_or(false);
+    Some((group, cancel_in_progress))
+}
+
+fn apply_job_policy(rc: &mut RunContext, logger: &RunLogger) {
+    let workflow_permissions = rc
+        .run
+        .as_ref()
+        .and_then(|run| run.workflow.permissions.clone());
+    let job_permissions = rc.job().and_then(|job| job.permissions.clone());
+    let ceiling = rc.config.permission_ceiling.clone();
+    let permissions = crate::job_policy::effective_permissions(
+        workflow_permissions.as_ref(),
+        job_permissions.as_ref(),
+        ceiling.as_ref(),
+    );
+    let token_allowed = permissions
+        .as_ref()
+        .is_none_or(crate::job_policy::PermissionSet::allows_any);
+    rc.config.permission_ceiling = permissions;
+    if !token_allowed {
+        rc.config.token.clear();
+    }
+    let environment = rc.job().and_then(|job| job.environment.clone());
+    if let Some(environment) = environment {
+        let (name, url) = if let Some(evaluator) = rc.expr_eval.as_ref() {
+            (
+                evaluator.interpolate(&environment.name).trim().to_owned(),
+                environment
+                    .url
+                    .as_deref()
+                    .map(|url| evaluator.interpolate(url)),
+            )
+        } else {
+            (environment.name.trim().to_owned(), environment.url)
+        };
+        if !name.is_empty() {
+            if let Some(url) = url.as_deref().filter(|url| !url.trim().is_empty()) {
+                logger.info(format!("Using deployment environment '{name}' ({url})"));
+            } else {
+                logger.info(format!("Using deployment environment '{name}'"));
+            }
+            if let Some(variables) = rc.config.environment_variables.get(&name).cloned() {
+                rc.config.vars.extend(variables);
+            }
+            if let Some(secrets) = rc.config.environment_secrets.get(&name).cloned() {
+                for value in secrets.values() {
+                    rc.config.masks.add(value.clone());
+                }
+                rc.config.secrets.extend(secrets);
+            }
+        }
+    }
+    let reserved: Vec<String> = rc
+        .config
+        .secrets
+        .keys()
+        .filter(|key| key.eq_ignore_ascii_case("GITHUB_TOKEN"))
+        .cloned()
+        .collect();
+    for key in reserved {
+        rc.config.secrets.remove(&key);
+    }
+    if token_allowed && !rc.config.token.is_empty() {
+        rc.config
+            .secrets
+            .insert("GITHUB_TOKEN".to_owned(), rc.config.token.clone());
+    }
+}
+
 async fn execute_job(
+    mut rc: RunContext,
+    logger: RunLogger,
+    cancellation: CancellationToken,
+    config: &Config,
+    event_json: &str,
+    runtime: Option<Arc<dyn ContainerRuntime>>,
+    shared_outputs: Arc<Mutex<BTreeMap<String, String>>>,
+) -> Result<JobExecution, RunnerError> {
+    if rc.expr_eval.is_none() {
+        rc.init_expression_evaluator();
+    }
+    apply_job_policy(&mut rc, &logger);
+    // The evaluator snapshots vars/secrets, so rebuild it after environment
+    // policy has selected the job-scoped values.
+    rc.expr_eval = None;
+    rc.init_expression_evaluator();
+    let continue_on_error = rc
+        .job()
+        .and_then(|job| job.continue_on_error.clone())
+        .map(|value| evaluate_raw_bool(&rc, &value, false))
+        .unwrap_or(false);
+    let timeout_minutes = job_timeout_minutes(&rc)?;
+    let job_cancellation = cancellation.child_token();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timer = timeout_minutes.map(|minutes| {
+        let token = job_cancellation.clone();
+        let flag = Arc::clone(&timed_out);
+        tokio::spawn(async move {
+            let duration = std::time::Duration::from_secs_f64((minutes * 60.0).max(0.001));
+            tokio::select! {
+                () = token.cancelled() => {}
+                () = tokio::time::sleep(duration) => {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    token.cancel();
+                }
+            }
+        })
+    });
+    let result = execute_job_inner(
+        rc,
+        logger.clone(),
+        job_cancellation,
+        config,
+        event_json,
+        runtime,
+        shared_outputs,
+    )
+    .await;
+    if let Some(timer) = timer {
+        timer.abort();
+    }
+    let was_timed_out = timed_out.load(std::sync::atomic::Ordering::SeqCst);
+    let mut execution = match result {
+        Ok(execution) => execution,
+        Err(error) if was_timed_out => {
+            logger.error(format!(
+                "Job timed out after {timeout_minutes:?} minutes: {error}"
+            ));
+            JobExecution::from_result("failure")
+        }
+        Err(error) => return Err(error),
+    };
+    if was_timed_out {
+        logger.error("Job timed out");
+        execution.result = Some("failure".to_owned());
+        execution.raw_result = Some("failure".to_owned());
+    }
+    if continue_on_error && execution.raw_result.as_deref() == Some("failure") {
+        execution.result = Some("success".to_owned());
+    }
+    Ok(execution)
+}
+
+async fn execute_job_inner(
     mut rc: RunContext,
     logger: RunLogger,
     cancellation: CancellationToken,
@@ -782,16 +1063,17 @@ async fn execute_job(
                     extra,
                 );
             }
-            return Ok(JobExecution {
-                result: Some("skipped".to_owned()),
-            });
+            return Ok(JobExecution::from_result("skipped"));
         }
         for platform_name in rc.runs_on_platform_names() {
             logger.info(format!(
                 "\u{1f6a7}  Skipping unsupported platform -- Try running with `-P {platform_name}=...`"
             ));
         }
-        return Ok(JobExecution { result: None });
+        return Ok(JobExecution {
+            result: None,
+            raw_result: None,
+        });
     }
 
     let job_type = rc
@@ -828,7 +1110,10 @@ async fn execute_job(
     let mut steps: Vec<Step> = rc.job().map(|job| job.steps.clone()).unwrap_or_default();
     if steps.is_empty() {
         logger.debug("No steps found");
-        return Ok(JobExecution { result: None });
+        return Ok(JobExecution {
+            result: None,
+            raw_result: None,
+        });
     }
     for (index, step) in steps.iter_mut().enumerate() {
         if step.id.is_empty() {
@@ -896,9 +1181,7 @@ async fn execute_job(
                     "  \u{274c}  Failure - Set up job",
                     extra,
                 );
-                return Ok(JobExecution {
-                    result: Some("failure".to_owned()),
-                });
+                return Ok(JobExecution::from_result("failure"));
             }
         }
     }
@@ -1066,6 +1349,7 @@ async fn execute_job(
         });
     }
     Ok(JobExecution {
-        result: Some(job_result),
+        result: Some(job_result.clone()),
+        raw_result: Some(job_result),
     })
 }
