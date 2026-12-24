@@ -43,9 +43,30 @@ pub fn mask_values(message: &str, secrets: &[String], masks: &[String]) -> Strin
     out
 }
 
+/// Recursively replaces secrets and masks in every string inside `value`.
+///
+/// Object keys are treated as structural and left unchanged; string values in
+/// objects and arrays are masked with [`mask_values`].
+pub fn mask_json_value(value: &mut serde_json::Value, secrets: &[String], masks: &[String]) {
+    match value {
+        serde_json::Value::String(text) => *text = mask_values(text, secrets, masks),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                mask_json_value(item, secrets, masks);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                mask_json_value(item, secrets, masks);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::mask_values;
+    use super::{mask_json_value, mask_values};
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).to_owned()).collect()
@@ -107,5 +128,19 @@ mod tests {
     fn leaves_unicode_text_intact() {
         let secrets = strings(&["秘密"]);
         assert_eq!(mask_values("值:秘密!", &secrets, &[]), "值:***!");
+    }
+
+    #[test]
+    fn masks_nested_json_string_values() {
+        let secrets = strings(&["s3cr3t"]);
+        let mut value = serde_json::json!({
+            "text": "token s3cr3t",
+            "nested": ["s3cr3t", 1, true],
+            "object": {"k": "s3cr3t!"},
+        });
+        mask_json_value(&mut value, &secrets, &[]);
+        assert_eq!(value["text"], "token ***");
+        assert_eq!(value["nested"][0], "***");
+        assert_eq!(value["object"]["k"], "***!");
     }
 }

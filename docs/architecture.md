@@ -2,10 +2,11 @@
 
 ## Goals and boundaries
 
-`act` is a local GitHub Actions runner with a single binary and eight workspace
-crates. The design keeps pure workflow logic separate from I/O, exposes external
-systems through narrow ports, and renders all user-facing output in one place:
-`act-cli`.
+`act` is a GitHub Actions runner with a local single-binary mode (`act`) and a
+split scheduler/worker mode (`act-scheduler` and `act-worker`) across eleven
+workspace crates. The design keeps pure workflow logic separate from I/O,
+exposes external systems through narrow ports, and renders all user-facing
+output for the local CLI in one place: `act-cli`.
 
 ## Workspace crates
 
@@ -18,6 +19,9 @@ systems through narrow ports, and renders all user-facing output in one place:
 | `act-actions` | lib | Local/remote action references, git fetching and bare-repository cache, local repository overrides, path containment and safe resolution | none |
 | `act-artifacts` | lib | Artifact v3 upload/download routes, artifact v4 JSON API with signed URLs, cache protocol (`_apis/artifactcache`), `axum` servers, persistence, token signing | `act-core` |
 | `act-runner` | lib | Plan and job orchestration, contexts and expressions, host environments, job/service containers, steps, workflow commands, action execution, reusable workflows, artifact/cache service lifecycle, log event emission | all six library crates |
+| `act-protocol` | lib | Versioned scheduler/worker wire types (`JobSpec`, leases, heartbeat, log batches, run status); pure serde data with no I/O | none |
+| `act-scheduler` | lib + bin | Control plane: workflow planning, run/job state, worker registry, evaluated label/matrix matching, leases and expiry, masked log persistence, centralized artifact/cache hosting, HTTP/TLS API, run client | `act-protocol`, `act-workflow`, `act-runner`, `act-artifacts`, `act-core` |
+| `act-worker` | lib + bin | Execution node agent: registration, lease/heartbeat loop, workspace materialization, single-job `act-runner` execution without local services, masked log streaming, completion reporting | `act-protocol`, `act-runner`, `act-container`, `act-core`, `act-workflow` |
 | `act-cli` | bin | Composition root: flags, `.actrc`, project files, prompts, `--list`/`--graph`/`--validate`/`--bug-report`/`--man-page`/`--watch`, runner wiring, text/JSON rendering, notices | `act-core`, `act-workflow`, `act-container`, `act-artifacts`, `act-runner` |
 
 Dependency direction:
@@ -31,6 +35,13 @@ act-expr  act-workflow  act-container  act-actions  act-artifacts
    ^           │                                        │
    └───────────┘                                        v
                                                      act-core
+```
+
+Split-mode crates add two more edges without cycles:
+
+```text
+act-scheduler ──> act-runner, act-workflow, act-artifacts, act-core, act-protocol
+act-worker    ──> act-runner, act-container, act-core, act-workflow, act-protocol
 ```
 
 No crate depends on `act-cli`, and no cycle is permitted. `act-expr` and
@@ -80,6 +91,20 @@ dependencies.
 9. **Rendering (`act-cli`)** — the runner emits `LogEvent`s with masked fields. The
    CLI event sink renders text, colored text, or JSON lines, applies terminal
    sanitization on the non-colored path, and maps failures to exit status 1.
+
+## Split scheduler and worker mode
+
+`act-scheduler` plans workflows with `act-workflow` and splits the plan into
+staged jobs. `act-worker` registers capability labels and long-polls for one
+job lease at a time; the job spec carries the workflow source snapshot,
+run-scoped options and secrets, completed dependency results for `needs`, and
+optional artifact/cache endpoints with a per-run signed runtime token. Workers
+materialize an isolated workspace per attempt, reconstruct a single-job plan,
+and call `Runner::run_plan_without_services` so no worker starts local artifact
+or cache servers. Structured events stream back as masked log batches; the
+scheduler persists sanitized state (never secrets) and requeues jobs when a
+lease expires. See [split-mode.md](split-mode.md) for the operator workflow,
+protocol endpoints, and current limitations.
 
 ## Subsystem summaries
 

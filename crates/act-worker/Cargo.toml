@@ -1,0 +1,33 @@
+[package]
+name = "act-worker"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Execution-node agent that leases and runs CI jobs from a scheduler."
+
+[[bin]]
+name = "act-worker"
+path = "src/bin/act-worker.rs"
+
+[dependencies]
+act-container.workspace = true
+act-core.workspace = true
+act-protocol.workspace = true
+act-runner.workspace = true
+act-workflow.workspace = true
+gix.workspace = true
+reqwest = { workspace = true, features = ["json", "rustls"] }
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -2,6 +2,8 @@
 
 - [Architecture](architecture.md) — crate responsibilities, dependency direction,
   execution data flow, and subsystem summaries.
+- [Scheduler and worker mode](split-mode.md) — multi-machine LAN scheduling,
+  protocol endpoints, worker options, and current limitations.
 - [CLI reference](cli.md) — command modes, configuration loading, flag groups,
   logging formats, and exit codes.
 - [Testing and verification](testing.md) — test layout, quality gates, end-to-end

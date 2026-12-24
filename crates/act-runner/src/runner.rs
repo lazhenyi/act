@@ -221,6 +221,26 @@ impl Runner {
         result
     }
 
+    /// Executes `plan` without starting in-process artifact or cache servers.
+    ///
+    /// Distributed workers call this entry point because a remote scheduler
+    /// owns the artifact/cache services and supplies their URLs and tokens in
+    /// [`Config::runtime`]. Local execution keeps using
+    /// [`Runner::run_plan_with_cancellation`], which starts those services.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Runner::run_plan`].
+    pub async fn run_plan_without_services(
+        &self,
+        plan: &mut Plan,
+        sink: Arc<dyn EventSink>,
+        cancellation: CancellationToken,
+    ) -> Result<(), RunnerError> {
+        let logger = RunLogger::new(Some(sink));
+        self.run_plan_inner(plan, logger, cancellation, None).await
+    }
+
     /// Runs `plan` with an optional calling context for reusable workflows.
     ///
     /// Every callee `RunContext` sees the caller job through `rc.caller`. The
@@ -776,6 +796,49 @@ fn format_matrix_map(matrix: &BTreeMap<String, Value>) -> String {
         .map(|(key, value)| format!("{key}:{}", go_fmt_value(value)))
         .collect();
     format!("map[{}]", parts.join(" "))
+}
+
+/// Converts a raw matrix combination into expression values.
+#[must_use]
+pub fn matrix_values_from_raw(raw_matrix: &BTreeMap<String, RawValue>) -> BTreeMap<String, Value> {
+    raw_matrix
+        .iter()
+        .map(|(key, value)| (key.clone(), raw_value_to_value(value)))
+        .collect()
+}
+
+/// Returns the matrix filter key used by [`select_matrixes`] for one value.
+#[must_use]
+pub fn matrix_filter_key(value: &RawValue) -> String {
+    go_fmt_raw_value(value)
+}
+
+/// Evaluates a job's `runs-on` labels for one matrix combination.
+///
+/// The expression context is built without touching containers or executing
+/// steps so a scheduler can match dynamic `runs-on` values such as
+/// `matrix.os` or `inputs.runner` before dispatch.
+#[must_use]
+pub fn evaluate_runs_on_labels(
+    config: &Config,
+    workflow: &Arc<act_workflow::Workflow>,
+    job_id: &str,
+    raw_matrix: &BTreeMap<String, RawValue>,
+    event_json: &str,
+) -> Vec<String> {
+    let mut rc = RunContext {
+        config: config.clone(),
+        run: Some(ModelRun {
+            job_id: job_id.to_owned(),
+            workflow: (**workflow).clone(),
+        }),
+        event_json: event_json.to_owned(),
+        matrix: matrix_values_from_raw(raw_matrix),
+        masks: config.masks.clone(),
+        ..RunContext::default()
+    };
+    rc.init_expression_evaluator();
+    rc.runs_on_platform_names()
 }
 
 /// Filters matrix combinations by user matrix inclusions.

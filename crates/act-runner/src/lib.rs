@@ -71,7 +71,9 @@ pub use hash_files::FsHashFilesSource;
 pub use host::{HostEnvironment, StepFiles};
 pub use job_policy::{Access, PermissionSet, effective_permissions};
 pub use log::{MaskRegistry, RunLogger};
-pub use runner::{Runner, select_matrixes};
+pub use runner::{
+    Runner, evaluate_runs_on_labels, matrix_filter_key, matrix_values_from_raw, select_matrixes,
+};
 pub use step::{
     StepStage, format_go_duration, is_continue_on_error, is_step_enabled,
     merge_into_map_case_insensitive, merge_into_map_case_sensitive, parse_timeout_minutes,

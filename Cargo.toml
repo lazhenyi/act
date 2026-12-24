@@ -7,7 +7,10 @@ members = [
     "crates/act-container",
     "crates/act-core",
     "crates/act-expr",
+    "crates/act-protocol",
     "crates/act-runner",
+    "crates/act-scheduler",
+    "crates/act-worker",
     "crates/act-workflow",
 ]
 
@@ -22,7 +25,9 @@ act-artifacts = { path = "crates/act-artifacts" }
 act-container = { path = "crates/act-container" }
 act-core = { path = "crates/act-core" }
 act-expr = { path = "crates/act-expr" }
+act-protocol = { path = "crates/act-protocol" }
 act-runner = { path = "crates/act-runner" }
+act-worker = { path = "crates/act-worker" }
 act-workflow = { path = "crates/act-workflow" }
 async-trait = "0.1.92"
 axum = "0.8"
@@ -50,7 +55,11 @@ opendal = { version = "0.60.0", default-features = false, features = [
     "services-s3",
     "services-webdav",
 ] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1.13.2"
+rustls = "0.23"
+rustls-pki-types = "1"
+tokio-rustls = "0.26"
 reqwest = { version = "0.13", default-features = false }
 rpassword = "7.4"
 saphyr-parser = "0.4.1"

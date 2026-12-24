@@ -130,6 +130,7 @@ differential runs, release packaging, and fixture snapshot refresh. See
 
 - [Documentation index](docs/README.md)
 - [Architecture](docs/architecture.md)
+- [Scheduler and worker mode](docs/split-mode.md)
 - [CLI reference](docs/cli.md)
 - [Testing and verification](docs/testing.md)
 - [Known limitations](docs/limitations.md)
