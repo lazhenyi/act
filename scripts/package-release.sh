@@ -87,6 +87,14 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LICENSE_FILE="$REPO_ROOT/LICENSE"
 BINARY_ABS="$(cd "$(dirname "$BINARY")" && pwd)/$(basename "$BINARY")"
+RESOLVED_EXTRA_BINARIES=()
+for spec in "${EXTRA_BINARIES[@]}"; do
+  name="${spec%%=*}"
+  path="${spec#*=}"
+  abs_path="$(cd "$(dirname "$path")" && pwd)/$(basename "$path")"
+  RESOLVED_EXTRA_BINARIES+=("$name=$abs_path")
+done
+EXTRA_BINARIES=("${RESOLVED_EXTRA_BINARIES[@]}")
 MAINTAINER="ZhenYi <434836402@qq.com>"
 PACKAGE_URL="https://github.com/lazhenyi/act"
 
