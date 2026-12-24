@@ -34,7 +34,7 @@ chrono = { version = "0.4.46", default-features = false, features = ["std", "clo
 clap = { version = "4.6.10", features = ["string"] }
 futures-util = "0.3"
 getrandom = "0.4"
-gix = "0.89"
+gix = "0.91"
 hmac = "0.12"
 httpdate = "1.0"
 regex = "1.13.2"
