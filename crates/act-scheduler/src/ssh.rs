@@ -101,13 +101,12 @@ pub(crate) fn build_ssh_args(
 /// returns the required reverse tunnels when `enabled` is true.
 pub(crate) fn prepare_runtime_tunnels(
     lease: &mut JobLease,
-    ssh: &SshConfig,
+    _ssh: &SshConfig,
     enabled: bool,
 ) -> Vec<Tunnel> {
     if !enabled {
         return Vec::new();
     }
-    let _ = ssh;
     let mut tunnels = Vec::new();
     if let Some(runtime) = lease.job.runtime.as_mut() {
         let mut next_remote = 41_000_u16;

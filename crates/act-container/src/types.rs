@@ -349,6 +349,8 @@ pub enum Health {
 pub struct ContainerSpec {
     /// Optional container name.
     pub name: Option<ContainerName>,
+    /// Optional container health check overrides.
+    pub health_check: Option<HealthCheckSpec>,
     /// Image to create the container from.
     pub image: ImageRef,
     /// Optional target platform.
@@ -396,6 +398,7 @@ impl ContainerSpec {
     pub fn new(image: ImageRef) -> Self {
         Self {
             name: None,
+            health_check: None,
             image,
             platform: None,
             entrypoint: Vec::new(),
@@ -418,6 +421,23 @@ impl ContainerSpec {
             hostname: None,
         }
     }
+}
+
+/// Health check overrides applied when creating a container.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HealthCheckSpec {
+    /// Probe command test vector (`["NONE"]`, `["CMD", ...]`, or `["CMD-SHELL", cmd]`).
+    pub test: Vec<String>,
+    /// Probe interval in nanoseconds.
+    pub interval_ns: Option<i64>,
+    /// Probe timeout in nanoseconds.
+    pub timeout_ns: Option<i64>,
+    /// Consecutive failures before the container is unhealthy.
+    pub retries: Option<i64>,
+    /// Initialization grace period in nanoseconds.
+    pub start_period_ns: Option<i64>,
+    /// Probe interval during the start period in nanoseconds.
+    pub start_interval_ns: Option<i64>,
 }
 
 /// Request to build a Docker image from a tar build context.

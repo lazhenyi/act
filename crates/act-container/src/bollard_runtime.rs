@@ -390,6 +390,14 @@ fn build_container_body(spec: &ContainerSpec) -> ContainerCreateBody {
         });
 
     ContainerCreateBody {
+        healthcheck: spec.health_check.as_ref().map(|health| HealthConfig {
+            test: Some(health.test.clone()),
+            interval: health.interval_ns,
+            timeout: health.timeout_ns,
+            retries: health.retries,
+            start_period: health.start_period_ns,
+            start_interval: health.start_interval_ns,
+        }),
         image: Some(spec.image.as_str().to_owned()),
         working_dir: spec.working_dir.clone(),
         env: (!spec.env.is_empty()).then(|| spec.env.clone()),

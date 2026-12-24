@@ -9,12 +9,12 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
   `--cap-add`/`--cap-drop`, `--userns`, `--network`, `-v`/`--volume`, `--mount`,
   `--tmpfs`, `--entrypoint`, `-w`/`--working-dir`, `-u`/`--user`, `-h`/`--hostname`,
   `-e`/`--env`, `-l`/`--label`, `-p`/`--publish`, `--expose`, and the
-  restricted-options policy. Unsupported options such as health-check flags
-  (`--health-*`, `--no-healthcheck`), `--pid`, `--ipc`, `--uts`, `--cgroupns`,
-  `--cgroup-parent`, devices/GPU options, `--volumes-from`, `--security-opt`,
-  storage/log/memory/CPU limits, `--domainname`, `--read-only`, and `--init` return
-  an explicit unsupported-option error rather than being silently dropped.
-  Health-check overrides, stop signals, and restart policies are deferred.
+  restricted-options policy, plus health-check overrides (`--health-*`,
+  `--no-healthcheck`). Unsupported options such as `--pid`, `--ipc`, `--uts`,
+  `--cgroupns`, `--cgroup-parent`, devices/GPU options, `--volumes-from`,
+  `--security-opt`, storage/log/memory/CPU limits, `--domainname`, `--read-only`,
+  and `--init` return an explicit unsupported-option error rather than being
+  silently dropped. Stop signals and restart policies are deferred.
 - **Container workspace default**: job containers use a named-volume workspace with
   no copy of the host workdir at job start. Use `--bind` to mount the host workdir
   directly, or run a checkout step that copies files into the workspace. Host
@@ -51,12 +51,17 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
   steps do not apply `--container-options` beyond image/container-name handling.
 - **Reusable workflows**: cycle detection on the active call chain and a nesting
   depth limit of 10 are enforced with explicit errors. `on.workflow_call.secrets`
-  declarations are schema-validated but ignored at runtime; `with` inputs pass
-  evaluated YAML values without extra required/type rejection. Nested result/output
+  declarations are parsed and required secrets must be supplied (explicitly or via
+  `secrets: inherit`); declared inputs reject unknown keys, missing required
+  values, and boolean/number/string type mismatches. Nested result/output
   propagation updates only the direct caller (intermediate reusable jobs do not
   update the outer caller's result/outputs).
-- **Job-level fields**: `timeout-minutes`, `continue-on-error`, and `permissions`
-  are parsed and validated but not enforced by the runner.
+- **Job-level fields**: `timeout-minutes` cancels the job and records failure;
+  `continue-on-error` keeps the job's outward result green after a failure;
+  `permissions` is composed into the effective job policy and suppresses
+  `GITHUB_TOKEN` exposure when no capability remains. A local runner cannot mint
+  a narrower remote token, so per-scope reductions are not enforced against the
+  token value itself.
 
 ## Artifact and cache services
 
@@ -101,6 +106,32 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
 - `--watch` watches the current working directory (not `--directory`), polls every
   2 seconds, respects `.gitignore`, and exits 0 on the first cancellation signal.
 
+## Split mode, cloud targets, and authentication
+
+- **Token delivery**: bearer tokens can be passed with `--token`, `--token-file`,
+  or environment variables (`ACT_ENROLLMENT_TOKEN` for the scheduler server and
+  workers, `ACT_SCHEDULER_TOKEN` for client commands). Prefer the file or
+  environment forms so tokens do not appear in process listings. The scheduler
+  compares tokens in constant time, and worker tokens live in memory only, so
+  workers must re-register after a scheduler restart.
+- **Shared authorization**: the enrollment token also authorizes admin actions
+  (submit, status, logs, cancel, register). There is no per-worker revocation or
+  token rotation yet.
+- **Cloud instance recovery**: provisioned cloud instances are recorded under
+  `<state-dir>/cloud-instances/` until destroyed. On startup the scheduler
+  reconciles that ledger and destroys instances left behind by a crash, provided
+  the matching provider profile is still present in the runner configuration.
+  Pool membership and on-demand counts are not persisted; pools are rebuilt after
+  a restart. Graceful shutdown waits up to 30 seconds for in-flight tasks and up
+  to 5 seconds per pool host for destruction.
+- **Cloud providers**: Aliyun, AWS, GCP, and Tencent provisioning is covered by
+  config and request-shape unit tests only; live provisioning, SSH bootstrap, and
+  pool lifecycle tests require real provider credentials and are not part of CI.
+- **Scheduler TLS**: the built-in TLS listener protects the scheduler API only.
+  Artifact and cache servers are separate listeners that must sit behind a
+  TLS-terminating proxy when HTTPS is required. Plaintext HTTP is rejected on
+  non-loopback binds unless `--insecure-http` is explicitly set.
+
 ## YAML and schema edge cases
 
 - Action metadata without `runs` or `runs.using` is rejected during action parsing,
@@ -113,6 +144,10 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
   invalid step type; steps with both fail schema validation.
 
 ## Compatibility fixture summary
+
+Latest recorded differential snapshot (re-run the fixture harness to refresh;
+subsequent fixes cover composite `GITHUB_PATH` propagation and `--health-*`
+container options):
 
 116 fixture directories: **92 PASS**, **12 DIFF**, **9 ENV_BLOCKED**, **3 SUPPORT**.
 

@@ -1524,6 +1524,24 @@ impl ActionStep {
         logger: &RunLogger,
         cancellation: &CancellationToken,
     ) -> Result<(), RunnerError> {
+        // Pre stages run before earlier job steps, so a composite context built
+        // there carries a stale snapshot of the parent's PATH and environment.
+        // Refresh those inherited values before main so entries added by prior
+        // job steps are not overwritten when the composite result is applied.
+        if let Some(composite) = &mut self.composite {
+            let mut extra_path = rc.extra_path.clone();
+            for entry in &composite.rc.extra_path {
+                if !extra_path.contains(entry) {
+                    extra_path.push(entry.clone());
+                }
+            }
+            composite.rc.extra_path = extra_path;
+            if rc.is_environment_case_insensitive() {
+                merge_into_map_case_insensitive(&mut composite.rc.global_env, &[&rc.global_env]);
+            } else {
+                merge_into_map_case_sensitive(&mut composite.rc.global_env, &[&rc.global_env]);
+            }
+        }
         // Outputs and env updates are mapped even when a composite step failed,
         // before returning the collected job error.
         let composite_result = self

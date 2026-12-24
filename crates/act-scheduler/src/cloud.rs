@@ -16,8 +16,9 @@ use act_protocol::{
     CompletedJob, JobCompletion, JobLease, JobResultKind, JobSpec, JobState, LogRecord,
     PROTOCOL_VERSION, RunState, StdioMessage,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -113,6 +114,146 @@ struct CandidateJob {
     target: ResolvedJobTarget,
 }
 
+const CLOUD_INSTANCE_DIR: &str = "cloud-instances";
+
+/// One provisioned cloud instance recorded on disk until it is destroyed.
+///
+/// The ledger lets a restarted scheduler destroy instances that were still
+/// live when the previous process stopped, instead of leaking billable cloud
+/// resources. Only non-secret provider coordinates are stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedCloudInstance {
+    instance_id: String,
+    profile_kind: String,
+    profile_name: String,
+    region: String,
+    zone: Option<String>,
+    context: String,
+}
+
+fn cloud_instance_file(state_dir: &Path, instance_id: &str) -> PathBuf {
+    let safe: String = instance_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    state_dir
+        .join(CLOUD_INSTANCE_DIR)
+        .join(format!("{safe}.json"))
+}
+
+fn record_cloud_instance(
+    app: &AppState,
+    profile: &ProviderProfile,
+    instance_id: &str,
+    context: &str,
+) {
+    let Some(state_dir) = app.settings.state_dir.as_deref() else {
+        return;
+    };
+    let record = PersistedCloudInstance {
+        instance_id: instance_id.to_owned(),
+        profile_kind: profile.kind.as_str().to_owned(),
+        profile_name: profile.name.clone(),
+        region: profile.region.clone(),
+        zone: profile.zone.clone(),
+        context: context.to_owned(),
+    };
+    if let Err(error) = write_cloud_record(state_dir, &record) {
+        eprintln!("warning: failed to record cloud instance {instance_id}: {error}");
+    }
+}
+
+fn write_cloud_record(state_dir: &Path, record: &PersistedCloudInstance) -> Result<(), String> {
+    let dir = state_dir.join(CLOUD_INSTANCE_DIR);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = cloud_instance_file(state_dir, &record.instance_id);
+    let temp = path.with_extension("json.tmp");
+    let contents = serde_json::to_string_pretty(record).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::write(&temp, contents)
+        .map_err(|error| error.to_string())
+        .and_then(|()| std::fs::rename(&temp, &path).map_err(|error| error.to_string()))
+    {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn remove_cloud_instance(state_dir: &Path, instance_id: &str) {
+    let path = cloud_instance_file(state_dir, instance_id);
+    if let Err(error) = std::fs::remove_file(&path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("warning: failed to remove cloud instance record {instance_id}: {error}");
+    }
+}
+
+fn load_cloud_instances(state_dir: &Path) -> Vec<PersistedCloudInstance> {
+    let dir = state_dir.join(CLOUD_INSTANCE_DIR);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            eprintln!("warning: failed to read cloud instance ledger: {error}");
+            return Vec::new();
+        }
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        match std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<PersistedCloudInstance>(&text).ok())
+        {
+            Some(record) => records.push(record),
+            None => eprintln!(
+                "warning: ignoring unreadable cloud instance record {}",
+                path.display()
+            ),
+        }
+    }
+    records
+}
+
+fn matching_profile<'a>(
+    config: &'a RunnerConfig,
+    record: &PersistedCloudInstance,
+) -> Option<&'a ProviderProfile> {
+    let matches = |profile: &ProviderProfile| {
+        profile.kind.as_str() == record.profile_kind
+            && profile.name == record.profile_name
+            && profile.region == record.region
+            && profile.zone == record.zone
+    };
+    config
+        .providers
+        .values()
+        .find(|profile| matches(profile))
+        .or_else(|| {
+            config
+                .pools
+                .values()
+                .map(|pool| &pool.profile)
+                .find(|profile| matches(profile))
+        })
+        .or_else(|| {
+            config
+                .runs_on
+                .values()
+                .map(|target| &target.profile)
+                .find(|profile| matches(profile))
+        })
+}
+
 impl CloudLoop {
     fn new(app: Arc<AppState>, config: Arc<RunnerConfig>, shutdown: CancellationToken) -> Self {
         Self {
@@ -128,6 +269,7 @@ impl CloudLoop {
     }
 
     async fn run(&mut self) {
+        self.reclaim_persisted_instances().await;
         let mut ticker = tokio::time::interval(Duration::from_millis(120));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -164,13 +306,51 @@ impl CloudLoop {
         for (pool, hosts) in std::mem::take(&mut self.pools) {
             for host in hosts {
                 if let (Some(provider), false) = (host.provider, host.instance_id.is_empty()) {
-                    let _ = tokio::time::timeout(
+                    let destroyed = tokio::time::timeout(
                         Duration::from_secs(5),
                         provider.destroy(&host.profile, &host.instance_id),
                     )
                     .await;
+                    if matches!(destroyed, Ok(Ok(())))
+                        && let Some(state_dir) = self.app.settings.state_dir.as_deref()
+                    {
+                        remove_cloud_instance(state_dir, &host.instance_id);
+                    }
                 }
                 let _ = pool;
+            }
+        }
+    }
+
+    async fn reclaim_persisted_instances(&mut self) {
+        let Some(state_dir) = self.app.settings.state_dir.as_deref() else {
+            return;
+        };
+        let records = load_cloud_instances(state_dir);
+        for record in records {
+            let Some(profile) = matching_profile(&self.config, &record).cloned() else {
+                eprintln!(
+                    "warning: cannot reclaim cloud instance {} (profile {} {} not in runner config)",
+                    record.instance_id, record.profile_kind, record.profile_name
+                );
+                continue;
+            };
+            let provider = match resolve_provider(&self.cache, &profile).await {
+                Ok(provider) => provider,
+                Err(error) => {
+                    eprintln!(
+                        "warning: cannot resolve provider for cloud instance {}: {error}",
+                        record.instance_id
+                    );
+                    continue;
+                }
+            };
+            match provider.destroy(&profile, &record.instance_id).await {
+                Ok(()) => remove_cloud_instance(state_dir, &record.instance_id),
+                Err(error) => eprintln!(
+                    "warning: failed to reclaim cloud instance {}: {error}",
+                    record.instance_id
+                ),
             }
         }
     }
@@ -317,12 +497,18 @@ impl CloudLoop {
                 let pool = host.pool.clone();
                 let host_id = host.instance_id.clone();
                 let profile = host.profile.clone();
+                let app = Arc::clone(&self.app);
                 self.tasks.spawn(async move {
                     let error = provider
                         .destroy(&profile, &host_id)
                         .await
                         .err()
                         .map(|error| error.to_string());
+                    if error.is_none()
+                        && let Some(state_dir) = app.settings.state_dir.as_deref()
+                    {
+                        remove_cloud_instance(state_dir, &host_id);
+                    }
                     CloudEvent::PoolDestroyed {
                         pool,
                         host_id,
@@ -465,7 +651,7 @@ impl CloudLoop {
                         .iter()
                         .position(|host| host.instance_id == placeholder_id)
                 }) else {
-                    destroy_provisioned_result(result).await;
+                    destroy_provisioned_result(&self.app, result).await;
                     return;
                 };
                 match result {
@@ -475,7 +661,7 @@ impl CloudLoop {
                             .get_mut(&pool)
                             .and_then(|hosts| hosts.get_mut(host_index))
                         else {
-                            destroy_provisioned_result(Ok(provisioned)).await;
+                            destroy_provisioned_result(&self.app, Ok(provisioned)).await;
                             return;
                         };
                         let ProvisionedHost {
@@ -774,6 +960,7 @@ async fn provision_host(
         .provision(profile, &context)
         .await
         .map_err(|error| error.to_string())?;
+    record_cloud_instance(app, profile, &created.id, "pool");
     let prepared = {
         let provider = provider.clone();
         let profile = profile.clone();
@@ -796,23 +983,34 @@ async fn provision_host(
             provider,
         }),
         Err(error) => {
-            if let Err(destroy_error) = provider.destroy(profile, &created.id).await {
-                eprintln!(
+            match provider.destroy(profile, &created.id).await {
+                Ok(()) => {
+                    if let Some(state_dir) = app.settings.state_dir.as_deref() {
+                        remove_cloud_instance(state_dir, &created.id);
+                    }
+                }
+                Err(destroy_error) => eprintln!(
                     "warning: failed to destroy failed pool instance {}: {destroy_error}",
                     created.id
-                );
+                ),
             }
             Err(error)
         }
     }
 }
 
-async fn destroy_provisioned_result(result: Result<Box<ProvisionedHost>, String>) {
+async fn destroy_provisioned_result(app: &AppState, result: Result<Box<ProvisionedHost>, String>) {
     if let Ok(provisioned) = result {
-        let _ = provisioned
+        let instance_id = provisioned.info.id.clone();
+        if provisioned
             .provider
-            .destroy(&provisioned.profile, &provisioned.info.id)
-            .await;
+            .destroy(&provisioned.profile, &instance_id)
+            .await
+            .is_ok()
+            && let Some(state_dir) = app.settings.state_dir.as_deref()
+        {
+            remove_cloud_instance(state_dir, &instance_id);
+        }
     }
 }
 
@@ -880,6 +1078,15 @@ async fn run_on_demand_inner(
         .provision(profile, &context)
         .await
         .map_err(|error| error.to_string())?;
+    record_cloud_instance(
+        app,
+        profile,
+        &created.id,
+        &format!(
+            "run:{}:{}:{}",
+            lease.job.run_id, lease.job.job_key, lease.attempt
+        ),
+    );
     let result = run_on_created_instance(
         app,
         provider.clone(),
@@ -891,11 +1098,16 @@ async fn run_on_demand_inner(
         shutdown,
     )
     .await;
-    if let Err(error) = provider.destroy(profile, &created.id).await {
-        eprintln!(
+    match provider.destroy(profile, &created.id).await {
+        Ok(()) => {
+            if let Some(state_dir) = app.settings.state_dir.as_deref() {
+                remove_cloud_instance(state_dir, &created.id);
+            }
+        }
+        Err(error) => eprintln!(
             "warning: failed to destroy on-demand instance {} for run {}/{}: {error}",
             created.id, lease.job.run_id, lease.job.job_key
-        );
+        ),
     }
     result
 }
@@ -1369,4 +1581,45 @@ fn random_suffix() -> String {
             .map(|duration| duration.as_nanos() & 0xffff_ffff)
             .unwrap_or_default()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(instance_id: &str) -> PersistedCloudInstance {
+        PersistedCloudInstance {
+            instance_id: instance_id.to_owned(),
+            profile_kind: "aws".to_owned(),
+            profile_name: "default".to_owned(),
+            region: "us-east-1".to_owned(),
+            zone: None,
+            context: "pool".to_owned(),
+        }
+    }
+
+    #[test]
+    fn instance_ledger_round_trips_and_removes_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = record("i-123/abc");
+        let second = record("i-456");
+        write_cloud_record(dir.path(), &first).expect("write first");
+        write_cloud_record(dir.path(), &second).expect("write second");
+        let mut loaded = load_cloud_instances(dir.path());
+        loaded.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].instance_id, "i-123/abc");
+        assert_eq!(loaded[1].instance_id, "i-456");
+        remove_cloud_instance(dir.path(), &first.instance_id);
+        let loaded = load_cloud_instances(dir.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].instance_id, "i-456");
+        assert!(!cloud_instance_file(dir.path(), "i-123/abc").exists());
+    }
+
+    #[test]
+    fn empty_ledger_returns_no_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(load_cloud_instances(dir.path()).is_empty());
+    }
 }

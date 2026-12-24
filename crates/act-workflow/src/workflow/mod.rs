@@ -292,6 +292,15 @@ pub struct WorkflowCallOutput {
     pub value: String,
 }
 
+/// One `workflow_call` secret declaration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowCallSecret {
+    /// Secret description.
+    pub description: String,
+    /// Whether the caller must pass this secret.
+    pub required: bool,
+}
+
 /// Configuration under `on.workflow_call`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowCall {
@@ -299,6 +308,8 @@ pub struct WorkflowCall {
     pub inputs: BTreeMap<String, WorkflowCallInput>,
     /// Outputs keyed by output name.
     pub outputs: BTreeMap<String, WorkflowCallOutput>,
+    /// Secrets keyed by secret name.
+    pub secrets: BTreeMap<String, WorkflowCallSecret>,
 }
 
 /// Outputs returned by a completed reusable workflow call.

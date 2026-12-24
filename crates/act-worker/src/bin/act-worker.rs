@@ -20,6 +20,8 @@ Options:
   --stdio                   Execute one lease from stdin/stdout (SSH mode)
   --server URL              Scheduler base URL (required without --stdio)
   --token TOKEN             Shared enrollment token (required without --stdio)
+  --token-file PATH         Read the enrollment token from a file instead
+                            (or set ACT_ENROLLMENT_TOKEN)
   --worker-id ID            Stable worker identifier (default: act-worker)
   --label LABEL             Extra capability label (repeatable)
   --platform NAME=IMAGE     Platform mapping for container jobs (repeatable)
@@ -54,9 +56,35 @@ struct Args {
     container_daemon_socket: String,
 }
 
+fn resolve_worker_token(
+    direct: Option<String>,
+    file: Option<PathBuf>,
+) -> Result<Option<String>, String> {
+    if let Some(token) = direct.filter(|value| !value.is_empty()) {
+        return Ok(Some(token));
+    }
+    if let Some(path) = file {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read token file {}: {error}", path.display()))?;
+        let token = raw.trim();
+        if token.is_empty() {
+            return Err(format!("token file {} is empty", path.display()));
+        }
+        return Ok(Some(token.to_owned()));
+    }
+    if let Ok(token) = std::env::var("ACT_ENROLLMENT_TOKEN") {
+        let token = token.trim();
+        if !token.is_empty() {
+            return Ok(Some(token.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut server = None;
     let mut token = None;
+    let mut token_file = None;
     let mut stdio = false;
     let mut worker_id = "act-worker".to_owned();
     let mut labels = Vec::new();
@@ -96,6 +124,7 @@ fn parse_args() -> Result<Args, String> {
             "--stdio" => stdio = true,
             "--server" => server = Some(take_value("--server")?),
             "--token" => token = Some(take_value("--token")?),
+            "--token-file" => token_file = Some(PathBuf::from(take_value("--token-file")?)),
             "--worker-id" => worker_id = take_value("--worker-id")?,
             "--label" => labels.push(take_value("--label")?),
             "--platform" => platforms.push(take_value("--platform")?),
@@ -122,8 +151,12 @@ fn parse_args() -> Result<Args, String> {
     if !stdio && server.is_none() {
         return Err("--server is required unless --stdio is set".to_owned());
     }
+    let token = resolve_worker_token(token, token_file)?;
     if !stdio && token.is_none() {
-        return Err("--token is required unless --stdio is set".to_owned());
+        return Err(
+            "--token, --token-file or ACT_ENROLLMENT_TOKEN is required unless --stdio is set"
+                .to_owned(),
+        );
     }
     Ok(Args {
         server,

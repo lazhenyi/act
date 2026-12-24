@@ -17,6 +17,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::SharedRuntimeAccess;
 
+/// Compares two bearer tokens without short-circuiting on the first mismatch.
+pub(crate) fn tokens_match(provided: &str, expected: &str) -> bool {
+    let provided = provided.as_bytes();
+    let expected = expected.as_bytes();
+    let mut diff = provided.len() ^ expected.len();
+    let len = provided.len().max(expected.len());
+    for index in 0..len {
+        let left = provided.get(index).copied().unwrap_or(0);
+        let right = expected.get(index).copied().unwrap_or(0);
+        diff |= usize::from(left ^ right);
+    }
+    diff == 0
+}
+
 /// Current Unix time in milliseconds.
 pub(crate) fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -356,7 +370,10 @@ impl SchedulerState {
 
     /// Looks up the worker id owning a bearer token.
     pub fn worker_for_token(&self, token: &str) -> Option<&str> {
-        self.tokens.get(token).map(String::as_str)
+        self.tokens
+            .iter()
+            .find(|(candidate, _)| tokens_match(token, candidate))
+            .map(|(_, worker_id)| worker_id.as_str())
     }
 
     /// Expires leases whose deadline passed.
@@ -988,6 +1005,14 @@ pub(crate) fn random_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_comparison_accepts_only_exact_matches() {
+        assert!(tokens_match("secret-token", "secret-token"));
+        assert!(!tokens_match("secret-token", "secret-tokeN"));
+        assert!(!tokens_match("secret-token", "secret-token-longer"));
+        assert!(!tokens_match("", "x"));
+    }
 
     fn timing() -> Timing {
         Timing {

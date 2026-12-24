@@ -94,6 +94,7 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
     let mut bind = "0.0.0.0:8080".to_owned();
     let mut state_dir = PathBuf::from(".act-scheduler-data");
     let mut enrollment_token = None;
+    let mut enrollment_token_file = None;
     let mut lease_ttl_ms = 30_000_u64;
     let mut heartbeat_interval_ms = 5_000_u64;
     let mut poll_timeout_ms = 10_000_u64;
@@ -109,7 +110,8 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
         let arg = &args[i];
         if arg == "-h" || arg == "--help" {
             println!(
-                "Usage: act-scheduler serve [--bind ADDR] [--state-dir DIR] [--enrollment-token TOKEN]\n\
+                "Usage: act-scheduler serve [--bind ADDR] [--state-dir DIR]\n\
+                 [--enrollment-token TOKEN | --enrollment-token-file FILE | ACT_ENROLLMENT_TOKEN env]\n\
                  [--artifact-server-path DIR] [--artifact-server-addr ADDR] [--artifact-server-port PORT]\n\
                  [--artifact-server-external-url URL] [--cache-server-path DIR] [--cache-server-addr ADDR]\n\
                  [--cache-server-port PORT] [--cache-server-external-url URL] [--runtime-auth-key-file FILE]\n\
@@ -125,6 +127,14 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
             }
             "--enrollment-token" => {
                 enrollment_token = Some(take_value(args, &mut i, inline, "--enrollment-token")?);
+            }
+            "--enrollment-token-file" => {
+                enrollment_token_file = Some(PathBuf::from(take_value(
+                    args,
+                    &mut i,
+                    inline,
+                    "--enrollment-token-file",
+                )?));
             }
             "--lease-ttl-ms" => {
                 lease_ttl_ms = take_value(args, &mut i, inline, "--lease-ttl-ms")?
@@ -251,11 +261,42 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
             .map_err(|error| format!("load runners config {}: {error}", path.display()))?;
         config.runner_config = Some(runner_config);
     }
+    let enrollment_token = resolve_token(
+        enrollment_token,
+        enrollment_token_file,
+        "ACT_ENROLLMENT_TOKEN",
+    )?;
     Ok(ServeArgs {
         config,
         state_dir,
         enrollment_token,
     })
+}
+
+fn resolve_token(
+    direct: Option<String>,
+    file: Option<PathBuf>,
+    env_name: &str,
+) -> Result<Option<String>, String> {
+    if let Some(token) = direct.filter(|value| !value.is_empty()) {
+        return Ok(Some(token));
+    }
+    if let Some(path) = file {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read token file {}: {error}", path.display()))?;
+        let token = raw.trim();
+        if token.is_empty() {
+            return Err(format!("token file {} is empty", path.display()));
+        }
+        return Ok(Some(token.to_owned()));
+    }
+    if let Ok(token) = std::env::var(env_name) {
+        let token = token.trim();
+        if !token.is_empty() {
+            return Ok(Some(token.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 fn load_or_create_auth_key(path: &Path) -> Result<Vec<u8>, String> {
@@ -291,6 +332,7 @@ fn run_serve(args: &[String]) -> ExitCode {
         }
     };
     runtime.block_on(async move {
+        let generated = parsed.enrollment_token.is_none();
         let token = parsed
             .enrollment_token
             .unwrap_or_else(|| format!("act-{}", random_token()));
@@ -300,7 +342,9 @@ fn run_serve(args: &[String]) -> ExitCode {
             Ok(scheduler) => {
                 println!("act-scheduler listening on {}", scheduler.base_url());
                 println!("state dir: {}", parsed.state_dir.display());
-                println!("enrollment token: {token}");
+                if generated {
+                    println!("enrollment token: {token}");
+                }
                 let _ = tokio::signal::ctrl_c().await;
                 scheduler.shutdown().await;
                 ExitCode::SUCCESS
@@ -387,6 +431,7 @@ fn collect_workflow_files(path: &Path, output: &mut Vec<WorkflowFile>) -> Result
 fn parse_client(command: ClientCommand, args: &[String]) -> Result<ClientArgs, String> {
     let mut server = "http://127.0.0.1:8080".to_owned();
     let mut token = String::new();
+    let mut token_file = None;
     let mut run_id = None;
     let mut wait = false;
     let mut workflows = Vec::new();
@@ -408,7 +453,8 @@ fn parse_client(command: ClientCommand, args: &[String]) -> Result<ClientArgs, S
         let arg = &args[i];
         if arg == "-h" || arg == "--help" {
             println!(
-                "Usage: act-scheduler {cmd} [--server URL] [--token TOKEN] ...\n\
+                "Usage: act-scheduler {cmd} [--server URL]\n\
+                 [--token TOKEN | --token-file FILE | ACT_SCHEDULER_TOKEN env] ...\n\
                  submit options: --workflow PATH... --event NAME --event-json JSON --actor ACTOR\n\
                  --repository OWNER/REPO --default-branch BRANCH --env K=V --secret K=V --var K=V\n\
                  --input K=V --github-token TOKEN --workspace-path DIR --repo-url URL --git-sha SHA\n\
@@ -427,6 +473,14 @@ fn parse_client(command: ClientCommand, args: &[String]) -> Result<ClientArgs, S
         match key.as_str() {
             "--server" => server = take_value(args, &mut i, inline, "--server")?,
             "--token" => token = take_value(args, &mut i, inline, "--token")?,
+            "--token-file" => {
+                token_file = Some(PathBuf::from(take_value(
+                    args,
+                    &mut i,
+                    inline,
+                    "--token-file",
+                )?));
+            }
             "--run-id" => run_id = Some(take_value(args, &mut i, inline, "--run-id")?),
             "--workflow" => {
                 let path = PathBuf::from(take_value(args, &mut i, inline, "--workflow")?);
@@ -473,9 +527,12 @@ fn parse_client(command: ClientCommand, args: &[String]) -> Result<ClientArgs, S
         }
         i += 1;
     }
-    if token.is_empty() {
-        return Err("--token is required".to_owned());
-    }
+    let token = resolve_token(
+        (!token.is_empty()).then_some(token),
+        token_file,
+        "ACT_SCHEDULER_TOKEN",
+    )?
+    .ok_or_else(|| "--token, --token-file or ACT_SCHEDULER_TOKEN is required".to_owned())?;
     options.env = parse_pairs(envs)?;
     options.inputs = parse_pairs(inputs)?;
     options.secrets = parse_pairs(secrets)?;

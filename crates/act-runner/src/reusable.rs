@@ -108,6 +108,7 @@ pub(crate) async fn execute_reusable_workflow(
         }
     };
 
+    validate_reusable_call(&rc, &workflow)?;
     let planner = WorkflowPlanner::new(vec![workflow]);
     let (mut callee_plan, planner_error) = planner.plan_event("workflow_call");
     if let Some(error) = planner_error {
@@ -208,6 +209,90 @@ pub(crate) async fn execute_reusable_workflow(
         result: caller_result.clone(),
         raw_result: caller_result,
     })
+}
+
+fn validate_reusable_call(rc: &RunContext, workflow: &Workflow) -> Result<(), RunnerError> {
+    let config = workflow.workflow_call_config();
+    let Some(job) = rc.job() else {
+        return Ok(());
+    };
+    for key in job.with.keys() {
+        if !config.inputs.contains_key(key) {
+            return Err(RunnerError::Message {
+                message: format!(
+                    "Invalid input, {key} is not defined in the referenced workflow '{}'",
+                    workflow.file
+                ),
+            });
+        }
+    }
+    for (name, input) in &config.inputs {
+        let Some(mut node) = job.with.get(name).cloned() else {
+            if input.required && matches!(&input.default, act_workflow::RawValue::Null) {
+                return Err(RunnerError::Message {
+                    message: format!("Input required and not supplied: {name}"),
+                });
+            }
+            continue;
+        };
+        if let Some(evaluator) = &rc.expr_eval {
+            let _ = evaluator.evaluate_yaml_node(&mut node);
+        }
+        if !workflow_input_type_matches(&input.input_type, &node) {
+            return Err(RunnerError::Message {
+                message: format!(
+                    "The type of the input '{name}' is not valid; expected type '{}'",
+                    input.input_type
+                ),
+            });
+        }
+    }
+    let passed_secrets = job.secrets();
+    let inherit = job.inherit_secrets();
+    for (name, secret) in &config.secrets {
+        if !secret.required {
+            continue;
+        }
+        let available = if inherit {
+            rc.config
+                .secrets
+                .keys()
+                .any(|candidate| candidate.eq_ignore_ascii_case(name))
+        } else {
+            passed_secrets
+                .as_ref()
+                .is_some_and(|secrets| secrets.keys().any(|key| key.eq_ignore_ascii_case(name)))
+        };
+        if !available {
+            return Err(RunnerError::Message {
+                message: format!("Secret {name} is required, but not provided"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn workflow_input_type_matches(input_type: &str, value: &act_workflow::RawValue) -> bool {
+    use act_workflow::RawValue;
+    match input_type {
+        "boolean" => match value {
+            RawValue::Bool(_) => true,
+            RawValue::String(text) => {
+                text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false")
+            }
+            _ => false,
+        },
+        "number" => match value {
+            RawValue::Number(_) => true,
+            RawValue::String(text) => text.trim().parse::<f64>().is_ok(),
+            _ => false,
+        },
+        "string" | "" => !matches!(
+            value,
+            RawValue::Mapping(_) | RawValue::Sequence(_) | RawValue::Null
+        ),
+        _ => true,
+    }
 }
 
 // Boxes the nested future so recursive reusable-workflow calls do not form an
@@ -318,5 +403,40 @@ fn parse_loaded_workflow(name: &str, contents: &str) -> Result<Workflow, RunnerE
         Err(error) => Err(RunnerError::Message {
             message: format!("workflow is not valid. '{name}': {error}"),
         }),
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::workflow_input_type_matches;
+    use act_workflow::RawValue;
+
+    #[test]
+    fn validates_declared_input_types() {
+        assert!(workflow_input_type_matches(
+            "boolean",
+            &RawValue::Bool(true)
+        ));
+        assert!(workflow_input_type_matches(
+            "boolean",
+            &RawValue::String("false".to_owned())
+        ));
+        assert!(!workflow_input_type_matches(
+            "boolean",
+            &RawValue::String("yes".to_owned())
+        ));
+        assert!(workflow_input_type_matches(
+            "number",
+            &RawValue::Number("7".to_owned())
+        ));
+        assert!(!workflow_input_type_matches(
+            "number",
+            &RawValue::String("many".to_owned())
+        ));
+        assert!(workflow_input_type_matches(
+            "string",
+            &RawValue::String("ok".to_owned())
+        ));
+        assert!(!workflow_input_type_matches("string", &RawValue::Null));
     }
 }

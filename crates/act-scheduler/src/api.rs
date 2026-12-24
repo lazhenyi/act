@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use tokio::sync::Notify;
 
 use crate::services::SharedRuntimeAccess;
-use crate::state::{LeaseOpError, SchedulerState, Timing, now_unix_ms, random_id};
+use crate::state::{LeaseOpError, SchedulerState, Timing, now_unix_ms, random_id, tokens_match};
 
 /// Runtime configuration that service handlers need.
 #[derive(Debug, Clone)]
@@ -149,7 +149,7 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 
 fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     match bearer_token(headers) {
-        Some(token) if token == state.settings.enrollment_token => Ok(()),
+        Some(token) if tokens_match(&token, &state.settings.enrollment_token) => Ok(()),
         Some(_) => Err(ApiError::forbidden("admin token required")),
         None => Err(ApiError::unauthorized("missing bearer token")),
     }

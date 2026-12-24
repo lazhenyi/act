@@ -18,8 +18,8 @@ use act_container::options::{
 };
 use act_container::{
     ContainerError, ContainerId, ContainerName, ContainerPath, ContainerRuntime, ContainerSpec,
-    EnsureImageRequest, FileEntry, Health, ImageRef, LogStream, Mount, NetworkName, Platform,
-    PortBinding, RegistryAuth, RemoveContainerRequest, VolumeName, log_sink,
+    EnsureImageRequest, FileEntry, Health, HealthCheckSpec, ImageRef, LogStream, Mount,
+    NetworkName, Platform, PortBinding, RegistryAuth, RemoveContainerRequest, VolumeName, log_sink,
 };
 use act_workflow::workflow::ContainerSpec as WorkflowContainerSpec;
 use act_workflow::workflow::Job;
@@ -655,16 +655,6 @@ fn options_unsupported(patch: &HostConfigPatch) -> Option<&'static str> {
     if patch.domainname.is_some() {
         return Some("--domainname");
     }
-    if patch.health_cmd.is_some()
-        || patch.health_interval.is_some()
-        || patch.health_timeout.is_some()
-        || patch.health_start_period.is_some()
-        || patch.health_start_interval.is_some()
-        || patch.health_retries.is_some()
-        || patch.no_healthcheck
-    {
-        return Some("--health-*");
-    }
     if patch.readonly_rootfs {
         return Some("--read-only");
     }
@@ -807,7 +797,115 @@ fn apply_container_options(
             }
         }
     }
+    if let Some(health) = build_health_check(&patch)? {
+        spec.health_check = Some(health);
+    }
     Ok(())
+}
+
+fn build_health_check(patch: &HostConfigPatch) -> Result<Option<HealthCheckSpec>, RunnerError> {
+    let has_health = patch.health_cmd.is_some()
+        || patch.health_interval.is_some()
+        || patch.health_timeout.is_some()
+        || patch.health_start_period.is_some()
+        || patch.health_start_interval.is_some()
+        || patch.health_retries.is_some()
+        || patch.no_healthcheck;
+    if !has_health {
+        return Ok(None);
+    }
+    if patch.no_healthcheck && patch.health_cmd.is_some() {
+        return Err(RunnerError::Message {
+            message: "--no-healthcheck conflicts with --health-cmd".to_owned(),
+        });
+    }
+    let test = if patch.no_healthcheck {
+        vec!["NONE".to_owned()]
+    } else if let Some(cmd) = &patch.health_cmd {
+        vec!["CMD-SHELL".to_owned(), cmd.clone()]
+    } else {
+        Vec::new()
+    };
+    let duration = |value: &Option<String>, flag: &str| -> Result<Option<i64>, RunnerError> {
+        value
+            .as_deref()
+            .map(|raw| parse_health_duration(raw, flag))
+            .transpose()
+    };
+    let retries = patch
+        .health_retries
+        .as_deref()
+        .map(|raw| {
+            raw.trim().parse::<i64>().map_err(|_| RunnerError::Message {
+                message: format!("invalid value for --health-retries: {raw}"),
+            })
+        })
+        .transpose()?;
+    if retries.is_some_and(|value| value < 0) {
+        return Err(RunnerError::Message {
+            message: "invalid value for --health-retries: must not be negative".to_owned(),
+        });
+    }
+    Ok(Some(HealthCheckSpec {
+        test,
+        interval_ns: duration(&patch.health_interval, "--health-interval")?,
+        timeout_ns: duration(&patch.health_timeout, "--health-timeout")?,
+        retries,
+        start_period_ns: duration(&patch.health_start_period, "--health-start-period")?,
+        start_interval_ns: duration(&patch.health_start_interval, "--health-start-interval")?,
+    }))
+}
+
+fn parse_health_duration(raw: &str, flag: &str) -> Result<i64, RunnerError> {
+    let text = raw.trim();
+    let invalid = || RunnerError::Message {
+        message: format!("invalid value for {flag}: {raw}"),
+    };
+    if text.is_empty() {
+        return Err(invalid());
+    }
+    if let Ok(seconds) = text.parse::<f64>() {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(invalid());
+        }
+        return Ok((seconds * 1_000_000_000.0).round() as i64);
+    }
+    let mut total = 0.0_f64;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let number_len = rest
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit() || *byte == b'.')
+            .count();
+        if number_len == 0 {
+            return Err(invalid());
+        }
+        let value: f64 = rest[..number_len].parse().map_err(|_| invalid())?;
+        rest = &rest[number_len..];
+        let unit_len = rest
+            .bytes()
+            .take_while(|byte| !byte.is_ascii_digit() && *byte != b'.')
+            .count();
+        if unit_len == 0 {
+            return Err(invalid());
+        }
+        let unit = &rest[..unit_len];
+        rest = &rest[unit_len..];
+        let multiplier = match unit {
+            "ns" => 1.0,
+            "us" | "µs" => 1_000.0,
+            "ms" => 1_000_000.0,
+            "s" => 1_000_000_000.0,
+            "m" => 60_000_000_000.0,
+            "h" => 3_600_000_000_000.0,
+            _ => return Err(invalid()),
+        };
+        total += value * multiplier;
+    }
+    if !total.is_finite() || total < 0.0 {
+        return Err(invalid());
+    }
+    Ok(total.round() as i64)
 }
 
 // --- environment state and lifecycle ---
@@ -1870,4 +1968,30 @@ fn build_service_plans(
         });
     }
     Ok(plans)
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::parse_health_duration;
+
+    #[test]
+    fn parses_go_style_health_durations() {
+        assert_eq!(
+            parse_health_duration("5s", "--health-interval").unwrap(),
+            5_000_000_000
+        );
+        assert_eq!(
+            parse_health_duration("1m30s", "--health-interval").unwrap(),
+            90_000_000_000
+        );
+        assert_eq!(
+            parse_health_duration("500ms", "--health-timeout").unwrap(),
+            500_000_000
+        );
+        assert_eq!(
+            parse_health_duration("2", "--health-interval").unwrap(),
+            2_000_000_000
+        );
+        assert!(parse_health_duration("bogus", "--health-interval").is_err());
+    }
 }

@@ -5,8 +5,8 @@
 
 use super::{
     Concurrency, ContainerSpec, Defaults, Environment, Job, Permissions, RunDefaults, Step,
-    Strategy, Workflow, WorkflowCall, WorkflowCallInput, WorkflowCallOutput, WorkflowDispatch,
-    WorkflowDispatchInput, WorkflowError, scalar_text,
+    Strategy, Workflow, WorkflowCall, WorkflowCallInput, WorkflowCallOutput, WorkflowCallSecret,
+    WorkflowDispatch, WorkflowDispatchInput, WorkflowError, scalar_text,
 };
 use crate::schema::Schema;
 use crate::yaml::{RawValue, parse_ast, resolve_aliases, value_from_ast};
@@ -428,7 +428,32 @@ pub(crate) fn parse_workflow_call(value: &RawValue) -> Result<WorkflowCall, Work
                     );
                 }
             }
-            Ok(WorkflowCall { inputs, outputs })
+            let mut secrets = BTreeMap::new();
+            if let Some(RawValue::Mapping(secret_entries)) = get(entries, "secrets") {
+                for (name, secret) in secret_entries {
+                    let secret_entries = expect_mapping(secret, "workflow_call secret")?;
+                    let required = match get(secret_entries, "required") {
+                        None | Some(RawValue::Null) => false,
+                        Some(raw) => decode_bool(raw, "required")?,
+                    };
+                    secrets.insert(
+                        name.clone(),
+                        WorkflowCallSecret {
+                            description: opt_string(
+                                secret_entries,
+                                "description",
+                                "workflow_call secret",
+                            )?,
+                            required,
+                        },
+                    );
+                }
+            }
+            Ok(WorkflowCall {
+                inputs,
+                outputs,
+                secrets,
+            })
         }
         _ => Ok(WorkflowCall::default()),
     }

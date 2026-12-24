@@ -34,6 +34,10 @@ act-cli  ──>  act-runner
      ^           │                                        │
      └───────────┘                                        v
                                                        act-core
+
+act-cloud     ──> act-workflow
+act-scheduler ──> act-cloud, act-runner, act-workflow, act-artifacts, act-core, act-protocol
+act-worker    ──> act-runner, act-container, act-core, act-workflow, act-protocol
 ```
 
 | Crate | Kind | Responsibility | Internal dependencies |
@@ -45,7 +49,10 @@ act-cli  ──>  act-runner
 | `act-actions` | lib | Local/remote action resolution, git fetching, action cache, local repository overrides | none |
 | `act-artifacts` | lib | Artifact (v3/v4) and cache service protocol, `axum` server, persistence, token signing | `act-core` |
 | `act-cloud` | lib | Cloud `runs-on` grammar/config resolution, AK/SK credential adapters, Aliyun/AWS/GCP/Tencent provisioning | `act-workflow` |
+| `act-protocol` | lib | Versioned scheduler/worker wire types (`JobSpec`, leases, log batches, run status); pure serde data | none |
 | `act-runner` | lib | Execution engine: contexts, expressions, jobs, steps, workflow commands, post steps, host/container environments, services, reusable workflows | `act-core`, `act-expr`, `act-workflow`, `act-container`, `act-actions`, `act-artifacts` |
+| `act-scheduler` | lib + bin | Split-mode control plane: planning, run/job state, worker registry, leases, masked logs, artifact/cache hosting, cloud instance lifecycle | `act-protocol`, `act-cloud`, `act-workflow`, `act-runner`, `act-artifacts`, `act-core` |
+| `act-worker` | lib + bin | Split-mode worker: registration, lease loop, workspace setup, single-job execution, log streaming | `act-protocol`, `act-runner`, `act-container`, `act-core`, `act-workflow` |
 | `act-cli` | bin | Composition root (`clap`, `.actrc`/env, project files, prompts, operations, log formatting) | `act-core`, `act-workflow`, `act-container`, `act-artifacts`, `act-runner` |
 
 Rules:

@@ -30,7 +30,7 @@ act-scheduler serve \
   --tls-cert ./certs/scheduler.crt \
   --tls-key ./certs/scheduler.key \
   --state-dir ./.act-scheduler-data \
-  --enrollment-token "$ACT_ENROLLMENT_TOKEN" \
+  --enrollment-token-file ./.act-scheduler-data/enrollment-token \
   --artifact-server-path ./artifact-store \
   --artifact-server-addr 0.0.0.0 \
   --artifact-server-external-url https://192.168.1.10:34567 \
@@ -64,7 +64,7 @@ worker maps it to a platform image with `--platform`.
 ```bash
 act-worker \
   --server https://192.168.1.10:8443 \
-  --token "$ACT_ENROLLMENT_TOKEN" \
+  --token-file ./worker-enrollment-token \
   --ca-cert ./certs/scheduler-ca.crt \
   --worker-id linux-1 \
   --label linux \
@@ -92,16 +92,21 @@ host daemon socket by default; pass `--container-daemon-socket` to opt in.
 ```bash
 act-scheduler submit \
   --server http://192.168.1.10:8080 \
-  --token "$ACT_ENROLLMENT_TOKEN" \
+  --token-file ./enrollment-token \
   --workflow .github/workflows/ci.yml \
   --event push \
   --workspace-path /srv/repos/my-project \
   --wait
 
-act-scheduler status --server http://192.168.1.10:8080 --token "$ACT_ENROLLMENT_TOKEN" --run-id 1
-act-scheduler logs   --server http://192.168.1.10:8080 --token "$ACT_ENROLLMENT_TOKEN" --run-id 1
-act-scheduler cancel --server http://192.168.1.10:8080 --token "$ACT_ENROLLMENT_TOKEN" --run-id 1
+act-scheduler status --server http://192.168.1.10:8080 --token-file ./enrollment-token --run-id 1
+act-scheduler logs   --server http://192.168.1.10:8080 --token-file ./enrollment-token --run-id 1
+act-scheduler cancel --server http://192.168.1.10:8080 --token-file ./enrollment-token --run-id 1
 ```
+
+`--token-file` keeps tokens out of process listings; environment variables
+`ACT_ENROLLMENT_TOKEN` (scheduler serve and workers) and `ACT_SCHEDULER_TOKEN`
+(client commands) are also accepted. The `--token TOKEN` form remains available
+for compatibility.
 
 For private git repositories reachable by workers, use `--repo-url`,
 `--git-sha` or `--git-ref`, and optionally `--git-token` instead of
@@ -145,6 +150,18 @@ For private git repositories reachable by workers, use `--repo-url`,
   HTTPS is required for those URLs.
 - Remote reusable workflows and container jobs require the worker to reach the
   relevant git/network/image sources and to have `--docker-host` configured.
+- The enrollment token doubles as the admin token; there is no per-worker
+  revocation or token rotation yet. Worker tokens are in memory only, so a
+  scheduler restart requires workers to re-register.
+- Provisioned cloud instances are tracked in
+  `<state-dir>/cloud-instances/*.json` and destroyed on startup if a previous
+  scheduler process crashed while they were live, as long as the matching
+  provider profile is still configured. Pool membership is not persisted and is
+  rebuilt after a restart. Graceful shutdown waits up to 30 seconds for in-flight
+  tasks and up to 5 seconds per pool host for destruction.
+- Cloud provisioning providers are exercised by offline config/request-shape
+  tests; live provider end-to-end tests require real credentials and are not
+  part of CI.
 
 ## Cloud targets and SSH execution
 
