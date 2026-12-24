@@ -3,7 +3,8 @@
 #
 # Usage:
 #   bash scripts/package-release.sh --binary <path> --version 0.2.91 \
-#     --os linux|macos --arch x86_64|aarch64 [--out-dir dist]
+#     --os linux|macos --arch x86_64|aarch64 [--out-dir dist] \
+#     [--extra-binary act-scheduler=<path>]... [--extra-binary act-worker=<path>]...
 #
 # On Linux this also builds .deb, .rpm, and .pkg.tar.zst packages; those need
 # dpkg-deb, rpmbuild, zstd, and bsdtar installed.
@@ -14,10 +15,12 @@ VERSION=""
 OS=""
 ARCH=""
 OUT_DIR="dist"
+EXTRA_BINARIES=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --binary) BINARY="$2"; shift 2 ;;
+    --extra-binary) EXTRA_BINARIES+=("$2"); shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
     --os) OS="$2"; shift 2 ;;
     --arch) ARCH="$2"; shift 2 ;;
@@ -42,6 +45,25 @@ if [ "$OS" != "linux" ] && [ "$OS" != "macos" ]; then
   exit 1
 fi
 
+for spec in "${EXTRA_BINARIES[@]}"; do
+  name="${spec%%=*}"
+  path="${spec#*=}"
+  if [ -z "$name" ] || [ "$name" = "$spec" ] || [ -z "$path" ]; then
+    echo "FAIL: --extra-binary expects NAME=PATH, got '$spec'" >&2
+    exit 2
+  fi
+  case "$name" in
+    */*|*\\*|..*|act|act.exe)
+      echo "FAIL: invalid extra binary name '$name'" >&2
+      exit 2
+      ;;
+  esac
+  if [ ! -f "$path" ]; then
+    echo "FAIL: extra binary not found: $path" >&2
+    exit 1
+  fi
+done
+
 version_out="$("$BINARY" --version)"
 if [ "$version_out" != "act version $VERSION" ]; then
   echo "FAIL: --version output '$version_out' does not match 'act version $VERSION'" >&2
@@ -49,6 +71,17 @@ if [ "$version_out" != "act version $VERSION" ]; then
 fi
 "$BINARY" --help > /dev/null
 "$BINARY" --list-options | grep -q '"name"'
+
+for spec in "${EXTRA_BINARIES[@]}"; do
+  name="${spec%%=*}"
+  path="${spec#*=}"
+  extra_version="$("$path" --version)"
+  if [ "$extra_version" != "$name $VERSION" ]; then
+    echo "FAIL: $name --version output '$extra_version' does not match '$name $VERSION'" >&2
+    exit 1
+  fi
+  "$path" --help > /dev/null
+done
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -76,6 +109,12 @@ STAGE_DIR="$STAGE_ROOT/act-$VERSION-$OS-$ARCH"
 mkdir -p "$STAGE_DIR"
 cp "$BINARY" "$STAGE_DIR/act"
 chmod +x "$STAGE_DIR/act"
+for spec in "${EXTRA_BINARIES[@]}"; do
+  name="${spec%%=*}"
+  path="${spec#*=}"
+  cp "$path" "$STAGE_DIR/$name"
+  chmod +x "$STAGE_DIR/$name"
+done
 ARCHIVE="act-$VERSION-$OS-$ARCH.tar.gz"
 tar -C "$STAGE_ROOT" -czf "$OUT_DIR_ABS/$ARCHIVE" "act-$VERSION-$OS-$ARCH"
 write_checksum "$ARCHIVE"
@@ -104,6 +143,11 @@ if [ "$OS" = "linux" ]; then
   DEB_ROOT="$STAGE_ROOT/deb"
   mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/doc/act"
   install -m 0755 "$BINARY_ABS" "$DEB_ROOT/usr/bin/act"
+  for spec in "${EXTRA_BINARIES[@]}"; do
+    name="${spec%%=*}"
+    path="${spec#*=}"
+    install -m 0755 "$path" "$DEB_ROOT/usr/bin/$name"
+  done
   install -m 0644 "$LICENSE_FILE" "$DEB_ROOT/usr/share/doc/act/LICENSE"
   cat > "$DEB_ROOT/DEBIAN/control" <<EOF
 Package: act
@@ -142,10 +186,27 @@ Local GitHub Actions workflow runner implemented in Rust.
 %install
 mkdir -p "%{buildroot}/usr/bin" "%{buildroot}/usr/share/licenses/act"
 install -m 0755 "$BINARY_ABS" "%{buildroot}/usr/bin/act"
+EOF
+  for spec in "${EXTRA_BINARIES[@]}"; do
+    name="${spec%%=*}"
+    path="${spec#*=}"
+    cat >> "$RPM_TOP/SPECS/act.spec" <<EOF
+install -m 0755 "$path" "%{buildroot}/usr/bin/$name"
+EOF
+  done
+  cat >> "$RPM_TOP/SPECS/act.spec" <<EOF
 install -m 0644 "$LICENSE_FILE" "%{buildroot}/usr/share/licenses/act/LICENSE"
 
 %files
 /usr/bin/act
+EOF
+  for spec in "${EXTRA_BINARIES[@]}"; do
+    name="${spec%%=*}"
+    cat >> "$RPM_TOP/SPECS/act.spec" <<EOF
+/usr/bin/$name
+EOF
+  done
+  cat >> "$RPM_TOP/SPECS/act.spec" <<EOF
 /usr/share/licenses/act/LICENSE
 EOF
   rpmbuild -bb --define "_topdir $RPM_TOP" --define "__os_install_post %{nil}" "$RPM_TOP/SPECS/act.spec" > /dev/null
@@ -157,6 +218,11 @@ EOF
   PKG_ROOT="$STAGE_ROOT/arch"
   mkdir -p "$PKG_ROOT/usr/bin" "$PKG_ROOT/usr/share/licenses/act"
   install -m 0755 "$BINARY_ABS" "$PKG_ROOT/usr/bin/act"
+  for spec in "${EXTRA_BINARIES[@]}"; do
+    name="${spec%%=*}"
+    path="${spec#*=}"
+    install -m 0755 "$path" "$PKG_ROOT/usr/bin/$name"
+  done
   install -m 0644 "$LICENSE_FILE" "$PKG_ROOT/usr/share/licenses/act/LICENSE"
   PKG_SIZE="$(du -sb "$PKG_ROOT" | cut -f1)"
   PKG_DATE="${SOURCE_DATE_EPOCH:-$(date +%s)}"
@@ -178,4 +244,8 @@ EOF
   write_checksum "$PKG_NAME"
 fi
 
-echo "PASS package $ARCHIVE (version=$VERSION, binary=$version_out)"
+extra_summary=""
+for spec in "${EXTRA_BINARIES[@]}"; do
+  extra_summary="$extra_summary ${spec%%=*}"
+done
+echo "PASS package $ARCHIVE (version=$VERSION, binary=$version_out, extra=${extra_summary# })"

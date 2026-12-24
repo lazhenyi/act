@@ -48,8 +48,8 @@ jobs:
         with:
           toolchain: "1.100.1"
           targets: ${{ matrix.target }}
-      - name: Build release binary
-        run: cargo build --release --locked -p act-cli --target ${{ matrix.target }}
+      - name: Build release binaries
+        run: cargo build --release --locked -p act-cli -p act-scheduler -p act-worker --target ${{ matrix.target }}
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         run: |
@@ -61,6 +61,8 @@ jobs:
         run: |
           bash scripts/package-release.sh \
             --binary "target/${{ matrix.target }}/release/act" \
+            --extra-binary "act-scheduler=target/${{ matrix.target }}/release/act-scheduler" \
+            --extra-binary "act-worker=target/${{ matrix.target }}/release/act-worker" \
             --version 0.2.91 \
             --os "${{ matrix.archive_os }}" \
             --arch "${{ matrix.archive_arch }}" \
@@ -71,6 +73,7 @@ jobs:
         run: |
           pwsh -NoProfile -File scripts/package-release.ps1 `
             -Binary "target/${{ matrix.target }}/release/act.exe" `
+            -ExtraBinaries "act-scheduler=target/${{ matrix.target }}/release/act-scheduler.exe;act-worker=target/${{ matrix.target }}/release/act-worker.exe" `
             -Version "0.2.91" `
             -Os "${{ matrix.archive_os }}" `
             -Arch "${{ matrix.archive_arch }}" `

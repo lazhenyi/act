@@ -52,8 +52,12 @@ jobs:
         include:
           - os: ubuntu-latest
             bin: ./target/debug/act
+            scheduler_bin: ./target/debug/act-scheduler
+            worker_bin: ./target/debug/act-worker
           - os: windows-latest
             bin: ./target/debug/act.exe
+            scheduler_bin: ./target/debug/act-scheduler.exe
+            worker_bin: ./target/debug/act-worker.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -71,8 +75,8 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - name: Run workspace tests
         run: cargo test --workspace --locked
-      - name: Build act-cli
-        run: cargo build -p act-cli --locked
+      - name: Build binaries
+        run: cargo build -p act-cli -p act-scheduler -p act-worker --locked
       - name: Verify version and help surface
         shell: bash
         run: |
@@ -81,6 +85,14 @@ jobs:
           test "$version" = "act version 0.2.91"
           ${{ matrix.bin }} --help > /dev/null
           ${{ matrix.bin }} --list-options | grep -q '"name"'
+          scheduler_version="$(${{ matrix.scheduler_bin }} --version)"
+          echo "$scheduler_version"
+          test "$scheduler_version" = "act-scheduler 0.2.91"
+          ${{ matrix.scheduler_bin }} --help > /dev/null
+          worker_version="$(${{ matrix.worker_bin }} --version)"
+          echo "$worker_version"
+          test "$worker_version" = "act-worker 0.2.91"
+          ${{ matrix.worker_bin }} --help > /dev/null
 
   cli-surface:
     name: CLI surface parity
