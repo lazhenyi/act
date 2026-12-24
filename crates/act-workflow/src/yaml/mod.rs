@@ -14,6 +14,25 @@ pub(crate) use parser::parse_ast;
 pub use value::RawValue;
 pub(crate) use value::value_from_ast;
 
+/// Parses a YAML document into an owned [`RawValue`] tree.
+///
+/// An empty document yields [`RawValue::Null`]. Anchors, aliases, and merge
+/// keys are resolved before the value is returned.
+///
+/// # Errors
+///
+/// Returns [`YamlError`] when the YAML is malformed, aliases fail to resolve,
+/// or nesting exceeds the supported depth.
+pub fn parse_yaml_value(input: &str) -> Result<RawValue, YamlError> {
+    let (ast, root) = match parse_ast(input) {
+        Ok(parsed) => parsed,
+        Err(YamlError::EmptyDocument) => return Ok(RawValue::Null),
+        Err(error) => return Err(error),
+    };
+    resolve_aliases(&ast, root)?;
+    value_from_ast(&ast, root)
+}
+
 /// Parses a YAML mapping of scalar values into a string map.
 ///
 /// An empty document yields an empty map, keys keep their scalar text, scalar

@@ -59,6 +59,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "act-cloud"
+version = "0.2.91"
+dependencies = [
+ "act-workflow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hmac 0.13.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.3",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "act-container"
 version = "0.2.91"
 dependencies = [
@@ -129,6 +147,7 @@ name = "act-scheduler"
 version = "0.2.91"
 dependencies = [
  "act-artifacts",
+ "act-cloud",
  "act-container",
  "act-core",
  "act-protocol",

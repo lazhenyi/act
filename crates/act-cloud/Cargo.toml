@@ -1,0 +1,21 @@
+[package]
+name = "act-cloud"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Cloud runner target resolution, credential adapters, and provider provisioning."
+[dependencies]
+act-workflow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono = { workspace = true }
+hmac = "0.13"
+reqwest = { workspace = true, features = ["json", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+sha2 = "0.11"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+[lints]
+workspace = true

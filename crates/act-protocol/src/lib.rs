@@ -392,6 +392,61 @@ pub struct JobCompletion {
     pub message: Option<String>,
 }
 
+/// Newline-delimited JSON frame used by `act-worker --stdio` over SSH.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StdioMessage {
+    /// Worker handshake sent before job output.
+    Hello {
+        /// Protocol revision spoken by the worker.
+        protocol_version: u32,
+        /// Worker identifier or job key.
+        worker_id: String,
+    },
+    /// Scheduler assignment containing one job lease.
+    Lease {
+        /// Job lease to execute.
+        lease: Box<JobLease>,
+    },
+    /// One structured log record produced by the worker.
+    Log {
+        /// Log record payload.
+        record: Box<LogRecord>,
+    },
+    /// Scheduler request to cancel the running attempt.
+    Cancel,
+    /// Terminal completion report produced after all log frames.
+    Completion {
+        /// Completion payload.
+        completion: Box<JobCompletion>,
+    },
+    /// Protocol or worker error before completion.
+    Error {
+        /// Human-readable error message.
+        message: String,
+    },
+}
+impl StdioMessage {
+    /// Decodes one newline-delimited JSON frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns `serde_json::Error` when the line is not a valid frame.
+    pub fn from_line(line: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(line.trim())
+    }
+
+    /// Encodes this frame as one JSON line including a trailing newline.
+    ///
+    /// # Errors
+    ///
+    /// Returns `serde_json::Error` when serialization fails.
+    pub fn to_line(&self) -> Result<String, serde_json::Error> {
+        let mut line = serde_json::to_string(self)?;
+        line.push('\n');
+        Ok(line)
+    }
+}
 /// Submission request accepted by the scheduler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmitRunRequest {
@@ -519,6 +574,18 @@ pub struct ErrorBody {
 mod tests {
     use super::*;
 
+    #[test]
+    fn stdio_messages_round_trip_newline_json() {
+        let message = StdioMessage::Cancel;
+        let line = message.to_line().expect("encode");
+        assert!(line.ends_with('\n'));
+        assert_eq!(StdioMessage::from_line(&line).expect("decode"), message);
+        let error = StdioMessage::Error {
+            message: "boom".to_owned(),
+        };
+        let line = error.to_line().expect("encode");
+        assert_eq!(StdioMessage::from_line(&line).expect("decode"), error);
+    }
     #[test]
     fn version_check_accepts_current_and_rejects_other() {
         assert!(ensure_version(PROTOCOL_VERSION).is_ok());

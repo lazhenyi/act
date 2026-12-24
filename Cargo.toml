@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/act-actions",
+    "crates/act-cloud",
     "crates/act-artifacts",
     "crates/act-cli",
     "crates/act-container",
@@ -21,6 +22,7 @@ license-file = "LICENSE"
 
 [workspace.dependencies]
 act-actions = { path = "crates/act-actions" }
+act-cloud = { path = "crates/act-cloud" }
 act-artifacts = { path = "crates/act-artifacts" }
 act-container = { path = "crates/act-container" }
 act-core = { path = "crates/act-core" }

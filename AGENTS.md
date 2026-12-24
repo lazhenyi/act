@@ -44,6 +44,7 @@ act-cli  ──>  act-runner
 | `act-container` | lib | `ContainerRuntime` port, `bollard` adapter, socket discovery, options parsing/policy, image/auth helpers, archive utilities, domain types | none |
 | `act-actions` | lib | Local/remote action resolution, git fetching, action cache, local repository overrides | none |
 | `act-artifacts` | lib | Artifact (v3/v4) and cache service protocol, `axum` server, persistence, token signing | `act-core` |
+| `act-cloud` | lib | Cloud `runs-on` grammar/config resolution, AK/SK credential adapters, Aliyun/AWS/GCP/Tencent provisioning | `act-workflow` |
 | `act-runner` | lib | Execution engine: contexts, expressions, jobs, steps, workflow commands, post steps, host/container environments, services, reusable workflows | `act-core`, `act-expr`, `act-workflow`, `act-container`, `act-actions`, `act-artifacts` |
 | `act-cli` | bin | Composition root (`clap`, `.actrc`/env, project files, prompts, operations, log formatting) | `act-core`, `act-workflow`, `act-container`, `act-artifacts`, `act-runner` |
 

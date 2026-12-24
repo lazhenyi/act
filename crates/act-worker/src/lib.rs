@@ -10,7 +10,9 @@
 mod client;
 mod execute;
 mod sink;
+mod stdio;
 mod workspace;
+pub use stdio::{StdioError, run_stdio, run_stdio_with_io};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

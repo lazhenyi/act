@@ -14,10 +14,12 @@ use tokio_util::sync::CancellationToken;
 
 const USAGE: &str = "\
 Usage: act-worker --server URL --token TOKEN [options]
+       act-worker --stdio [options]
 
 Options:
-  --server URL              Scheduler base URL (required)
-  --token TOKEN             Shared enrollment token (required)
+  --stdio                   Execute one lease from stdin/stdout (SSH mode)
+  --server URL              Scheduler base URL (required without --stdio)
+  --token TOKEN             Shared enrollment token (required without --stdio)
   --worker-id ID            Stable worker identifier (default: act-worker)
   --label LABEL             Extra capability label (repeatable)
   --platform NAME=IMAGE     Platform mapping for container jobs (repeatable)
@@ -35,8 +37,9 @@ Options:
   -V, --version             Print the version";
 
 struct Args {
-    server: String,
-    token: String,
+    server: Option<String>,
+    token: Option<String>,
+    stdio: bool,
     worker_id: String,
     labels: Vec<String>,
     platforms: Vec<String>,
@@ -54,6 +57,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut server = None;
     let mut token = None;
+    let mut stdio = false;
     let mut worker_id = "act-worker".to_owned();
     let mut labels = Vec::new();
     let mut platforms = Vec::new();
@@ -89,6 +93,7 @@ fn parse_args() -> Result<Args, String> {
             }
         };
         match key.as_str() {
+            "--stdio" => stdio = true,
             "--server" => server = Some(take_value("--server")?),
             "--token" => token = Some(take_value("--token")?),
             "--worker-id" => worker_id = take_value("--worker-id")?,
@@ -114,9 +119,16 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if !stdio && server.is_none() {
+        return Err("--server is required unless --stdio is set".to_owned());
+    }
+    if !stdio && token.is_none() {
+        return Err("--token is required unless --stdio is set".to_owned());
+    }
     Ok(Args {
-        server: server.ok_or("--server is required")?,
-        token: token.ok_or("--token is required")?,
+        server,
+        token,
+        stdio,
         worker_id,
         labels,
         platforms,
@@ -153,7 +165,11 @@ async fn main() -> ExitCode {
             }
         }
     }
-    let mut options = WorkerOptions::new(args.server, args.token, args.worker_id);
+    let mut options = WorkerOptions::new(
+        args.server.unwrap_or_default(),
+        args.token.unwrap_or_default(),
+        args.worker_id,
+    );
     options.labels = args.labels;
     options.platforms = platforms;
     options.capacity = args.capacity.max(1);
@@ -167,12 +183,12 @@ async fn main() -> ExitCode {
     options.insecure_tls = args.insecure_tls;
     options.container_daemon_socket = args.container_daemon_socket;
 
-    let mut worker = Worker::new(options);
+    let mut runtime: Option<Arc<dyn ContainerRuntime>> = None;
     if let Some(host) = args.docker_host {
         match BollardRuntime::connect(&host, DEFAULT_TIMEOUT) {
-            Ok(runtime) => {
-                worker =
-                    worker.with_container_runtime(Arc::new(runtime) as Arc<dyn ContainerRuntime>);
+            Ok(connected) => {
+                runtime = Some(Arc::new(connected) as Arc<dyn ContainerRuntime>);
+                let _ = &runtime;
             }
             Err(error) => {
                 eprintln!("failed to connect to Docker daemon at {host}: {error}");
@@ -181,6 +197,19 @@ async fn main() -> ExitCode {
         }
     }
 
+    if args.stdio {
+        return match act_worker::run_stdio(&options, runtime).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("act-worker --stdio failed: {error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    let mut worker = Worker::new(options);
+    if let Some(runtime) = runtime {
+        worker = worker.with_container_runtime(runtime);
+    }
     let shutdown = CancellationToken::new();
     let signal_token = shutdown.clone();
     tokio::spawn(async move {

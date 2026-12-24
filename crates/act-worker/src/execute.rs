@@ -16,8 +16,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::WorkerOptions;
 use crate::client::{SchedulerClient, WorkerClientError};
-use crate::sink::{LogFlusher, RemoteSink};
+use crate::sink::{LogFlusher, RemoteSink, SharedWriter, StdioFlusher};
 use crate::workspace::{attempt_root, materialize};
+
+/// Log transport used for one lease attempt.
+pub(crate) enum LogOutput {
+    /// HTTP log upload to the scheduler.
+    Http { worker_token: String },
+    /// Newline-delimited protocol frames over stdio.
+    Stdio { writer: SharedWriter },
+}
 
 /// Runs one lease attempt and returns its completion report.
 ///
@@ -30,6 +38,26 @@ pub(crate) async fn run_lease(
     lease: &JobLease,
     cancellation: CancellationToken,
 ) -> JobCompletion {
+    run_lease_with_output(
+        options,
+        runtime,
+        lease,
+        cancellation,
+        LogOutput::Http {
+            worker_token: worker_token.to_owned(),
+        },
+    )
+    .await
+}
+
+/// Runs one lease attempt using an explicit log output transport.
+pub(crate) async fn run_lease_with_output(
+    options: &WorkerOptions,
+    runtime: Option<Arc<dyn ContainerRuntime>>,
+    lease: &JobLease,
+    cancellation: CancellationToken,
+    output: LogOutput,
+) -> JobCompletion {
     let spec = &lease.job;
     let root = attempt_root(
         &options.workspace_root,
@@ -38,7 +66,7 @@ pub(crate) async fn run_lease(
         lease.attempt,
     );
     let _ = fs::remove_dir_all(&root);
-    let outcome = execute_inner(options, worker_token, runtime, lease, cancellation, &root).await;
+    let outcome = execute_inner(options, runtime, lease, cancellation, &root, output).await;
     if options.keep_workspaces {
         eprintln!("keeping attempt workspace at {}", root.display());
     } else if let Err(error) = fs::remove_dir_all(&root)
@@ -60,11 +88,11 @@ pub(crate) async fn run_lease(
 
 async fn execute_inner(
     options: &WorkerOptions,
-    worker_token: &str,
     runtime: Option<Arc<dyn ContainerRuntime>>,
     lease: &JobLease,
     cancellation: CancellationToken,
     root: &std::path::Path,
+    output: LogOutput,
 ) -> Result<JobCompletion, String> {
     let spec = &lease.job;
 
@@ -110,21 +138,26 @@ async fn execute_inner(
     let secrets: Vec<String> = spec.options.secrets.values().cloned().collect();
 
     let (sink, receiver) = RemoteSink::new(masks, secrets);
-    let client = SchedulerClient::with_tls(
-        &options.server_url,
-        &crate::client::ClientTls {
-            ca_cert_path: options.ca_cert_path.clone(),
-            tls_fingerprint: options.tls_fingerprint.clone(),
-            insecure_tls: options.insecure_tls,
-        },
-    )
-    .map_err(|error| format!("build HTTP client: {error}"))?;
-    let flusher = LogFlusher::spawn(
-        receiver,
-        client,
-        worker_token.to_owned(),
-        lease.lease_id.clone(),
-    );
+    let flusher = match output {
+        LogOutput::Http { worker_token } => {
+            let client = SchedulerClient::with_tls(
+                &options.server_url,
+                &crate::client::ClientTls {
+                    ca_cert_path: options.ca_cert_path.clone(),
+                    tls_fingerprint: options.tls_fingerprint.clone(),
+                    insecure_tls: options.insecure_tls,
+                },
+            )
+            .map_err(|error| format!("build HTTP client: {error}"))?;
+            LeaseFlusher::Http(LogFlusher::spawn(
+                receiver,
+                client,
+                worker_token,
+                lease.lease_id.clone(),
+            ))
+        }
+        LogOutput::Stdio { writer } => LeaseFlusher::Stdio(StdioFlusher::spawn(receiver, writer)),
+    };
     let sink_trait: Arc<dyn EventSink> = sink.clone();
 
     let runner = Runner::new(config).map_err(|error| error.to_string())?;
@@ -164,6 +197,20 @@ async fn execute_inner(
         outputs,
         message,
     })
+}
+
+enum LeaseFlusher {
+    Http(LogFlusher),
+    Stdio(StdioFlusher),
+}
+
+impl LeaseFlusher {
+    async fn finish(self) {
+        match self {
+            Self::Http(flusher) => flusher.finish().await,
+            Self::Stdio(flusher) => flusher.finish().await,
+        }
+    }
 }
 
 fn build_config(

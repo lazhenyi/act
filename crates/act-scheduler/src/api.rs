@@ -49,6 +49,7 @@ pub(crate) struct AppState {
     pub notify: Notify,
     pub logs_dir: std::path::PathBuf,
     pub runtime_access: Option<SharedRuntimeAccess>,
+    pub runner_config: Option<std::sync::Arc<act_cloud::RunnerConfig>>,
 }
 
 impl AppState {
@@ -376,12 +377,21 @@ async fn submit_run(
     check_protocol(request.protocol_version)?;
     let (run_id, job_count) = {
         let mut state = app.lock()?;
-        let result = state.submit_run(
-            request.event_name,
-            request.event_json,
-            request.workflows,
-            request.options,
-        );
+        let result = match app.runner_config.as_deref() {
+            Some(config) => state.submit_run_with_config(
+                request.event_name,
+                request.event_json,
+                request.workflows,
+                request.options,
+                Some(config),
+            ),
+            None => state.submit_run(
+                request.event_name,
+                request.event_json,
+                request.workflows,
+                request.options,
+            ),
+        };
         let (run_id, count) = result.map_err(ApiError::bad_request)?;
         app.persist(&state);
         (run_id, count)

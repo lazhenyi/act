@@ -7,11 +7,28 @@ use std::time::Duration;
 
 use act_core::logging::{EventSink, LogEvent};
 use act_core::mask::{mask_json_value, mask_values};
-use act_protocol::LogRecord;
+use act_protocol::{LogRecord, StdioMessage};
 use act_runner::MaskRegistry;
-use tokio::sync::mpsc;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{Mutex, mpsc};
 
 use crate::client::SchedulerClient;
+
+/// Shared writer used by the stdio transport for log and completion frames.
+pub(crate) type SharedWriter = Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Unpin + Send>>>;
+
+/// Writes one newline-delimited protocol frame to a shared writer.
+pub(crate) async fn write_stdio_message(
+    writer: &SharedWriter,
+    message: &StdioMessage,
+) -> std::io::Result<()> {
+    let line = message
+        .to_line()
+        .map_err(|error| std::io::Error::other(format!("encode stdio frame: {error}")))?;
+    let mut guard = writer.lock().await;
+    guard.write_all(line.as_bytes()).await?;
+    guard.flush().await
+}
 
 /// Converts one runner event into its wire representation with local masking.
 pub(crate) fn to_log_record(
@@ -134,6 +151,39 @@ impl LogFlusher {
     ///
     /// The caller must drop or finish the sink handle before awaiting this, so
     /// the channel closes and the flusher drains.
+    pub(crate) async fn finish(self) {
+        let _ = self.handle.await;
+    }
+}
+
+/// Background task that streams log records as stdio protocol frames.
+pub(crate) struct StdioFlusher {
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl StdioFlusher {
+    /// Starts the stdio flusher for one lease attempt.
+    pub(crate) fn spawn(
+        mut receiver: mpsc::UnboundedReceiver<LogRecord>,
+        writer: SharedWriter,
+    ) -> Self {
+        let handle = tokio::spawn(async move {
+            while let Some(record) = receiver.recv().await {
+                let message = StdioMessage::Log {
+                    record: Box::new(record),
+                };
+                if write_stdio_message(&writer, &message).await.is_err() {
+                    // Keep draining so the runner sink never blocks on a dead
+                    // SSH channel; the scheduler notices the closed session.
+                    while receiver.recv().await.is_some() {}
+                    break;
+                }
+            }
+        });
+        Self { handle }
+    }
+
+    /// Waits until every queued record has been written or dropped.
     pub(crate) async fn finish(self) {
         let _ = self.handle.await;
     }

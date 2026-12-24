@@ -146,6 +146,83 @@ For private git repositories reachable by workers, use `--repo-url`,
 - Remote reusable workflows and container jobs require the worker to reach the
   relevant git/network/image sources and to have `--docker-host` configured.
 
+## Cloud targets and SSH execution
+
+`act-scheduler serve --runners-config runners.yaml` enables scheduler-managed
+cloud jobs alongside HTTP workers. Cloud jobs are still claimed with fenced
+leases, but the scheduler provisions a pay-as-you-go instance or borrows one
+from a host pool, connects over SSH, and runs `act-worker --stdio` with
+newline-delimited `act_stdio` frames on stdin/stdout. Log records enter the same
+masked run log files as HTTP worker logs.
+
+Supported built-in `runs-on` forms:
+
+- `aliyun.ecs.<region>.<instance-type>` (for example
+  `aliyun.ecs.cn-hangzhou.ecs.g6.large`)
+- `aws.ec2.<region>.<instance-type>`
+- `google.compute.<zone>.<machine-type>`
+- `tencent.cvm.<region>.<instance-type>`
+
+Operator configuration declares named provider profiles, optional host pools,
+and exact or `prefix*` mappings. Mappings inherit from a provider profile or
+another mapping and can override fields; any option unsupported by the final
+provider `kind` fails configuration loading immediately. Example:
+
+```yaml
+version: 1
+providers:
+  aliyun-cn:
+    kind: aliyun
+    region: cn-hangzhou
+    image: ubuntu_22_04_x64_20G_alibase
+    vswitch_id: vsw-xxx
+    security_group_id: sg-xxx
+    credentials:
+      source: auto
+      profile: default
+    ssh:
+      user: root
+      key_file: ~/.ssh/id_ed25519
+      public_key: "ssh-ed25519 AAAA..."
+      host_key_checking: accept-new
+pools:
+  linux-pool:
+    provider: aliyun-cn
+    instance_type: ecs.g6.large
+    min_size: 1
+    max_size: 4
+    idle_timeout: 10m
+    health_check_interval: 15s
+runs-on:
+  build-linux:
+    extends: aliyun-cn
+    instance_type: ecs.g6.xlarge
+  pooled-linux:
+    provider: aliyun-cn
+    pool: linux-pool
+```
+
+Credential resolution uses standard provider environment variables
+(`ALIBABA_CLOUD_ACCESS_KEY_ID`/`ALIBABA_CLOUD_ACCESS_KEY_SECRET`,
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`,
+`TENCENTCLOUD_SECRET_ID`/`TENCENTCLOUD_SECRET_KEY`), shared files
+(`~/.aliyun/config.json`, `~/.aws/credentials`, `~/.tccli/<profile>.credential`),
+and instance-role metadata as the last fallback. Google uses
+`GOOGLE_OAUTH_ACCESS_TOKEN`, an ADC `authorized_user` file, or GCE metadata.
+Secrets are redacted from debug output and never persisted by the scheduler.
+
+On-demand jobs create a `POSTPAID`/`POSTPAID_BY_HOUR` instance with a public
+address (default `network.public_ip: true`), inject the configured SSH public
+key or provider key pair through cloud-init/provider metadata, wait for cloud
+state + SSH readiness, execute the job, and always destroy the instance on
+completion, failure, cancellation, or timeout. Pool hosts are checked for
+liveness through provider state plus `act-worker --version` over SSH and are
+replaced after failed checks, idle timeout, or `max_lifetime`. Set
+`network.reverse_tunnel: true` to rewrite artifact/cache URLs to loopback ports
+forwarded with OpenSSH `-R` when execution nodes cannot reach scheduler URLs
+directly. The system `ssh` client must be installed on the scheduler host and
+execution images must provide a protocol-compatible `act-worker` binary.
+
 ## Verification helpers
 
 `crates/act-scheduler/tests/split.rs` includes a real-daemon container job test

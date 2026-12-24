@@ -8,7 +8,9 @@
 
 mod api;
 mod client;
+mod cloud;
 mod services;
+mod ssh;
 mod state;
 mod tls;
 
@@ -93,6 +95,11 @@ pub struct SchedulerConfig {
     pub allow_insecure_http: bool,
     /// Centralized artifact and cache service configuration.
     pub services: SharedServicesConfig,
+    /// Cloud provider profiles, host pools, and `runs-on` mappings.
+    ///
+    /// When `None`, only registered HTTP workers receive jobs and cloud-like
+    /// labels are treated as ordinary worker labels.
+    pub runner_config: Option<act_cloud::RunnerConfig>,
 }
 
 impl SchedulerConfig {
@@ -113,6 +120,7 @@ impl SchedulerConfig {
             tls: None,
             allow_insecure_http: false,
             services: SharedServicesConfig::default(),
+            runner_config: None,
         }
     }
 }
@@ -123,6 +131,7 @@ pub struct Scheduler {
     shutdown: CancellationToken,
     server: Option<JoinHandle<()>>,
     housekeeping: Option<JoinHandle<()>>,
+    cloud: Option<JoinHandle<()>>,
     services: Option<RunningSharedServices>,
 }
 
@@ -185,14 +194,18 @@ impl Scheduler {
             max_attempts: config.max_attempts,
             state_dir: config.state_dir.clone(),
         };
+        let runner_config = config.runner_config.map(Arc::new);
         let app = Arc::new(AppState {
             settings,
             state: std::sync::Mutex::new(loaded),
             notify: tokio::sync::Notify::new(),
             logs_dir,
             runtime_access,
+            runner_config: runner_config.clone(),
         });
         let shutdown = CancellationToken::new();
+        let cloud = runner_config
+            .map(|config| cloud::spawn_cloud_loop(Arc::clone(&app), config, shutdown.clone()));
         let server_shutdown = shutdown.clone();
         let server_app = Arc::clone(&app);
         let router = api::router(server_app);
@@ -221,6 +234,7 @@ impl Scheduler {
             shutdown,
             server: Some(server),
             housekeeping: Some(housekeeping),
+            cloud,
             services: Some(services),
         })
     }
@@ -239,6 +253,9 @@ impl Scheduler {
         }
         if let Some(housekeeping) = self.housekeeping.take() {
             let _ = housekeeping.await;
+        }
+        if let Some(cloud) = self.cloud.take() {
+            let _ = cloud.await;
         }
         if let Some(services) = self.services.take() {
             services.shutdown().await;

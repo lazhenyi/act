@@ -57,6 +57,8 @@ pub(crate) struct JobRecord {
     /// Per-combination matrix filter sent to the worker so exactly one
     /// matrix member is executed for this scheduled job.
     pub matrix_filter: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Resolved cloud target when the job must run through a cloud/SSH executor.
+    pub cloud_target: Option<act_cloud::ResolvedJobTarget>,
 }
 
 impl JobRecord {
@@ -266,6 +268,7 @@ impl SchedulerState {
                     },
                     last_log_seq: 0,
                     matrix_filter: BTreeMap::new(),
+                    cloud_target: None,
                 });
             }
             record.recompute_state();
@@ -432,6 +435,9 @@ impl SchedulerState {
                     .iter()
                     .any(|other| other.stage < job.stage && !other.state.is_terminal());
                 if earlier_pending {
+                    continue;
+                }
+                if job.cloud_target.is_some() {
                     continue;
                 }
                 if !worker.matches(&job.labels) {
@@ -728,6 +734,24 @@ impl SchedulerState {
         workflows: Vec<act_protocol::WorkflowFile>,
         options: RunOptions,
     ) -> Result<(String, usize), String> {
+        self.submit_run_with_config(event_name, event_json, workflows, options, None)
+    }
+
+    /// Plans and stores a run, resolving cloud `runs-on` mappings when a
+    /// runner configuration is supplied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workflow is invalid or a cloud label is not
+    /// supported by the configured provider profiles.
+    pub fn submit_run_with_config(
+        &mut self,
+        event_name: String,
+        event_json: String,
+        workflows: Vec<act_protocol::WorkflowFile>,
+        options: RunOptions,
+        runner_config: Option<&act_cloud::RunnerConfig>,
+    ) -> Result<(String, usize), String> {
         let mut parsed = Vec::new();
         let mut sources: BTreeMap<String, String> = BTreeMap::new();
         for file in &workflows {
@@ -792,6 +816,12 @@ impl SchedulerState {
                     } else {
                         labels
                     };
+                    let cloud_target = match runner_config {
+                        Some(config) => config
+                            .resolve_labels(&labels)
+                            .map_err(|error| error.to_string())?,
+                        None => None,
+                    };
                     let matrix_filter: BTreeMap<String, BTreeMap<String, bool>> = combo
                         .iter()
                         .map(|(key, value)| {
@@ -830,6 +860,7 @@ impl SchedulerState {
                         message: None,
                         last_log_seq: 0,
                         matrix_filter,
+                        cloud_target,
                     });
                 }
             }
@@ -1087,6 +1118,63 @@ mod tests {
         assert_eq!(
             state.run_status(&run_id).expect("status").state,
             RunState::Cancelled
+        );
+    }
+
+    #[test]
+    fn cloud_jobs_require_config_and_skip_http_workers() {
+        let config = act_cloud::RunnerConfig::parse(
+            r#"
+providers:
+  aliyun-cn:
+    kind: aliyun
+    region: cn-hangzhou
+    image: ubuntu_22_04
+    vswitch_id: vsw-1
+    security_group_id: sg-1
+    ssh:
+      user: root
+      public_key: "ssh-ed25519 AAAA test"
+"#,
+        )
+        .expect("runner config");
+        let workflow = act_protocol::WorkflowFile {
+            path: ".github/workflows/ci.yml".to_owned(),
+            content: "on: push\njobs:\n  build:\n    runs-on: aliyun.ecs.cn-hangzhou.ecs.g6.large\n    steps:\n      - run: echo hi\n".to_owned(),
+        };
+        let mut state = SchedulerState::new("inst".to_owned());
+        state.register_worker(
+            &registration("w1", &["linux", "aliyun.ecs.cn-hangzhou.ecs.g6.large"]),
+            "tok".to_owned(),
+        );
+        let (run_id, count) = state
+            .submit_run_with_config(
+                "push".to_owned(),
+                "{}".to_owned(),
+                vec![workflow],
+                RunOptions::default(),
+                Some(&config),
+            )
+            .expect("submit cloud job");
+        assert_eq!(count, 1);
+        assert!(state.try_lease("w1", &timing(), None, 1000).is_none());
+        let status = state.run_status(&run_id).expect("status");
+        assert_eq!(status.jobs[0].state, JobState::Pending);
+
+        let bad = act_protocol::WorkflowFile {
+            path: ".github/workflows/bad.yml".to_owned(),
+            content: "on: push\njobs:\n  bad:\n    runs-on: aliyun.oss.cn-hangzhou.standard\n    steps:\n      - run: echo hi\n".to_owned(),
+        };
+        assert!(
+            state
+                .submit_run_with_config(
+                    "push".to_owned(),
+                    "{}".to_owned(),
+                    vec![bad],
+                    RunOptions::default(),
+                    Some(&config),
+                )
+                .is_err()
         );
     }
 

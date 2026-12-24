@@ -103,6 +103,7 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
     let mut tls_cert: Option<PathBuf> = None;
     let mut tls_key: Option<PathBuf> = None;
     let mut insecure_http = false;
+    let mut runners_config: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -112,7 +113,7 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
                  [--artifact-server-path DIR] [--artifact-server-addr ADDR] [--artifact-server-port PORT]\n\
                  [--artifact-server-external-url URL] [--cache-server-path DIR] [--cache-server-addr ADDR]\n\
                  [--cache-server-port PORT] [--cache-server-external-url URL] [--runtime-auth-key-file FILE]\n\
-                 [--tls-cert FILE --tls-key FILE] [--insecure-http]"
+                 [--runners-config FILE] [--tls-cert FILE --tls-key FILE] [--insecure-http]"
             );
             std::process::exit(0);
         }
@@ -212,6 +213,14 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
                     "--tls-key",
                 )?));
             }
+            "--runners-config" => {
+                runners_config = Some(PathBuf::from(take_value(
+                    args,
+                    &mut i,
+                    inline,
+                    "--runners-config",
+                )?));
+            }
             "--insecure-http" => insecure_http = true,
             other => return Err(format!("unknown serve argument {other}")),
         }
@@ -237,6 +246,11 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
     config.poll_timeout_ms = poll_timeout_ms;
     config.max_attempts = max_attempts;
     config.services = services;
+    if let Some(path) = runners_config {
+        let runner_config = act_cloud::RunnerConfig::load(&path)
+            .map_err(|error| format!("load runners config {}: {error}", path.display()))?;
+        config.runner_config = Some(runner_config);
+    }
     Ok(ServeArgs {
         config,
         state_dir,
