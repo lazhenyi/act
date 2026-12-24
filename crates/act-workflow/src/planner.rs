@@ -243,25 +243,26 @@ impl WorkflowPlanner {
     /// Builds a plan for workflows matching an event and its trigger filters.
     ///
     /// Unavailable filter inputs and invalid patterns are returned as errors;
-    /// affected workflows are omitted rather than treated as matching.
+    /// affected workflows are omitted rather than treated as matching. Every
+    /// matching workflow whose dependency graph fails contributes an error.
     pub fn plan_event_filtered(
         &self,
         context: &TriggerContext,
-    ) -> (Plan, Vec<TriggerFilterError>, Option<PlannerError>) {
+    ) -> (Plan, Vec<TriggerFilterError>, Vec<PlannerError>) {
         let mut plan = Plan::default();
         let mut filter_errors = Vec::new();
-        let mut graph_error = None;
+        let mut graph_errors = Vec::new();
         for workflow in &self.workflows {
             match workflow_matches(workflow, context) {
                 Ok(true) => match create_stages(workflow, &workflow.job_ids()) {
                     Ok(stages) => plan.merge_stages(stages),
-                    Err(error) => graph_error = Some(error),
+                    Err(error) => graph_errors.push(error),
                 },
                 Ok(false) => {}
                 Err(error) => filter_errors.push(error),
             }
         }
-        (plan, filter_errors, graph_error)
+        (plan, filter_errors, graph_errors)
     }
     /// Builds a plan for one job id across all workflows.
     ///

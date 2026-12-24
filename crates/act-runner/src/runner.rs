@@ -844,20 +844,27 @@ fn evaluate_raw_bool(rc: &RunContext, value: &RawValue, default: bool) -> bool {
     bool_text(&interpolated, default)
 }
 
-fn job_timeout_minutes(rc: &RunContext) -> Option<f64> {
-    let raw = rc.job()?.timeout_minutes.clone();
+fn job_timeout_minutes(rc: &RunContext) -> Result<Option<f64>, RunnerError> {
+    let Some(job) = rc.job() else {
+        return Ok(None);
+    };
+    let raw = job.timeout_minutes.clone();
     if raw.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let interpolated = rc
         .expr_eval
         .as_ref()
         .map_or(raw.clone(), |evaluator| evaluator.interpolate(&raw));
-    interpolated
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|minutes| minutes.is_finite() && *minutes > 0.0)
+    match interpolated.trim().parse::<f64>() {
+        Ok(minutes) if minutes.is_finite() && minutes > 0.0 => Ok(Some(minutes)),
+        _ => Err(RunnerError::Message {
+            message: format!(
+                "invalid timeout-minutes value `{raw}` for job `{}`",
+                job.name
+            ),
+        }),
+    }
 }
 
 fn evaluate_concurrency(rc: &mut RunContext) -> Option<(String, bool)> {
@@ -966,12 +973,17 @@ async fn execute_job(
     if rc.expr_eval.is_none() {
         rc.init_expression_evaluator();
     }
+    apply_job_policy(&mut rc, &logger);
+    // The evaluator snapshots vars/secrets, so rebuild it after environment
+    // policy has selected the job-scoped values.
+    rc.expr_eval = None;
+    rc.init_expression_evaluator();
     let continue_on_error = rc
         .job()
         .and_then(|job| job.continue_on_error.clone())
         .map(|value| evaluate_raw_bool(&rc, &value, false))
         .unwrap_or(false);
-    let timeout_minutes = job_timeout_minutes(&rc);
+    let timeout_minutes = job_timeout_minutes(&rc)?;
     let job_cancellation = cancellation.child_token();
     let timed_out = Arc::new(AtomicBool::new(false));
     let timer = timeout_minutes.map(|minutes| {
@@ -1064,7 +1076,6 @@ async fn execute_job_inner(
         });
     }
 
-    apply_job_policy(&mut rc, &logger);
     let job_type = rc
         .job()
         .map(act_workflow::workflow::Job::job_type)

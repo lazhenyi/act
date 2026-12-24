@@ -546,13 +546,18 @@ pub(crate) fn execute(
             Path::new(&workdir),
             &event_name,
             Path::new(&event_path),
-        );
-        let (plan, filter_errors, error) = planner.plan_event_filtered(&trigger);
+        )
+        .map_err(CliError::Message)?;
+        let (plan, filter_errors, graph_errors) = planner.plan_event_filtered(&trigger);
         if !filter_errors.is_empty() {
             let messages: Vec<String> = filter_errors.iter().map(ToString::to_string).collect();
             return Err(CliError::Message(messages.join("; ")));
         }
-        (plan, error.map(|error| error.to_string()))
+        let graph_messages: Vec<String> = graph_errors.iter().map(ToString::to_string).collect();
+        (
+            plan,
+            (!graph_messages.is_empty()).then(|| graph_messages.join("; ")),
+        )
     };
     planner_message = plan_error;
     if plan.stages.is_empty() {

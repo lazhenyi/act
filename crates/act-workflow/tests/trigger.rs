@@ -53,9 +53,27 @@ fn branch_and_path_filters_apply_together() {
         ref_kind: Some(RefKind::Tag),
         ref_name: Some("v1".to_owned()),
         changed_files: None,
-        ..matching
+        ..matching.clone()
     };
-    assert_eq!(workflow_matches(&workflow, &tag), Ok(true));
+    assert_eq!(workflow_matches(&workflow, &tag), Ok(false));
+
+    let tagged_workflow = parse_workflow(
+        r#"
+name: tagged
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+"#,
+        false,
+    )
+    .expect("workflow");
+    assert_eq!(workflow_matches(&tagged_workflow, &tag), Ok(true));
+    assert_eq!(workflow_matches(&tagged_workflow, &matching), Ok(false));
 }
 
 #[test]
@@ -127,9 +145,9 @@ fn planner_omits_filtered_workflows_and_reports_missing_inputs() {
         changed_files: Some(vec!["src/lib.rs".to_owned()]),
         ..TriggerContext::default()
     };
-    let (plan, errors, graph_error) = planner.plan_event_filtered(&context);
+    let (plan, errors, graph_errors) = planner.plan_event_filtered(&context);
     assert!(errors.is_empty());
-    assert!(graph_error.is_none());
+    assert!(graph_errors.is_empty());
     assert!(plan.stages.is_empty());
 
     let missing = TriggerContext {
@@ -140,4 +158,38 @@ fn planner_omits_filtered_workflows_and_reports_missing_inputs() {
     let (plan, errors, _) = planner.plan_event_filtered(&missing);
     assert!(plan.stages.is_empty());
     assert_eq!(errors.len(), 1);
+}
+
+#[test]
+fn planner_preserves_every_graph_error() {
+    let cyclic = |name: &str| {
+        parse_workflow(
+            &format!(
+                r#"
+name: {name}
+on: push
+jobs:
+  a:
+    needs: b
+    runs-on: ubuntu-latest
+    steps: [{{ run: echo a }}]
+  b:
+    needs: a
+    runs-on: ubuntu-latest
+    steps: [{{ run: echo b }}]
+"#
+            ),
+            false,
+        )
+        .expect("workflow")
+    };
+    let planner = WorkflowPlanner::new(vec![cyclic("first"), cyclic("second")]);
+    let context = TriggerContext {
+        event_name: "push".to_owned(),
+        ..TriggerContext::default()
+    };
+    let (plan, filter_errors, graph_errors) = planner.plan_event_filtered(&context);
+    assert!(plan.stages.is_empty());
+    assert!(filter_errors.is_empty());
+    assert_eq!(graph_errors.len(), 2);
 }

@@ -104,6 +104,32 @@ jobs:
 }
 
 #[tokio::test]
+async fn invalid_job_timeout_is_reported() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let yaml = r#"
+name: wf
+on: push
+jobs:
+  broken:
+    runs-on: ubuntu-latest
+    timeout-minutes: 0
+    steps:
+      - run: echo skipped
+"#;
+    let mut plan = make_plan(yaml);
+    let sink = Arc::new(RecordingSink::default());
+    let runner = Runner::new(config_for(&dir.path().to_string_lossy())).expect("runner");
+    let error = runner
+        .run_plan(&mut plan, sink)
+        .await
+        .expect_err("invalid timeout must fail");
+    assert!(
+        error.to_string().contains("invalid timeout-minutes"),
+        "unexpected error: {error}"
+    );
+}
+
+#[tokio::test]
 async fn fail_fast_stops_pending_matrix_members_only_when_enabled() {
     let dir = tempfile::tempdir().expect("tempdir");
     let make = |fail_fast: bool| {
@@ -188,7 +214,8 @@ jobs:
     env:
       MY_VAR: ${{{{ vars.MY_VAR }}}}
     steps:
-      - shell: {TEST_SHELL}
+      - if: ${{{{ vars.MY_VAR == 'value' }}}}
+        shell: {TEST_SHELL}
         run: {command}
 "#
     );

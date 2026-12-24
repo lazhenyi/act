@@ -7,28 +7,41 @@ use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
 
-/// Resolves trigger facts without failing the run when some facts are absent.
+/// Resolves trigger facts from the event file and git history.
 ///
-/// Missing facts remain `None`, allowing the pure matcher to report exactly
-/// which filter cannot be evaluated instead of treating it as no match.
-#[must_use]
+/// Missing optional facts remain `None`, allowing the pure matcher to report
+/// which filter cannot be evaluated. An explicitly supplied event file that
+/// cannot be read or parsed is returned as an actionable error.
+///
+/// # Errors
+///
+/// Returns a message when the event file cannot be read or does not contain
+/// valid JSON.
 pub fn build_trigger_context(
     workdir: &Path,
     event_name: &str,
     event_path: &Path,
-) -> TriggerContext {
+) -> Result<TriggerContext, String> {
     let mut context = TriggerContext {
         event_name: event_name.to_owned(),
         ..TriggerContext::default()
     };
-    let Ok(text) = std::fs::read_to_string(event_path) else {
+    if event_path.as_os_str().is_empty() {
         fill_branch_from_git(&mut context, workdir);
-        return context;
-    };
-    let Ok(payload) = serde_json::from_str::<Value>(&text) else {
-        fill_branch_from_git(&mut context, workdir);
-        return context;
-    };
+        return Ok(context);
+    }
+    let text = std::fs::read_to_string(event_path).map_err(|error| {
+        format!(
+            "failed to read event file `{}` for trigger filters: {error}",
+            event_path.display()
+        )
+    })?;
+    let payload = serde_json::from_str::<Value>(&text).map_err(|error| {
+        format!(
+            "failed to parse event JSON `{}` for trigger filters: {error}",
+            event_path.display()
+        )
+    })?;
     context.event_type = payload
         .get("action")
         .and_then(Value::as_str)
@@ -58,7 +71,8 @@ pub fn build_trigger_context(
     } else {
         fill_branch_from_git(&mut context, workdir);
     }
-    let shas = if event_name == "pull_request" {
+    let is_pull_request = event_name == "pull_request";
+    let shas = if is_pull_request {
         (
             payload
                 .pointer("/pull_request/base/sha")
@@ -78,11 +92,19 @@ pub fn build_trigger_context(
         && !after.is_empty()
         && !before.bytes().all(|byte| byte == b'0')
         && !after.bytes().all(|byte| byte == b'0')
-        && let Some(files) = git_diff(workdir, before, after)
     {
-        context.changed_files = Some(files);
+        // Pull request filters compare merge-base-to-head (three-dot), while
+        // push filters compare the event's exact before/after commits.
+        let revisions = if is_pull_request {
+            vec![format!("{before}...{after}")]
+        } else {
+            vec![before.to_owned(), after.to_owned()]
+        };
+        if let Some(files) = git_diff(workdir, &revisions) {
+            context.changed_files = Some(files);
+        }
     }
-    context
+    Ok(context)
 }
 
 fn fill_branch_from_git(context: &mut TriggerContext, workdir: &Path) {
@@ -104,14 +126,13 @@ fn fill_branch_from_git(context: &mut TriggerContext, workdir: &Path) {
     }
 }
 
-fn git_diff(workdir: &Path, before: &str, after: &str) -> Option<Vec<String>> {
+fn git_diff(workdir: &Path, revisions: &[String]) -> Option<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(workdir)
         .arg("diff")
         .arg("--name-only")
-        .arg(before)
-        .arg(after)
+        .args(revisions)
         .output()
         .ok()?;
     if !output.status.success() {

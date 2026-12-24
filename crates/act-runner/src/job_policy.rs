@@ -150,5 +150,49 @@ mod tests {
         assert_eq!(read_all.access("contents"), Access::Read);
         assert!(read_all.allows_any());
         assert!(effective_permissions(None, None, None).is_none());
+        let write_all = Permissions::Shorthand("write-all".to_owned());
+        let narrowed = effective_permissions(
+            Some(&write_all),
+            Some(&scopes(&[("contents", "read")])),
+            None,
+        )
+        .expect("explicit");
+        assert_eq!(narrowed.access("contents"), Access::Read);
+        assert_eq!(narrowed.access("packages"), Access::None);
+        let cannot_elevate =
+            effective_permissions(Some(&empty), Some(&scopes(&[("contents", "write")])), None)
+                .expect("explicit");
+        assert!(!cannot_elevate.allows_any());
+    }
+
+    #[test]
+    fn nested_reusable_permissions_only_narrow() {
+        let caller = scopes(&[("contents", "read"), ("actions", "write")]);
+        let caller_ceiling = effective_permissions(Some(&caller), None, None).expect("caller");
+        let callee_workflow = scopes(&[("contents", "write"), ("actions", "read")]);
+        let callee_job = scopes(&[
+            ("contents", "write"),
+            ("actions", "read"),
+            ("packages", "read"),
+        ]);
+        let callee = effective_permissions(
+            Some(&callee_workflow),
+            Some(&callee_job),
+            Some(&caller_ceiling),
+        )
+        .expect("callee");
+        assert_eq!(callee.access("contents"), Access::Read);
+        assert_eq!(callee.access("actions"), Access::Read);
+        assert_eq!(callee.access("packages"), Access::None);
+        let nested_ceiling = callee.clone();
+        let deeper = effective_permissions(
+            Some(&Permissions::Shorthand("write-all".to_owned())),
+            None,
+            Some(&nested_ceiling),
+        )
+        .expect("deeper");
+        assert_eq!(deeper.access("contents"), Access::Read);
+        assert_eq!(deeper.access("actions"), Access::Read);
+        assert_eq!(deeper.access("packages"), Access::None);
     }
 }

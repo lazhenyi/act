@@ -125,7 +125,7 @@ pub fn workflow_matches(
                     return Ok(false);
                 }
             }
-            Some(RefKind::Tag | RefKind::Other) => {}
+            Some(RefKind::Tag | RefKind::Other) => return Ok(false),
         }
     }
     if tags.is_some() || tags_ignore.is_some() {
@@ -149,7 +149,7 @@ pub fn workflow_matches(
                     return Ok(false);
                 }
             }
-            Some(RefKind::Branch | RefKind::Other) => {}
+            Some(RefKind::Branch | RefKind::Other) => return Ok(false),
         }
     }
     let paths = string_list(entries, "paths");
