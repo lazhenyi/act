@@ -165,6 +165,11 @@ mod tests {
             "linux".to_owned(),
             act_core::config::host_platform::HOST_PLATFORM_IMAGE.to_owned(),
         );
+        let workflow_source = if cfg!(windows) {
+            "on: push\njobs:\n  test:\n    runs-on: linux\n    steps:\n      - shell: cmd\n        run: echo stdio-ok\n"
+        } else {
+            "on: push\njobs:\n  test:\n    runs-on: linux\n    steps:\n      - shell: sh\n        run: echo stdio-ok\n"
+        };
         let lease = JobLease {
             protocol_version: PROTOCOL_VERSION,
             lease_id: "lease-stdio-1".to_owned(),
@@ -178,7 +183,7 @@ mod tests {
                 job_id: "test".to_owned(),
                 job_name: "test".to_owned(),
                 workflow_file: ".github/workflows/ci.yml".to_owned(),
-                workflow_source: "on: push\njobs:\n  test:\n    runs-on: linux\n    steps:\n      - shell: cmd\n        run: echo stdio-ok\n".to_owned(),
+                workflow_source: workflow_source.to_owned(),
                 event_name: "push".to_owned(),
                 event_json: "{}".to_owned(),
                 options: RunOptions {
