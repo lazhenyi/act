@@ -708,6 +708,13 @@ pub(crate) fn execute(
         artifact_server_addr,
         artifact_server_port: string_arg(matches, "artifact-server-port"),
         artifact_server_auth_key,
+        artifact_server_external_url: string_arg(matches, "artifact-server-external-url"),
+        artifact_server_storage: crate::storage_options::storage_from_values(
+            &string_arg(matches, "artifact-server-storage"),
+            &string_arg(matches, "artifact-server-storage-config"),
+            &string_arg(matches, "artifact-server-storage-mode"),
+            &string_arg(matches, "artifact-server-storage-prefix"),
+        )?,
         cache_server_path: string_arg(matches, "cache-server-path"),
         cache_server_external_url: string_arg(matches, "cache-server-external-url"),
         cache_server_addr,
@@ -716,6 +723,21 @@ pub(crate) fn execute(
             .copied()
             .unwrap_or(0),
         no_cache_server: get_bool(matches, "no-cache-server"),
+        cache_server_storage: crate::storage_options::storage_from_values(
+            &string_arg(matches, "cache-server-storage"),
+            &string_arg(matches, "cache-server-storage-config"),
+            &string_arg(matches, "cache-server-storage-mode"),
+            &string_arg(matches, "cache-server-storage-prefix"),
+        )?,
+        cache_server_retention: crate::storage_options::retention_from_values(
+            &string_arg(matches, "cache-server-max-size"),
+            get_int(matches, "cache-server-max-entries"),
+            &string_arg(matches, "cache-server-keep-used"),
+            &string_arg(matches, "cache-server-keep-unused"),
+            &string_arg(matches, "cache-server-keep-temp"),
+            &string_arg(matches, "cache-server-keep-old"),
+            &string_arg(matches, "cache-server-gc-interval"),
+        )?,
     };
     let secret_values: Vec<String> = if insecure_secrets {
         Vec::new()

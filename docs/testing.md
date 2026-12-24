@@ -25,7 +25,7 @@ Use `pwsh -File` where PowerShell 7 is installed.
 
 `scripts/compare-cli-surface.ps1` compares the built `act` binary against a locally
 prepared compatibility baseline binary and captured version baseline: `--version`,
-the 68-entry `--list-options` JSON schema and flag-name set, `--help`, and
+the shared `--list-options` JSON schema entries and the full flag set, `--help`, and
 invalid-flag/extra-positional exit codes. The local baseline binary and baseline
 files are ignored by git and must be prepared before running the script.
 

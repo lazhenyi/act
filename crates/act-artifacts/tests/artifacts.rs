@@ -33,6 +33,7 @@ async fn start_server(base: &Path, key: Vec<u8>) -> (ArtifactServer, std::net::S
         port: "0".to_owned(),
         auth_key: key.clone(),
         app_url: None,
+        storage: Default::default(),
     })
     .await
     .expect("start artifact server");
@@ -167,6 +168,7 @@ async fn server_rejects_empty_auth_key() {
         port: "0".to_owned(),
         auth_key: Vec::new(),
         app_url: None,
+        storage: Default::default(),
     })
     .await
     .expect("start");
@@ -360,6 +362,7 @@ async fn v4_signed_url_flow_and_tampering() {
         port: "0".to_owned(),
         auth_key: key.clone(),
         app_url: None,
+        storage: Default::default(),
     })
     .await
     .expect("start");
@@ -454,6 +457,7 @@ async fn v4_create_finalize_list_delete_flow() {
         port: "0".to_owned(),
         auth_key: key.clone(),
         app_url: None,
+        storage: Default::default(),
     })
     .await
     .expect("start");
@@ -903,6 +907,7 @@ async fn artifact_server_shutdown_stops_listener() {
         port: "0".to_owned(),
         auth_key: key,
         app_url: None,
+        storage: Default::default(),
     })
     .await
     .expect("start");
@@ -927,6 +932,7 @@ async fn v4_app_url_overrides_signed_url_host() {
         port: "0".to_owned(),
         auth_key: key.clone(),
         app_url: Some("10.0.0.5:34567/".to_owned()),
+        storage: Default::default(),
     })
     .await
     .expect("start");
@@ -968,5 +974,84 @@ async fn empty_run_directory_lists_null_value() {
     let body = response.json();
     assert_eq!(body["count"], 0);
     assert!(body["value"].is_null());
+    server.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn v4_block_list_orders_blocks_and_reports_blob_size() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().join("artifacts");
+    let key = new_auth_key().expect("key");
+    let server = ArtifactServer::start(ArtifactServerConfig {
+        path: base.clone(),
+        addr: "127.0.0.1".to_owned(),
+        port: "0".to_owned(),
+        auth_key: key.clone(),
+        app_url: None,
+        storage: Default::default(),
+    })
+    .await
+    .expect("start");
+    let addr = server.local_addr();
+    let bearer_value = bearer(&token(&key, 7));
+    let auth = [("Authorization", bearer_value.as_str())];
+    let response = request(
+        addr,
+        "POST",
+        &format!("{V4_ROUTE_BASE}/CreateArtifact"),
+        &auth,
+        br#"{"workflowRunBackendId":"7","name":"ordered","version":4}"#,
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let upload_url = response.json()["signedUploadUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let part = url_path(&upload_url);
+    // Upload blocks out of order and commit in blocklist order.
+    let response = request(
+        addr,
+        "PUT",
+        &format!("{part}&comp=block&blockid=b"),
+        &[],
+        b"BB",
+    )
+    .await;
+    assert_eq!(response.status, 201);
+    let response = request(
+        addr,
+        "PUT",
+        &format!("{part}&comp=block&blockid=a"),
+        &[],
+        b"AAAA",
+    )
+    .await;
+    assert_eq!(response.status, 201);
+    let response = request(
+        addr,
+        "PUT",
+        &format!("{part}&comp=blocklist"),
+        &[],
+        b"<BlockList><Latest>a</Latest><Latest>b</Latest></BlockList>",
+    )
+    .await;
+    assert_eq!(response.status, 201);
+    assert_eq!(
+        std::fs::read(base.join("7/ordered/ordered.zip")).expect("artifact"),
+        b"AAAABB"
+    );
+    let response = request(
+        addr,
+        "POST",
+        &format!("{V4_ROUTE_BASE}/ListArtifacts"),
+        &auth,
+        br#"{"workflowRunBackendId":"7"}"#,
+    )
+    .await;
+    let listed = response.json();
+    let artifacts = listed["artifacts"].as_array().expect("artifacts");
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0]["size"], "6");
     server.shutdown().await.expect("shutdown");
 }

@@ -7,7 +7,7 @@ act [event] [flags]
 ```
 
 The binary prints `act version 0.2.91` for `--version`. The canonical flag table
-contains 68 options, including operations (`--list`, `--graph`, `--validate`, and
+contains 84 options, including operations (`--list`, `--graph`, `--validate`, and
 others) and `--help`/`--version`. `--help` shows usage; `--list-options` prints the
 same table as a JSON array of `{name, default, type, description}` objects in
 lexicographic order.
@@ -100,7 +100,7 @@ is available.
 | Context and inputs | `-a/--actor`, `-e/--eventpath`, `--defaultbranch`, `--env`, `--env-file`, `--input`, `--input-file`, `--secret`, `--secret-file`, `--var`, `--var-file`, `--insecure-secrets`, `--github-instance`, `--remote-name` |
 | Platforms and containers | `-P/--platform`, `-b/--bind`, `-p/--pull`, `--rebuild`, `--rm`, `-r/--reuse`, `--network`, `--container-architecture`, `--container-daemon-socket`, `--container-options`, `--container-options-policy`, `--use-gitignore`, `--no-skip-checkout`, `--privileged`, `--userns`, `--container-cap-add`, `--container-cap-drop` |
 | Actions | `--action-cache-path`, `--action-offline-mode`, `--use-new-action-cache`, `--local-repository`, `--replace-ghe-action-with-github-com`, `--replace-ghe-action-token-with-github-com` |
-| Artifact and cache servers | `--artifact-server-path`, `--artifact-server-addr`, `--artifact-server-port`, `--cache-server-path`, `--cache-server-addr`, `--cache-server-port`, `--cache-server-external-url`, `--no-cache-server` |
+| Artifact and cache servers | `--artifact-server-path`, `--artifact-server-addr`, `--artifact-server-port`, `--artifact-server-external-url`, `--artifact-server-storage`, `--artifact-server-storage-config`, `--artifact-server-storage-mode`, `--artifact-server-storage-prefix`, `--cache-server-path`, `--cache-server-addr`, `--cache-server-port`, `--cache-server-external-url`, `--no-cache-server`, `--cache-server-storage`, `--cache-server-storage-config`, `--cache-server-storage-mode`, `--cache-server-storage-prefix`, `--cache-server-max-size`, `--cache-server-max-entries`, `--cache-server-keep-used`, `--cache-server-keep-unused`, `--cache-server-keep-temp`, `--cache-server-keep-old`, `--cache-server-gc-interval` |
 | Operations and help | `-l/--list`, `-g/--graph`, `--validate`, `--bug-report`, `--man-page`, `--list-options`, `-h/--help`, `--version`, `--trust-project-actrc` |
 
 Notes:
@@ -118,6 +118,26 @@ Notes:
 - When no `-P`/platform configuration exists, `act` surveys the local configuration
   and prompts for platform images on a TTY; non-TTY invocations fail with a clear
   error.
+
+### Remote storage and cache lifecycle
+
+- `--artifact-server-storage` / `--cache-server-storage` select `local` (default),
+  `s3`, `oss`, `azblob`, `gcs`, or `webdav`. NFS/SMB mounts use `local`.
+- `--*-storage-config <path>` points to a YAML or JSON string map with backend
+  options (`bucket`, `region`, `endpoint`, `container`, `root`, credentials). Keep
+  secrets in backend environment variables or instance credentials rather than
+  committing them to the map.
+- `--*-storage-mode` chooses `auto` (default: presigned URL when both the backend
+  and the GitHub client protocol support it, otherwise the act gateway), `direct`
+  (fail startup when any route needs the gateway), or `gateway` (always relay).
+- `--*-storage-prefix` isolates objects under a key prefix.
+- Cache lifecycle defaults follow GitHub-style retention: `--cache-server-max-size`
+  defaults to `10GiB` (LRU eviction; `0` disables the quota),
+  `--cache-server-max-entries` to `0`, `--cache-server-keep-used` to `720h`,
+  `--cache-server-keep-unused` to `168h`, `--cache-server-keep-temp`,
+  `--cache-server-keep-old` and `--cache-server-gc-interval` (default `5m`, `5m`,
+  `1h`). The cache server also removes orphan blobs and recovers from corrupt
+  metadata by quarantining it.
 
 ## Logging and output
 

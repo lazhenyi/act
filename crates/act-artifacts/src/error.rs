@@ -3,6 +3,8 @@
 use std::io;
 use std::path::PathBuf;
 
+use crate::storage::StorageError;
+
 /// Failure while starting or configuring the artifact server.
 #[derive(Debug, thiserror::Error)]
 pub enum ArtifactError {
@@ -21,6 +23,9 @@ pub enum ArtifactError {
     /// The server task failed to join during shutdown.
     #[error("artifact server task failed: {0}")]
     Task(String),
+    /// The configured storage backend failed to initialize or operate.
+    #[error("artifact storage error: {0}")]
+    Storage(#[from] StorageError),
 }
 
 /// Failure while starting or persisting the cache service.
@@ -56,6 +61,9 @@ pub enum CacheError {
     /// The server task failed to join during shutdown.
     #[error("cache server task failed: {0}")]
     Task(String),
+    /// The configured storage backend failed to initialize or operate.
+    #[error("cache storage error: {0}")]
+    Storage(#[from] StorageError),
 }
 
 impl CacheError {

@@ -18,14 +18,18 @@ mod artifact;
 mod cache;
 mod error;
 mod fsroot;
+mod storage;
 mod token;
 
 pub use artifact::{
     ArtifactServer, ArtifactServerConfig, V4_CONTENT_ENCODING, V4_ROUTE_BASE, current_goos,
     listen_address, new_auth_key,
 };
-pub use cache::{API_PATH, CacheServer, CacheServerConfig, start_cache_server};
+pub use cache::{API_PATH, CacheRetention, CacheServer, CacheServerConfig, start_cache_server};
 pub use error::{ArtifactError, CacheError};
+pub use storage::{
+    StorageBackend, StorageConfig, StorageError, TransferMode, supported_storage_backends,
+};
 pub use token::{
     AuthError, create_signed_authorization_token, parse_unverified_claims,
     validate_authorization_token, validate_token,

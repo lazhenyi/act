@@ -37,6 +37,19 @@ getrandom = "0.4"
 gix = "0.91"
 hmac = "0.12"
 httpdate = "1.0"
+fs2 = "0.4"
+opendal = { version = "0.60.0", default-features = false, features = [
+    "executors-tokio",
+    "http-transport-reqwest-native-tls",
+    "layers-retry",
+    "layers-timeout",
+    "reqsign-rustcrypto",
+    "services-azblob",
+    "services-gcs",
+    "services-oss",
+    "services-s3",
+    "services-webdav",
+] }
 regex = "1.13.2"
 reqwest = { version = "0.13", default-features = false }
 rpassword = "7.4"

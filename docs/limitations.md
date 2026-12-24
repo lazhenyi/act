@@ -71,6 +71,14 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
 - The cache server injects its URL into jobs as `ACTIONS_CACHE_URL`; the artifact
   server binds loopback for Linux host-network jobs and the outbound address for
   other container networks unless explicitly configured.
+- Remote storage uses OpenDAL for S3-compatible stores, Aliyun OSS, Azure Blob,
+  GCS, and WebDAV; NFS/SMB mounts use the `local` backend. Cache metadata stays
+  local to the host (`metadata.json` plus a lock file) even when blobs live in a
+  remote bucket, so cache uploads are always relayed through the act gateway.
+  Strict `direct` mode is therefore rejected for cache storage. Artifact v4
+  uploads are direct only on Azure Blob, whose block-blob protocol matches the
+  client; S3/OSS/GCS downloads and artifact v4 downloads are direct via presigned
+  GET. WebDAV and local backends always relay through act.
 
 ## CLI, configuration, and logging
 

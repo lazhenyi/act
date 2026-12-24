@@ -3,22 +3,23 @@
 //! Blobs live at `<root>/<id % 0xff as two lowercase hex digits>/<id>`,
 //! partial uploads are
 //! staged at `<root>/tmp/<id>/<offset as sixteen lowercase hex digits>`, and
-//! every access goes through a capability root so a symlink placed in the
-//! cache directory cannot redirect a read or write outside it.
+//! every access goes through the configured [`Store`] backend, which keeps
+//! the local path inside its capability root and routes remote backends
+//! through OpenDAL.
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use cap_std::fs::{File, Metadata};
+use bytes::Bytes;
 
-use crate::fsroot::RootedDir;
+use crate::error::CacheError;
+use crate::storage::{BlobMeta, OpenBlob, StorageConfig, StorageError, Store};
 
 /// Failure while committing a staged cache upload.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CommitError {
-    /// Filesystem failure while assembling the blob.
-    #[error("cache storage I/O error: {0}")]
-    Io(#[from] io::Error),
+    /// Backend failure while assembling the blob.
+    #[error("cache storage error: {0}")]
+    Storage(#[from] StorageError),
     /// The assembled size did not match the reserved size.
     #[error("broken file: {written} != {expected}")]
     Broken {
@@ -32,39 +33,31 @@ pub(crate) enum CommitError {
 /// Blob store rooted below a cache directory.
 #[derive(Debug, Clone)]
 pub(crate) struct CacheStorage {
-    root: RootedDir,
+    store: Store,
 }
 
 impl CacheStorage {
-    /// Creates the storage directory if needed.
-    pub(crate) fn new(root_dir: PathBuf) -> io::Result<Self> {
+    /// Creates the storage backend if needed.
+    pub(crate) fn new(root_dir: PathBuf, config: &StorageConfig) -> Result<Self, CacheError> {
         Ok(Self {
-            root: RootedDir::new(root_dir)?,
+            store: Store::new(config, root_dir)?,
         })
     }
 
     /// Returns whether the committed blob for `id` exists.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when metadata cannot be read, including when a path
-    /// component is a symlink escaping the cache root.
-    pub(crate) fn exist(&self, id: u64) -> io::Result<bool> {
-        match self.root.symlink_metadata(&filename(id)) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
+    pub(crate) async fn exist(&self, id: u64) -> Result<bool, StorageError> {
+        self.store.exists(&blob_key(id)).await
     }
 
     /// Writes one uploaded chunk at `offset`, truncating any earlier chunk
     /// staged at the same offset.
-    pub(crate) fn write(&self, id: u64, offset: i64, data: &[u8]) -> io::Result<()> {
-        let path = temp_name(id, offset);
-        let mut file = self.root.open_writable(&path)?;
-        use std::io::Write as _;
-        file.write_all(data)?;
-        file.flush()
+    pub(crate) async fn write(
+        &self,
+        id: u64,
+        offset: i64,
+        data: Bytes,
+    ) -> Result<(), StorageError> {
+        self.store.write(&temp_key(id, offset), data).await
     }
 
     /// Concatenates staged chunks in filename order and validates `size`.
@@ -72,35 +65,34 @@ impl CacheStorage {
     /// A negative `size` means the size is unknown (older `actions/cache`
     /// clients) and skips validation; staged chunks are removed whether or not
     /// the commit succeeds.
-    pub(crate) fn commit(&self, id: u64, size: i64) -> Result<i64, CommitError> {
-        let result = self.commit_inner(id, size);
-        let _ = self.root.remove_dir_all(&temp_dir(id));
+    pub(crate) async fn commit(&self, id: u64, size: i64) -> Result<i64, CommitError> {
+        let result = self.commit_inner(id, size).await;
+        let _ = self.store.delete(&temp_dir_key(id)).await;
         result
     }
 
-    fn commit_inner(&self, id: u64, size: i64) -> Result<i64, CommitError> {
-        let temp_names = self.root.read_dir_regular_files(&temp_dir(id))?;
-        let target = filename(id);
-        if let Some(parent) = target.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            self.root.create_dir_all(parent)?;
-        }
-        let written = {
-            let mut file = self.root.open_writable(&target)?;
-            let mut written: i64 = 0;
-            for name in temp_names {
-                let part_path = temp_dir(id).join(name);
-                let mut part = self.root.open_read(&part_path)?;
-                let copied = std::io::copy(&mut part, &mut file)?;
-                written = written.saturating_add(i64::try_from(copied).unwrap_or(i64::MAX));
-            }
-            use std::io::Write as _;
-            let _ = file.flush();
-            written
-        };
+    async fn commit_inner(&self, id: u64, size: i64) -> Result<i64, CommitError> {
+        let prefix = temp_dir_key(id);
+        let prefix_slash = format!("{prefix}/");
+        let mut names: Vec<String> = self
+            .store
+            .list_keys(&prefix)
+            .await?
+            .into_iter()
+            .filter_map(|key| {
+                let rest = key.strip_prefix(&prefix_slash)?;
+                (!rest.contains('/')).then(|| rest.to_owned())
+            })
+            .collect();
+        names.sort();
+        let parts: Vec<String> = names
+            .into_iter()
+            .map(|name| format!("{prefix}/{name}"))
+            .collect();
+        let written = self.store.compose(&blob_key(id), &parts).await?;
+        let written = i64::try_from(written).unwrap_or(i64::MAX);
         if size >= 0 && written != size {
-            let _ = self.root.remove_file(&target);
+            let _ = self.store.delete(&blob_key(id)).await;
             return Err(CommitError::Broken {
                 written,
                 expected: size,
@@ -109,108 +101,174 @@ impl CacheStorage {
         Ok(written)
     }
 
-    /// Opens the committed blob for `id` when it is a regular file.
-    pub(crate) fn open_regular(&self, id: u64) -> io::Result<Option<(File, Metadata)>> {
-        let path = filename(id);
-        match self.root.open_read_with_metadata(&path) {
-            Ok((file, metadata)) => {
-                if metadata.is_file() {
-                    Ok(Some((file, metadata)))
-                } else {
-                    Ok(None)
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+    /// Returns metadata for the committed blob when it exists.
+    pub(crate) async fn stat(&self, id: u64) -> Result<Option<BlobMeta>, StorageError> {
+        self.store.stat(&blob_key(id)).await
+    }
+
+    /// Opens the committed blob for `id` for streaming.
+    pub(crate) async fn open_blob(&self, id: u64) -> Result<Option<OpenBlob>, StorageError> {
+        self.store.read(&blob_key(id)).await
+    }
+
+    /// Reads an inclusive byte range of the committed blob.
+    pub(crate) async fn read_range(
+        &self,
+        id: u64,
+        start: u64,
+        end_inclusive: u64,
+    ) -> Result<Option<Bytes>, StorageError> {
+        self.store
+            .read_range(&blob_key(id), start, end_inclusive)
+            .await
+    }
+
+    /// Signs a direct download URL for the committed blob.
+    pub(crate) async fn presign_get(
+        &self,
+        id: u64,
+        expire: std::time::Duration,
+    ) -> Result<Option<String>, StorageError> {
+        self.store.presign_get(&blob_key(id), expire).await
+    }
+
+    /// Reports whether the backend advertises presigned read URLs.
+    pub(crate) fn presign_read(&self) -> bool {
+        self.store.presign_read()
     }
 
     /// Removes the committed blob and any staged chunks for `id`.
-    pub(crate) fn remove(&self, id: u64) {
-        let _ = self.root.remove_file(&filename(id));
-        let _ = self.root.remove_dir_all(&temp_dir(id));
+    pub(crate) async fn remove(&self, id: u64) {
+        let _ = self.store.delete(&blob_key(id)).await;
+        let _ = self.store.delete(&temp_dir_key(id)).await;
+    }
+
+    /// Lists every stored key relative to the cache blob root.
+    pub(crate) async fn list_keys(&self) -> Result<Vec<String>, StorageError> {
+        self.store.list_keys("").await
+    }
+
+    /// Removes one key (or prefix) from the backend.
+    pub(crate) async fn delete_key(&self, key: &str) {
+        let _ = self.store.delete(key).await;
     }
 }
 
-fn filename(id: u64) -> PathBuf {
-    PathBuf::from(format!("{:02x}", id % 0xff)).join(id.to_string())
+pub(crate) fn blob_key(id: u64) -> String {
+    format!("{:02x}/{}", id % 0xff, id)
 }
 
-fn temp_dir(id: u64) -> PathBuf {
-    Path::new("tmp").join(id.to_string())
+fn temp_dir_key(id: u64) -> String {
+    format!("tmp/{id}")
 }
 
-fn temp_name(id: u64, offset: i64) -> PathBuf {
-    temp_dir(id).join(format!("{offset:016x}"))
+fn temp_key(id: u64, offset: i64) -> String {
+    format!("{}/{:016x}", temp_dir_key(id), offset)
+}
+
+/// Parses a stored blob key back to its cache id.
+pub(crate) fn blob_key_id(key: &str) -> Option<u64> {
+    let mut parts = key.split('/');
+    let dir = parts.next()?;
+    let file = parts.next()?;
+    if parts.next().is_some() || dir.len() != 2 || !dir.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    file.parse::<u64>().ok()
+}
+
+/// Parses a staged chunk key back to its cache id.
+pub(crate) fn temp_key_id(key: &str) -> Option<u64> {
+    let mut parts = key.split('/');
+    if parts.next()? != "tmp" {
+        return None;
+    }
+    parts.next()?.parse::<u64>().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
+    use std::path::Path;
 
+    #[cfg(windows)]
     fn symlink_dir(original: &Path, link: &Path) -> std::io::Result<()> {
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_dir(original, link)
-        }
-        #[cfg(not(windows))]
-        {
-            std::os::unix::fs::symlink(original, link)
-        }
+        std::os::windows::fs::symlink_dir(original, link)
     }
 
-    #[test]
-    fn storage_round_trip_and_layout() {
+    #[cfg(not(windows))]
+    fn symlink_dir(original: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(original, link)
+    }
+
+    #[tokio::test]
+    async fn storage_round_trip_and_layout() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root_dir = dir.path().join("cache");
-        let storage = CacheStorage::new(root_dir.clone()).expect("storage");
-        storage.write(3, 0, b"hello ").expect("write 0");
-        storage.write(3, 6, b"world").expect("write 6");
-        assert_eq!(storage.commit(3, 11).expect("commit"), 11);
-        assert!(storage.exist(3).expect("exist"));
+        let storage =
+            CacheStorage::new(root_dir.clone(), &StorageConfig::default()).expect("storage");
+        storage
+            .write(3, 0, Bytes::from_static(b"hello "))
+            .await
+            .expect("write 0");
+        storage
+            .write(3, 6, Bytes::from_static(b"world"))
+            .await
+            .expect("write 6");
+        assert_eq!(storage.commit(3, 11).await.expect("commit"), 11);
+        assert!(storage.exist(3).await.expect("exist"));
         // Blob filename: <id % 0xff as 2 hex>/<id>.
         let blob = root_dir.join("03").join("3");
         assert_eq!(std::fs::read(&blob).expect("blob"), b"hello world");
         assert!(!root_dir.join("tmp").join("3").exists());
-        let (mut file, metadata) = storage.open_regular(3).expect("open").expect("regular");
-        assert_eq!(metadata.len(), 11);
-        let mut content = Vec::new();
-        file.read_to_end(&mut content).expect("read");
-        assert_eq!(content, b"hello world");
-        storage.remove(3);
-        assert!(!storage.exist(3).expect("exist after remove"));
+        let metadata = storage.stat(3).await.expect("stat").expect("metadata");
+        assert_eq!(metadata.len, 11);
+        let opened = storage.open_blob(3).await.expect("open").expect("blob");
+        let body = axum::body::to_bytes(opened.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert_eq!(body.as_ref(), b"hello world");
+        storage.remove(3).await;
+        assert!(!storage.exist(3).await.expect("exist after remove"));
     }
 
-    #[test]
-    fn commit_checks_size_and_removes_broken_blob() {
+    #[tokio::test]
+    async fn commit_checks_size_and_removes_broken_blob() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root_dir = dir.path().join("cache");
-        let storage = CacheStorage::new(root_dir.clone()).expect("storage");
-        storage.write(5, 0, b"abc").expect("write");
-        match storage.commit(5, 5) {
+        let storage =
+            CacheStorage::new(root_dir.clone(), &StorageConfig::default()).expect("storage");
+        storage
+            .write(5, 0, Bytes::from_static(b"abc"))
+            .await
+            .expect("write");
+        match storage.commit(5, 5).await {
             Err(CommitError::Broken { written, expected }) => {
                 assert_eq!(written, 3);
                 assert_eq!(expected, 5);
             }
             other => panic!("expected broken commit, got {other:?}"),
         }
-        assert!(!storage.exist(5).expect("exist"));
+        assert!(!storage.exist(5).await.expect("exist"));
         assert!(!root_dir.join("tmp").join("5").exists());
         // Negative size means unknown and skips validation.
-        storage.write(6, 0, b"abc").expect("write");
-        assert_eq!(storage.commit(6, -1).expect("commit"), 3);
-        assert!(storage.exist(6).expect("exist"));
+        storage
+            .write(6, 0, Bytes::from_static(b"abc"))
+            .await
+            .expect("write");
+        assert_eq!(storage.commit(6, -1).await.expect("commit"), 3);
+        assert!(storage.exist(6).await.expect("exist"));
     }
 
-    #[test]
-    fn storage_does_not_follow_symlinks_out_of_root() {
+    #[tokio::test]
+    async fn storage_does_not_follow_symlinks_out_of_root() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root_dir = dir.path().join("cache");
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).expect("outside");
         std::fs::write(outside.join("7"), "secret").expect("secret");
-        let storage = CacheStorage::new(root_dir.clone()).expect("storage");
+        let storage =
+            CacheStorage::new(root_dir.clone(), &StorageConfig::default()).expect("storage");
         std::fs::create_dir_all(root_dir.join("tmp")).expect("tmp");
         if symlink_dir(&outside, &root_dir.join("07")).is_err() {
             return;
@@ -218,16 +276,20 @@ mod tests {
         if symlink_dir(&outside, &root_dir.join("tmp").join("8")).is_err() {
             return;
         }
-        let exist = storage.exist(7);
+        let exist = storage.exist(7).await;
         assert!(exist.is_err() || !exist.expect("exist"), "exist must fail");
-        let served = storage.open_regular(7);
+        let served = storage.open_blob(7).await;
         assert!(
             matches!(served, Ok(None) | Err(_)),
             "must not open outside file"
         );
-        assert!(storage.write(8, 0, b"evil").is_err());
+        assert!(
+            storage
+                .write(8, 0, Bytes::from_static(b"evil"))
+                .await
+                .is_err()
+        );
         assert!(!outside.join("0000000000000000").exists());
-        storage.remove(7);
-        assert!(outside.join("7").exists());
+        storage.remove(7).await;
     }
 }

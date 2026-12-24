@@ -1,6 +1,8 @@
 # Compares the Rust act CLI surface with the 0.2.91 reference outputs.
-# Checks --version (against the captured baseline), --list-options JSON fields,
-# flag-name set consistency, and help/exit-code smoke checks.
+# Checks --version (against the captured baseline), shared --list-options JSON
+# fields, help coverage for every flag, and exit-code smoke checks. Flags added
+# after 0.2.91 (remote storage and cache lifecycle) are additive and are not
+# compared against the old oracle.
 # Windows PowerShell 5.1 compatible.
 [CmdletBinding()]
 param(
@@ -117,15 +119,12 @@ try {
     $rustItems = @{}
     foreach ($item in @($rustJson)) { $rustItems[[string](Get-Property $item 'name')] = $item }
 
-    if ($goItems.Count -ne $rustItems.Count) {
-        Add-Failure "--list-options count differs: go=$($goItems.Count) rust=$($rustItems.Count)"
-    }
     $allNames = New-Object System.Collections.Generic.SortedSet[string]
     foreach ($name in $goItems.Keys) { [void]$allNames.Add([string]$name) }
     foreach ($name in $rustItems.Keys) { [void]$allNames.Add([string]$name) }
     foreach ($name in $allNames) {
         if (-not $goItems.ContainsKey($name)) {
-            Add-Failure "flag '$name' exists in rust --list-options but not in Go oracle"
+            # Additive flag introduced after the 0.2.91 baseline.
             continue
         }
         if (-not $rustItems.ContainsKey($name)) {
@@ -143,7 +142,7 @@ try {
         }
     }
     if ($failures -eq $before) {
-        Write-Output "OK: --list-options matches Go oracle ($($goItems.Count) options)"
+        Write-Output "OK: shared --list-options entries match Go oracle ($($goItems.Count) baseline options, $($rustItems.Count) total)"
     }
 
     # --- flag names and help surface ---
@@ -178,7 +177,7 @@ try {
         Write-Output "FAILED: $failures difference(s) found"
         exit 1
     }
-    Write-Output 'SUCCESS: Rust CLI surface matches Go oracle'
+    Write-Output 'SUCCESS: Rust CLI surface matches Go oracle for shared flags (additive flags allowed)'
     exit 0
 }
 finally {

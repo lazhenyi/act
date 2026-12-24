@@ -34,14 +34,6 @@ impl RootedDir {
         dir.open(rel)
     }
 
-    /// Opens `rel` for reading and returns its metadata.
-    pub(crate) fn open_read_with_metadata(&self, rel: &Path) -> io::Result<(File, Metadata)> {
-        let dir = self.open()?;
-        let file = dir.open(rel)?;
-        let metadata = file.metadata()?;
-        Ok((file, metadata))
-    }
-
     /// Truncates or creates `rel`, creating parent directories inside the root.
     pub(crate) fn open_writable(&self, rel: &Path) -> io::Result<File> {
         self.open_with(rel, false)
@@ -75,20 +67,6 @@ impl RootedDir {
         dir.symlink_metadata(rel)
     }
 
-    /// Lists directory entry names below `rel` in sorted order.
-    pub(crate) fn read_dir_sorted(&self, rel: &Path) -> io::Result<Vec<(String, Metadata)>> {
-        let dir = self.open()?;
-        let mut entries = Vec::new();
-        for entry in dir.read_dir(rel)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let metadata = entry.metadata()?;
-            entries.push((name, metadata));
-        }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(entries)
-    }
-
     /// Recursively walks `rel`, returning files relative to `rel` in walk order.
     ///
     /// Symlinks are reported as non-directory entries and never followed, so
@@ -103,23 +81,6 @@ impl RootedDir {
             files.push(PathBuf::from("."));
         }
         Ok(files)
-    }
-
-    /// Lists regular file names below `rel` in sorted order.
-    ///
-    /// Only regular files are included; subdirectories and symlinks are
-    /// skipped.
-    pub(crate) fn read_dir_regular_files(&self, rel: &Path) -> io::Result<Vec<String>> {
-        let dir = self.open()?;
-        let mut names = Vec::new();
-        for entry in dir.read_dir(rel)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                names.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-        names.sort();
-        Ok(names)
     }
 
     /// Removes `rel` and anything beneath it, ignoring a missing path.
@@ -149,32 +110,6 @@ impl RootedDir {
                 Err(error) => Err(error),
             }
         }
-    }
-
-    /// Removes a single file, ignoring a missing path.
-    pub(crate) fn remove_file(&self, rel: &Path) -> io::Result<()> {
-        let dir = self.open()?;
-        match dir.remove_file(rel) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Removes a directory tree, ignoring a missing path.
-    pub(crate) fn remove_dir_all(&self, rel: &Path) -> io::Result<()> {
-        let dir = self.open()?;
-        match dir.remove_dir_all(rel) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Opens `rel` with the supplied options inside the capability root.
-    pub(crate) fn create_dir_all(&self, rel: &Path) -> io::Result<()> {
-        let dir = self.open()?;
-        dir.create_dir_all(rel)
     }
 }
 

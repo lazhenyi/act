@@ -3,14 +3,15 @@
 //! Covers prepare/finalize upload, blob upload with gzip and range handling,
 //! artifact listing, container listing, and file download.
 
-use std::io::Write as _;
+use std::collections::BTreeSet;
 use std::path::{Component, Path as FsPath};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use futures_util::StreamExt;
+use bytes::Bytes;
 use serde::Serialize;
 
 use super::*;
@@ -101,32 +102,23 @@ pub(super) async fn upload_blob(
     let Some(relative) = relative_under(FsPath::new(&run_id), &item_path) else {
         return reject_path();
     };
+    let key = path_to_key(&relative);
     let content_range = headers
         .get(header::CONTENT_RANGE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
     let append = !content_range.is_empty() && !content_range.starts_with("bytes 0-");
-    let file = if append {
-        state.base.open_appendable(&relative)
-    } else {
-        state.base.open_writable(&relative)
-    }
-    .map_err_internal();
-    let mut file = match file {
-        Ok(file) => file,
-        Err(response) => return response,
+    let bytes: Bytes = match axum::body::to_bytes(body, MAX_REQUEST_BODY).await {
+        Ok(bytes) => bytes,
+        Err(_) => return body_error(StatusCode::PAYLOAD_TOO_LARGE, "payload too large\n"),
     };
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let Ok(chunk) = chunk else {
-            return body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n");
-        };
-        if file.write_all(&chunk).is_err() {
-            return body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n");
-        }
-    }
-    if file.flush().is_err() {
-        return body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n");
+    let result = if append {
+        state.store.append(&key, bytes).await
+    } else {
+        state.store.write(&key, bytes).await
+    };
+    if let Err(error) = result {
+        return storage_error_response(&error);
     }
     let body = serde_json::to_string(&ResponseMessage {
         message: "success".to_owned(),
@@ -163,21 +155,31 @@ pub(super) async fn list_artifacts(
     if let Some(response) = reject_run_id(&run_id) {
         return response;
     }
-    let entries = match state.base.read_dir_sorted(FsPath::new(&run_id)) {
-        Ok(entries) => entries,
-        Err(_) => {
-            return body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n");
-        }
+    let keys = match state.store.list_keys(&run_id).await {
+        Ok(keys) => keys,
+        Err(error) => return storage_error_response(&error),
     };
+    let prefix = format!("{run_id}/");
+    let mut names = BTreeSet::new();
+    for key in keys {
+        if let Some(rest) = key.strip_prefix(&prefix) {
+            if let Some((name, _)) = rest.split_once('/') {
+                names.insert(name.to_owned());
+            } else if !rest.is_empty() {
+                names.insert(rest.to_owned());
+            }
+        }
+    }
+    let names: Vec<String> = names.into_iter().collect();
     let host = header_host(&headers);
-    let count = entries.len();
-    let value = if entries.is_empty() {
+    let count = names.len();
+    let value = if names.is_empty() {
         None
     } else {
         Some(
-            entries
+            names
                 .into_iter()
-                .map(|(name, _)| NamedFileContainerResourceUrl {
+                .map(|name| NamedFileContainerResourceUrl {
                     name,
                     file_container_resource_url: format!("http://{host}/download/{run_id}"),
                 })
@@ -207,27 +209,44 @@ pub(super) async fn list_container(
     let Some(relative) = relative_under(FsPath::new(&container), &item_path) else {
         return reject_path();
     };
-    let files = match state.base.walk_files(&relative) {
-        Ok(files) => files,
-        Err(_) => {
-            return body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n");
-        }
+    let base = path_to_key(&relative);
+    let mut keys = match state.store.list_keys(&base).await {
+        Ok(keys) => keys,
+        Err(error) => return storage_error_response(&error),
     };
+    if keys.is_empty() && state.store.stat(&base).await.ok().flatten().is_some() {
+        keys.push(base.clone());
+    }
     let host = header_host(&headers);
-    let value = if files.is_empty() {
+    let value = if keys.is_empty() {
         None
     } else {
-        let mut items = Vec::with_capacity(files.len());
-        for file in files {
-            let mut rel = path_to_slashes(&file);
-            if let Some(stripped) = rel.strip_suffix(GZIP_EXTENSION) {
-                rel = stripped.to_owned();
-            }
+        let base_prefix = format!("{base}/");
+        let mut items = Vec::with_capacity(keys.len());
+        for key in keys {
+            let raw_rel = key.strip_prefix(&base_prefix).unwrap_or(&key);
+            let rel = if key == base { "." } else { raw_rel };
+            let rel = rel.strip_suffix(GZIP_EXTENSION).unwrap_or(rel).to_owned();
             let item = slash_clean_join(&item_path, &rel);
+            let gateway_url = format!("http://{host}/artifact/{container}/{item_path}/{rel}");
+            let content_location = if state.direct_read()
+                && !key.ends_with(GZIP_EXTENSION)
+                && let Ok(Some(url)) = state
+                    .store
+                    .presign_get(
+                        &key,
+                        Duration::from_secs(SIGNED_URL_LIFETIME_SECONDS as u64),
+                    )
+                    .await
+            {
+                url
+            } else {
+                gateway_url
+            };
             items.push(ContainerItem {
                 path: item,
                 item_type: "file".to_owned(),
-                content_location: format!("http://{host}/artifact/{container}/{item_path}/{rel}"),
+                content_location,
             });
         }
         Some(items)
@@ -258,13 +277,14 @@ pub(super) async fn download_artifact(
     let Some(relative) = relative_under(FsPath::new(run_id), rest) else {
         return reject_path();
     };
-    match state.base.open_read(&relative) {
-        Ok(file) => file_response(file),
-        Err(_) => {
-            let gzip_path = append_suffix(&relative, GZIP_EXTENSION);
-            match state.base.open_read(&gzip_path) {
-                Ok(file) => {
-                    let mut response = file_response(file);
+    let key = path_to_key(&relative);
+    match state.store.read(&key).await {
+        Ok(Some(blob)) => (StatusCode::OK, blob.into_body()).into_response(),
+        Ok(None) => {
+            let gzip_key = format!("{key}{GZIP_EXTENSION}");
+            match state.store.read(&gzip_key).await {
+                Ok(Some(blob)) => {
+                    let mut response = (StatusCode::OK, blob.into_body()).into_response();
                     response.headers_mut().insert(
                         header::CONTENT_ENCODING,
                         "gzip"
@@ -273,25 +293,13 @@ pub(super) async fn download_artifact(
                     );
                     response
                 }
-                Err(_) => body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n"),
+                Ok(None) => {
+                    body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n")
+                }
+                Err(error) => storage_error_response(&error),
             }
         }
-    }
-}
-
-fn path_to_slashes(path: &FsPath) -> String {
-    let parts: Vec<String> = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-            Component::CurDir => Some(".".to_owned()),
-            _ => None,
-        })
-        .collect();
-    if parts.is_empty() {
-        ".".to_owned()
-    } else {
-        parts.join("/")
+        Err(error) => storage_error_response(&error),
     }
 }
 
@@ -314,24 +322,5 @@ fn slash_clean_join(base: &str, rel: &str) -> String {
         ".".to_owned()
     } else {
         parts.join("/")
-    }
-}
-
-fn file_response(file: cap_std::fs::File) -> Response {
-    let std_file = file.into_std();
-    let tokio_file = tokio::fs::File::from_std(std_file);
-    let stream = tokio_util::io::ReaderStream::new(tokio_file);
-    (StatusCode::OK, Body::from_stream(stream)).into_response()
-}
-
-trait MapInternal {
-    type Output;
-    fn map_err_internal(self) -> Result<Self::Output, Response>;
-}
-
-impl<T> MapInternal for std::io::Result<T> {
-    type Output = T;
-    fn map_err_internal(self) -> Result<T, Response> {
-        self.map_err(|_| body_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error\n"))
     }
 }

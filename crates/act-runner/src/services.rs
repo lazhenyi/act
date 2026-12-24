@@ -40,7 +40,9 @@ impl RunningServices {
                 addr: config.artifact_server_addr.clone(),
                 port: config.artifact_server_port.clone(),
                 auth_key: config.artifact_server_auth_key.clone(),
-                app_url: None,
+                app_url: (!config.artifact_server_external_url.is_empty())
+                    .then(|| config.artifact_server_external_url.clone()),
+                storage: config.artifact_server_storage.clone(),
             })
             .await
             .map_err(|error| RunnerError::Message {
@@ -58,6 +60,8 @@ impl RunningServices {
                 custom_external_url: config.cache_server_external_url.clone(),
                 outbound_ip: config.cache_server_addr.clone(),
                 port: config.cache_server_port,
+                storage: config.cache_server_storage.clone(),
+                retention: config.cache_server_retention.clone(),
             })
             .await
             .map_err(|error| RunnerError::Message {
