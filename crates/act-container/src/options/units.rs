@@ -1,8 +1,87 @@
 //! Scalar option value parsing and conversion helpers.
 
+use crate::types::{RestartPolicyName, RestartPolicySpec};
+
 use super::*;
 
 // --- option value helpers ---
+
+/// Parses a `--restart` policy value.
+///
+/// Accepts `no`, `always`, `unless-stopped`, and `on-failure` with an optional
+/// `:<max-retries>` suffix.
+///
+/// # Errors
+///
+/// Returns [`ContainerError::Options`] when the policy name is unknown, the
+/// retry count is not a non-negative integer, or a retry count is supplied for
+/// a policy other than `on-failure`.
+pub fn parse_restart_policy(value: &str) -> Result<RestartPolicySpec, ContainerError> {
+    let invalid = || ContainerError::Options(format!("invalid --restart policy: {value:?}"));
+    let trimmed = value.trim();
+    let (name, retries) = match trimmed.split_once(':') {
+        Some((name, count)) => (name, Some(count)),
+        None => (trimmed, None),
+    };
+    let name = match name {
+        "no" => RestartPolicyName::No,
+        "always" => RestartPolicyName::Always,
+        "unless-stopped" => RestartPolicyName::UnlessStopped,
+        "on-failure" => RestartPolicyName::OnFailure,
+        _ => return Err(invalid()),
+    };
+    let maximum_retry_count = match (name, retries) {
+        (RestartPolicyName::OnFailure, Some(count)) => {
+            let parsed: i64 = count.parse().map_err(|_| invalid())?;
+            if parsed < 0 {
+                return Err(invalid());
+            }
+            Some(parsed)
+        }
+        (RestartPolicyName::OnFailure, None) => None,
+        (_, Some(_)) => return Err(invalid()),
+        (_, None) => None,
+    };
+    Ok(RestartPolicySpec {
+        name,
+        maximum_retry_count,
+    })
+}
+
+/// Parses a `--stop-timeout` value in seconds.
+///
+/// # Errors
+///
+/// Returns [`ContainerError::Options`] when the value is not a non-negative
+/// integer.
+pub fn parse_stop_timeout(value: &str) -> Result<i64, ContainerError> {
+    let trimmed = value.trim();
+    let timeout: i64 = trimmed.parse().map_err(|_| {
+        ContainerError::Options(format!("invalid value for --stop-timeout: {value}"))
+    })?;
+    if timeout < 0 {
+        return Err(ContainerError::Options(format!(
+            "invalid value for --stop-timeout: {value}"
+        )));
+    }
+    Ok(timeout)
+}
+
+/// Validates a `--stop-signal` value.
+///
+/// # Errors
+///
+/// Returns [`ContainerError::Options`] when the signal is empty or contains
+/// whitespace.
+pub fn parse_stop_signal(value: &str) -> Result<String, ContainerError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err(ContainerError::Options(format!(
+            "invalid value for --stop-signal: {value:?}"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
 
 /// Converts `key=value` list entries into a map: entries without `=` map to an
 /// empty value and later duplicates override earlier ones.

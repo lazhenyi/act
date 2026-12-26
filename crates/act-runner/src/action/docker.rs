@@ -1,6 +1,8 @@
 //! Docker action and `docker://` step execution.
 
 use super::*;
+use crate::container::{apply_container_options, container_options_restricted};
+use crate::context::Config;
 
 impl ActionStep {
     #[allow(clippy::too_many_arguments)]
@@ -221,7 +223,6 @@ impl ActionStep {
             &entrypoint,
             &env,
             force_pull,
-            true,
             logger,
             cancellation,
             timeout_minutes,
@@ -276,6 +277,24 @@ fn eval_docker_args(
     }
 }
 
+fn apply_step_container_options(
+    spec: &mut ContainerSpec,
+    config: &Config,
+    base_network_mode: &str,
+) -> Result<(), RunnerError> {
+    if config.container_options.is_empty() {
+        return Ok(());
+    }
+    let restrict = container_options_restricted(config)?;
+    apply_container_options(
+        spec,
+        &config.container_options,
+        restrict,
+        base_network_mode,
+        &config.container_cap_drop,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_step_container(
     rc: &mut RunContext,
@@ -286,7 +305,6 @@ async fn run_step_container(
     entrypoint: &[String],
     env: &BTreeMap<String, String>,
     force_pull: bool,
-    allow_options: bool,
     logger: &RunLogger,
     cancellation: &CancellationToken,
     timeout_minutes: Option<i64>,
@@ -333,12 +351,14 @@ async fn run_step_container(
     spec.env = env_list;
     spec.binds = binds;
     spec.mounts = mounts;
-    spec.network_mode = Some(network);
+    spec.network_mode = Some(network.clone());
     spec.privileged = rc.config.privileged;
     spec.userns_mode = (!rc.config.userns_mode.is_empty()).then(|| rc.config.userns_mode.clone());
     spec.cap_add = rc.config.container_cap_add.clone();
     spec.cap_drop = rc.config.container_cap_drop.clone();
-    let _ = allow_options;
+    if !rc.config.dryrun {
+        apply_step_container_options(&mut spec, &rc.config, &network)?;
+    }
     let runtime = rc.container_runtime.clone();
     log_pull(logger, image, &platform_text, &username, force_pull);
     if !rc.config.dryrun {
@@ -721,7 +741,6 @@ async fn run_guarded_docker_url(
         &entrypoint,
         env,
         rc.config.force_pull,
-        false,
         &logger,
         cancellation,
         timeout_minutes,
@@ -831,5 +850,115 @@ async fn run_guarded_docker_url(
         Err(RunnerError::Message {
             message: errors.join("\n"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use act_container::Mount;
+
+    fn step_spec() -> ContainerSpec {
+        let mut spec =
+            ContainerSpec::new(ImageRef::new("act-docker-action-dockeraction:latest").unwrap());
+        spec.entrypoint = vec!["/entrypoint.sh".to_owned()];
+        spec.cmd = vec!["--flag".to_owned()];
+        spec.working_dir = Some("/workspace".to_owned());
+        spec.env = vec!["INPUT_GREETING=hi".to_owned(), "RUNNER_OS=Linux".to_owned()];
+        spec.binds = vec!["/host/act:/var/run/act".to_owned()];
+        spec.mounts = vec![Mount::Volume {
+            source: Some("act-toolcache".to_owned()),
+            target: "/opt/hostedtoolcache".to_owned(),
+            read_only: false,
+        }];
+        spec.network_mode = Some("container:act-job".to_owned());
+        spec
+    }
+
+    #[test]
+    fn step_container_spec_applies_full_container_options() {
+        let mut spec = step_spec();
+        let config = Config {
+            container_options: "--privileged --env OPTION_ENV=1 --label team=ops \
+                --memory 128m --read-only --pid host --ipc shareable \
+                --stop-signal SIGKILL --stop-timeout 15 --restart on-failure:2 \
+                --device /dev/null:/dev/null:r --security-opt no-new-privileges \
+                --volume /opt/host:/opt/volume \
+                --mount type=volume,source=act-data,target=/mnt/data \
+                --tmpfs /scratch:rw --hostname action-host --user 1000:1000"
+                .to_owned(),
+            container_options_policy: "allow".to_owned(),
+            ..Config::default()
+        };
+        apply_step_container_options(&mut spec, &config, "container:act-job").unwrap();
+
+        assert!(spec.privileged);
+        assert_eq!(spec.env.len(), 3);
+        assert!(spec.env.contains(&"INPUT_GREETING=hi".to_owned()));
+        assert!(spec.env.contains(&"OPTION_ENV=1".to_owned()));
+        assert_eq!(spec.labels.get("team").map(String::as_str), Some("ops"));
+        assert_eq!(spec.memory_bytes, Some(128 * 1024 * 1024));
+        assert!(spec.readonly_rootfs);
+        assert_eq!(spec.pid_mode.as_deref(), Some("host"));
+        assert_eq!(spec.ipc_mode.as_deref(), Some("shareable"));
+        assert_eq!(spec.stop_signal.as_deref(), Some("SIGKILL"));
+        assert_eq!(spec.stop_timeout, Some(15));
+        let policy = spec.restart_policy.as_ref().expect("restart policy");
+        assert_eq!(
+            policy.name,
+            act_container::types::RestartPolicyName::OnFailure
+        );
+        assert_eq!(policy.maximum_retry_count, Some(2));
+        assert_eq!(spec.devices.len(), 1);
+        assert_eq!(spec.security_opt, vec!["no-new-privileges"]);
+        assert_eq!(spec.hostname.as_deref(), Some("action-host"));
+        assert_eq!(spec.user.as_deref(), Some("1000:1000"));
+        assert_eq!(
+            spec.binds,
+            vec![
+                "/host/act:/var/run/act".to_owned(),
+                "/opt/host:/opt/volume".to_owned(),
+            ]
+        );
+        assert!(spec.mounts.iter().any(|mount| matches!(
+            mount,
+            Mount::Volume { source: Some(source), target, .. }
+                if source == "act-toolcache" && target == "/opt/hostedtoolcache"
+        )));
+        assert!(spec.mounts.iter().any(|mount| matches!(
+            mount,
+            Mount::Volume { source: Some(source), target, .. }
+                if source == "act-data" && target == "/mnt/data"
+        )));
+        assert!(spec.mounts.iter().any(|mount| matches!(
+            mount,
+            Mount::Tmpfs { target, options: Some(options) }
+                if target == "/scratch" && options == "rw"
+        )));
+        assert_eq!(spec.network_mode.as_deref(), Some("container:act-job"));
+        assert_eq!(spec.entrypoint, vec!["/entrypoint.sh".to_owned()]);
+        assert_eq!(spec.cmd, vec!["--flag".to_owned()]);
+        assert_eq!(spec.working_dir.as_deref(), Some("/workspace"));
+    }
+
+    #[test]
+    fn step_container_options_restricted_policy_rejects_host_options() {
+        let mut spec = step_spec();
+        let config = Config {
+            container_options: "--privileged --pid host --volume /etc:/host".to_owned(),
+            container_options_policy: "restrict".to_owned(),
+            ..Config::default()
+        };
+        let error = apply_step_container_options(&mut spec, &config, "container:act-job")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--container-options-policy=allow"),
+            "{error}"
+        );
+        assert!(error.contains("--privileged"), "{error}");
+        assert!(!spec.privileged);
+        assert_eq!(spec.pid_mode, None);
+        assert_eq!(spec.binds, vec!["/host/act:/var/run/act".to_owned()]);
     }
 }

@@ -16,8 +16,10 @@ use bollard::errors::Error as BollardError;
 use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, ContainerSummary, ContainerSummaryStateEnum,
-    EndpointSettings, HealthConfig, HealthStatusEnum, HostConfig, ImageInspect, MountType,
-    NetworkingConfig, PortBinding as BollardPortBinding, SystemVersion,
+    DeviceMapping as BollardDeviceMapping, DeviceRequest as BollardDeviceRequest, EndpointSettings,
+    HealthConfig, HealthStatusEnum, HostConfig, HostConfigCgroupnsModeEnum, HostConfigLogConfig,
+    ImageInspect, MountType, NetworkingConfig, PortBinding as BollardPortBinding,
+    RestartPolicy as BollardRestartPolicy, RestartPolicyNameEnum, SystemVersion,
 };
 use bollard::query_parameters::{
     BuildImageOptionsBuilder, CreateContainerOptions, CreateImageOptions,
@@ -37,7 +39,7 @@ use crate::types::{
     BuildImageRequest, ContainerId, ContainerInfo, ContainerSpec,
     ContainerSummary as DomainContainerSummary, DaemonInfo, ExecRequest, ExitCode, Health,
     HostInfo, ImageInfo, ImageRef, LogSinkRef, LogStream, LogsRequest, Mount, NetworkName,
-    Platform, PullImageRequest, RemoveContainerRequest, VolumeName,
+    Platform, PullImageRequest, RemoveContainerRequest, RestartPolicyName, VolumeName,
 };
 
 /// Docker API version pinned for compatibility with Docker 25+ and Podman 5.
@@ -362,6 +364,60 @@ fn build_container_body(spec: &ContainerSpec) -> ContainerCreateBody {
             });
     }
 
+    let devices: Vec<BollardDeviceMapping> = spec
+        .devices
+        .iter()
+        .map(|device| BollardDeviceMapping {
+            path_on_host: Some(device.path_on_host.clone()),
+            path_in_container: (!device.path_in_container.is_empty())
+                .then(|| device.path_in_container.clone()),
+            cgroup_permissions: (!device.cgroup_permissions.is_empty())
+                .then(|| device.cgroup_permissions.clone()),
+        })
+        .collect();
+    let device_requests: Vec<BollardDeviceRequest> = spec
+        .device_requests
+        .iter()
+        .map(|request| BollardDeviceRequest {
+            driver: (!request.driver.is_empty()).then(|| request.driver.clone()),
+            count: None,
+            device_ids: (!request.device_ids.is_empty()).then(|| request.device_ids.clone()),
+            capabilities: None,
+            options: None,
+        })
+        .collect();
+    let log_config = if spec.log_driver.is_some() || !spec.log_opts.is_empty() {
+        Some(HostConfigLogConfig {
+            typ: spec.log_driver.clone(),
+            config: (!spec.log_opts.is_empty()).then(|| {
+                spec.log_opts
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            }),
+        })
+    } else {
+        None
+    };
+    let storage_opt = (!spec.storage_opt.is_empty()).then(|| {
+        spec.storage_opt
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    });
+    let restart_policy = spec
+        .restart_policy
+        .as_ref()
+        .map(|policy| BollardRestartPolicy {
+            name: Some(match policy.name {
+                RestartPolicyName::No => RestartPolicyNameEnum::NO,
+                RestartPolicyName::OnFailure => RestartPolicyNameEnum::ON_FAILURE,
+                RestartPolicyName::Always => RestartPolicyNameEnum::ALWAYS,
+                RestartPolicyName::UnlessStopped => RestartPolicyNameEnum::UNLESS_STOPPED,
+            }),
+            maximum_retry_count: policy.maximum_retry_count,
+        });
+
     let host_config = HostConfig {
         cap_add: (!spec.cap_add.is_empty()).then(|| spec.cap_add.clone()),
         cap_drop: (!spec.cap_drop.is_empty()).then(|| spec.cap_drop.clone()),
@@ -371,6 +427,30 @@ fn build_container_body(spec: &ContainerSpec) -> ContainerCreateBody {
         privileged: spec.privileged.then_some(true),
         userns_mode: spec.userns_mode.clone(),
         port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
+        pid_mode: spec.pid_mode.clone(),
+        ipc_mode: spec.ipc_mode.clone(),
+        uts_mode: spec.uts_mode.clone(),
+        cgroupns_mode: spec.cgroupns_mode.as_deref().map(|mode| match mode {
+            "host" => HostConfigCgroupnsModeEnum::HOST,
+            "private" => HostConfigCgroupnsModeEnum::PRIVATE,
+            _ => HostConfigCgroupnsModeEnum::EMPTY,
+        }),
+        cgroup_parent: spec.cgroup_parent.clone(),
+        devices: (!devices.is_empty()).then_some(devices),
+        device_cgroup_rules: (!spec.device_cgroup_rules.is_empty())
+            .then(|| spec.device_cgroup_rules.clone()),
+        device_requests: (!device_requests.is_empty()).then_some(device_requests),
+        volumes_from: (!spec.volumes_from.is_empty()).then(|| spec.volumes_from.clone()),
+        security_opt: (!spec.security_opt.is_empty()).then(|| spec.security_opt.clone()),
+        masked_paths: spec.masked_paths.clone(),
+        readonly_paths: spec.readonly_paths.clone(),
+        storage_opt,
+        log_config,
+        memory: spec.memory_bytes,
+        nano_cpus: spec.nano_cpus,
+        readonly_rootfs: spec.readonly_rootfs.then_some(true),
+        init: spec.init.then_some(true),
+        restart_policy,
         ..Default::default()
     };
 
@@ -413,6 +493,9 @@ fn build_container_body(spec: &ContainerSpec) -> ContainerCreateBody {
         }),
         user: spec.user.clone(),
         hostname: spec.hostname.clone(),
+        domainname: spec.domainname.clone(),
+        stop_signal: spec.stop_signal.clone(),
+        stop_timeout: spec.stop_timeout,
         host_config: Some(host_config),
         networking_config,
         ..Default::default()
@@ -967,4 +1050,116 @@ fn container_state_string(state: ContainerSummaryStateEnum) -> String {
         ContainerSummaryStateEnum::STOPPED => "stopped",
     }
     .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::{DeviceMapping, DeviceRequest};
+    use crate::types::{RestartPolicyName, RestartPolicySpec};
+
+    #[test]
+    fn build_container_body_maps_all_supported_fields() {
+        let mut spec = ContainerSpec::new(ImageRef::new("alpine:3").unwrap());
+        spec.domainname = Some("example.com".into());
+        spec.pid_mode = Some("host".into());
+        spec.ipc_mode = Some("shareable".into());
+        spec.uts_mode = Some("host".into());
+        spec.cgroupns_mode = Some("host".into());
+        spec.cgroup_parent = Some("/act".into());
+        spec.devices = vec![DeviceMapping {
+            path_on_host: "/dev/null".into(),
+            path_in_container: "/dev/null".into(),
+            cgroup_permissions: "r".into(),
+        }];
+        spec.device_cgroup_rules = vec!["c 1:3 rwm".into()];
+        spec.device_requests = vec![DeviceRequest {
+            driver: "cdi".into(),
+            device_ids: vec!["vendor.com/class=name".into()],
+        }];
+        spec.volumes_from = vec!["data".into()];
+        spec.security_opt = vec!["no-new-privileges".into()];
+        spec.masked_paths = Some(vec!["/proc/kcore".into()]);
+        spec.readonly_paths = Some(vec!["/proc/sys".into()]);
+        spec.storage_opt = BTreeMap::from([("size".into(), "1G".into())]);
+        spec.log_driver = Some("json-file".into());
+        spec.log_opts = BTreeMap::from([("max-size".into(), "10m".into())]);
+        spec.memory_bytes = Some(512 * 1024 * 1024);
+        spec.nano_cpus = Some(1_500_000_000);
+        spec.readonly_rootfs = true;
+        spec.init = true;
+        spec.stop_signal = Some("SIGKILL".into());
+        spec.stop_timeout = Some(15);
+        spec.restart_policy = Some(RestartPolicySpec {
+            name: RestartPolicyName::OnFailure,
+            maximum_retry_count: Some(3),
+        });
+
+        let body = build_container_body(&spec);
+        assert_eq!(body.domainname.as_deref(), Some("example.com"));
+        assert_eq!(body.stop_signal.as_deref(), Some("SIGKILL"));
+        assert_eq!(body.stop_timeout, Some(15));
+        let host = body.host_config.expect("host config");
+        assert_eq!(host.pid_mode.as_deref(), Some("host"));
+        assert_eq!(host.ipc_mode.as_deref(), Some("shareable"));
+        assert_eq!(host.uts_mode.as_deref(), Some("host"));
+        assert_eq!(host.cgroupns_mode, Some(HostConfigCgroupnsModeEnum::HOST));
+        assert_eq!(host.cgroup_parent.as_deref(), Some("/act"));
+        let devices = host.devices.expect("devices");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].path_on_host.as_deref(), Some("/dev/null"));
+        assert_eq!(devices[0].path_in_container.as_deref(), Some("/dev/null"));
+        assert_eq!(devices[0].cgroup_permissions.as_deref(), Some("r"));
+        assert_eq!(host.device_cgroup_rules, Some(vec!["c 1:3 rwm".to_owned()]));
+        let requests = host.device_requests.expect("device requests");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].driver.as_deref(), Some("cdi"));
+        assert_eq!(
+            requests[0].device_ids,
+            Some(vec!["vendor.com/class=name".to_owned()])
+        );
+        assert_eq!(host.volumes_from, Some(vec!["data".to_owned()]));
+        assert_eq!(
+            host.security_opt,
+            Some(vec!["no-new-privileges".to_owned()])
+        );
+        assert_eq!(host.masked_paths, Some(vec!["/proc/kcore".to_owned()]));
+        assert_eq!(host.readonly_paths, Some(vec!["/proc/sys".to_owned()]));
+        let storage = host.storage_opt.expect("storage opt");
+        assert_eq!(storage.get("size").map(String::as_str), Some("1G"));
+        let log = host.log_config.expect("log config");
+        assert_eq!(log.typ.as_deref(), Some("json-file"));
+        assert_eq!(
+            log.config
+                .as_ref()
+                .and_then(|config| config.get("max-size"))
+                .map(String::as_str),
+            Some("10m")
+        );
+        assert_eq!(host.memory, Some(512 * 1024 * 1024));
+        assert_eq!(host.nano_cpus, Some(1_500_000_000));
+        assert_eq!(host.readonly_rootfs, Some(true));
+        assert_eq!(host.init, Some(true));
+        let restart = host.restart_policy.expect("restart policy");
+        assert_eq!(restart.name, Some(RestartPolicyNameEnum::ON_FAILURE));
+        assert_eq!(restart.maximum_retry_count, Some(3));
+    }
+
+    #[test]
+    fn build_container_body_omits_unset_optional_fields() {
+        let spec = ContainerSpec::new(ImageRef::new("alpine:3").unwrap());
+        let body = build_container_body(&spec);
+        let host = body.host_config.expect("host config");
+        assert!(host.devices.is_none());
+        assert!(host.device_requests.is_none());
+        assert!(host.device_cgroup_rules.is_none());
+        assert!(host.storage_opt.is_none());
+        assert!(host.log_config.is_none());
+        assert!(host.restart_policy.is_none());
+        assert!(host.readonly_rootfs.is_none());
+        assert!(host.init.is_none());
+        assert!(body.domainname.is_none());
+        assert!(body.stop_signal.is_none());
+        assert!(body.stop_timeout.is_none());
+    }
 }

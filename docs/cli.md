@@ -111,6 +111,19 @@ Notes:
 - `--container-options-policy` accepts `auto` (default), `restrict`, or `allow`,
   controlling whether workflow-supplied container options and host path volumes are
   restricted.
+- `--container-options` supports namespace and cgroup modes (`--pid`, `--ipc`,
+  `--uts`, `--userns`, `--cgroupns`, `--cgroup-parent`), devices and GPUs
+  (`--device`, `--device-cgroup-rule`, `--gpus`), `--volumes-from`,
+  `--security-opt`, `--storage-opt`, `--log-driver`/`--log-opt`, resource limits
+  (`--memory`/`-m`, `--cpus`), `--domainname`, `--read-only`, `--init`,
+  `--stop-signal`, `--stop-timeout`, and `--restart`
+  (`no`, `always`, `unless-stopped`, `on-failure[:max-retries]`). These options
+  also apply to Docker action and `docker://` step containers, merged with
+  required action binds, mounts, environment, and network mode and checked by
+  `--container-options-policy`.
+- `--env-file` and `--label-file` are accepted by `--container-options` (and
+  rejected by the restricted policy), but their host files are not read or
+  materialized into container environment variables or labels.
 - `--use-new-action-cache` selects the versioned `v2` action cache layout under
   the configured action cache root (`<root>/v2`). The default `false` keeps the
   legacy top-level bare-repository and extracted-action layout; the two layouts

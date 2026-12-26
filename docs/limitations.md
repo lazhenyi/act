@@ -5,16 +5,25 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
 
 ## Containers and workspaces
 
-- **Container options subset**: supported options include `--privileged`,
-  `--cap-add`/`--cap-drop`, `--userns`, `--network`, `-v`/`--volume`, `--mount`,
-  `--tmpfs`, `--entrypoint`, `-w`/`--working-dir`, `-u`/`--user`, `-h`/`--hostname`,
-  `-e`/`--env`, `-l`/`--label`, `-p`/`--publish`, `--expose`, and the
-  restricted-options policy, plus health-check overrides (`--health-*`,
-  `--no-healthcheck`). Unsupported options such as `--pid`, `--ipc`, `--uts`,
-  `--cgroupns`, `--cgroup-parent`, devices/GPU options, `--volumes-from`,
-  `--security-opt`, storage/log/memory/CPU limits, `--domainname`, `--read-only`,
-  and `--init` return an explicit unsupported-option error rather than being
-  silently dropped. Stop signals and restart policies are deferred.
+- **Container options**: supported options include `--privileged`,
+  `--cap-add`/`--cap-drop`, `--pid`, `--ipc`, `--uts`, `--userns`, `--cgroupns`,
+  `--cgroup-parent`, `--network`, `-v`/`--volume`, `--mount`, `--tmpfs`,
+  `--device`, `--device-cgroup-rule`, `--gpus`, `--volumes-from`,
+  `--security-opt`, `--storage-opt`, `--log-driver`/`--log-opt`,
+  `--memory`/`-m`, `--cpus`, `--entrypoint`, `-w`/`--working-dir`, `-u`/`--user`,
+  `-h`/`--hostname`, `--domainname`, `-e`/`--env`, `-l`/`--label`,
+  `-p`/`--publish`, `--expose`, `--read-only`, `--init`, `--stop-signal`,
+  `--stop-timeout`, `--restart`, health-check overrides (`--health-*`,
+  `--no-healthcheck`), and the restricted-options policy. `--container-options`
+  applies to job containers, service containers, and Docker action step
+  containers, preserving required action binds, mounts, environment, and network
+  mode while merging option overrides. Under the restricted policy
+  (`--container-options-policy=restrict`) risky options such as `--privileged`,
+  `--cap-add`, host namespaces, devices/GPUs, host binds, `--volumes-from`, and
+  isolation-weakening `--security-opt` values are still rejected.
+- **Container option file inputs**: `--env-file` and `--label-file` are parsed
+  (and rejected by the restricted policy), but their host files are not read or
+  materialized into container environment variables or labels.
 - **Container workspace default**: job containers use a named-volume workspace with
   no copy of the host workdir at job start. Use `--bind` to mount the host workdir
   directly, or run a checkout step that copies files into the workspace. Host
@@ -34,10 +43,14 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
   resolved. Unix sockets, Windows named pipes, and TCP/HTTP endpoints are supported.
   Dockerfile builds do not load registry auth from Docker config beyond explicit
   secret-based username/password auth.
-- **Networking**: host-network service/artifact reachability is verified; bridge
-  network end-to-end coverage is not present. Containers reach host services through
-  the configured bind address/outbound IP; no extra `host.containers.internal`
-  injection is added.
+- **Networking**: host-network artifact/cache service reachability is verified, and
+  bridge-network service alias reachability is verified end-to-end by the Podman
+  scenario D differential run (`crates/act-runner/tests/fixtures/container/run-e2e.sh`)
+  plus daemon-free fake-runtime coverage of dedicated network creation, service/job
+  attachment, aliases, and bind/mount wiring. Containers reach host services through
+  the configured bind address/outbound IP (the artifact server selects loopback for
+  Linux host-network jobs without services and the outbound address for bridge or
+  service-container jobs); no extra `host.containers.internal` injection is added.
 
 ## Actions and reusable workflows
 
@@ -50,7 +63,9 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
 - **Action edge cases**: pre-stage action errors abort main and propagate the
   original error; composite outputs/envs are recorded even when a child step fails;
   composite post child errors are logged while the job still fails. Docker action
-  steps do not apply `--container-options` beyond image/container-name handling.
+  step containers apply the configured `--container-options` under the
+  restricted-options policy while preserving required action binds, mounts,
+  environment, and network mode.
 - **Reusable workflows**: cycle detection on the active call chain and a nesting
   depth limit of 10 are enforced with explicit errors. `on.workflow_call.secrets`
   declarations are parsed and required secrets must be supplied (explicitly or via

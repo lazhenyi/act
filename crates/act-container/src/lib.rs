@@ -28,5 +28,5 @@ pub use types::{
     ContainerSpec, ContainerSummary, DaemonInfo, ExecRequest, ExitCode, FileEntry, Health,
     HealthCheckSpec, HostInfo, ImageInfo, ImageRef, LogSink, LogSinkRef, LogStream, LogsRequest,
     Mount, NetworkName, Platform, PortBinding, PullImageRequest, RegistryAuth,
-    RemoveContainerRequest, VolumeName, log_sink,
+    RemoveContainerRequest, RestartPolicyName, RestartPolicySpec, VolumeName, log_sink,
 };

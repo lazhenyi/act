@@ -53,7 +53,7 @@ mod services;
 #[cfg(test)]
 mod tests;
 
-use options::apply_container_options;
+pub(crate) use options::{apply_container_options, container_options_restricted};
 use paths::is_abs_host_path;
 use ports::expand_exposed_ports;
 use services::chown_if_non_root;

@@ -2,9 +2,10 @@
 # E2E differential runner for S10 container jobs (WSL Podman).
 #
 # Runs scenario A (platform image -P), scenario B (container + service with
-# network alias) and scenario C (default workspace vs --bind) with the
-# configured binaries, normalizes only durations and git warnings (keeping
-# line order), and diffs the normalized logs.
+# network alias), scenario C (default workspace vs --bind) and scenario D
+# (bridge network container job reaching a service over its network alias)
+# with the configured binaries, normalizes only durations and git warnings
+# (keeping line order), and diffs the normalized logs.
 #
 # Usage:
 #   sh crates/act-runner/tests/fixtures/container/run-e2e.sh
@@ -32,6 +33,7 @@ GO_ORACLE="${ACT_GO_ORACLE:-$REPO_ROOT/.oracle/act-go-linux-amd64}"
 RUST_BIN="${ACT_RUST_BIN:-/home/act-verify/target-action/workspace/debug/act}"
 IMAGE="${ACT_IMAGE:-docker.io/library/alpine:3.20}"
 SERVICE_IMAGE="localhost/act-s10-service:latest"
+HTTPD_SERVICE_IMAGE="localhost/act-s10-httpd:latest"
 TMP=$(mktemp -d)
 WORK_CREATED="$SCRIPT_DIR/scenario-c/created.txt"
 
@@ -39,6 +41,7 @@ cleanup() {
   rm -f "$WORK_CREATED"
   podman rm -f act-s10-svcimg >/dev/null 2>&1 || true
   podman rmi -f "$SERVICE_IMAGE" >/dev/null 2>&1 || true
+  podman rmi -f "$HTTPD_SERVICE_IMAGE" >/dev/null 2>&1 || true
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -111,6 +114,13 @@ if [ ! -f "$WORK_CREATED" ] || [ "$(cat "$WORK_CREATED")" != "copied" ]; then
   exit 1
 fi
 rm -f "$WORK_CREATED"
+
+# --- Scenario D: bridge network job reaches service container via alias ---
+podman create --name act-s10-svcimg "$IMAGE" sleep 120 >/dev/null
+podman commit --change 'CMD ["sh","-c","mkdir -p /srv && printf bridge-alive > /srv/index.html && exec busybox httpd -f -p 8080 -h /srv"]' act-s10-svcimg "$HTTPD_SERVICE_IMAGE" >/dev/null 2>&1
+podman rm act-s10-svcimg >/dev/null
+run_pair scenario-d "$SCRIPT_DIR/scenario-d" push \
+  -P "ubuntu-latest=$IMAGE" --pull=false --network bridge
 
 # --- Residual resource check ---
 leftovers=""

@@ -115,18 +115,7 @@ fn check_workflow_container_volumes(
     job: Option<&Job>,
     evaluator: &ExpressionEvaluator,
 ) -> Result<(bool, bool), RunnerError> {
-    let restrict = match config.container_options_policy.as_str() {
-        "" | "auto" => config.container_daemon_socket == "-",
-        "restrict" => true,
-        "allow" => false,
-        other => {
-            return Err(RunnerError::Message {
-                message: format!(
-                    "unknown container options policy \"{other}\", expected auto, restrict or allow"
-                ),
-            });
-        }
-    };
+    let restrict = container_options_restricted(config)?;
     if !restrict {
         return Ok((false, false));
     }

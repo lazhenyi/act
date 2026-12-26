@@ -3,6 +3,8 @@
 //! Owns shell-style word splitting, raw option extraction, mount parsing,
 //! and materialization of [`HostConfigPatch`].
 
+use crate::types::RestartPolicySpec;
+
 use super::*;
 
 /// Splits an option string into words with POSIX shell quoting rules.
@@ -159,6 +161,9 @@ pub(super) struct RawContainerOptions {
     pub(super) no_healthcheck: bool,
     pub(super) readonly_rootfs: bool,
     pub(super) init: bool,
+    pub(super) stop_signal: Option<String>,
+    pub(super) stop_timeout: Option<String>,
+    pub(super) restart_policy: Option<String>,
 }
 
 /// Merged host configuration produced from `--container-options`.
@@ -250,6 +255,12 @@ pub struct HostConfigPatch {
     pub readonly_rootfs: bool,
     /// Run an init process.
     pub init: bool,
+    /// Signal sent to stop the container.
+    pub stop_signal: Option<String>,
+    /// Seconds to wait before killing the container.
+    pub stop_timeout: Option<i64>,
+    /// Container restart policy.
+    pub restart_policy: Option<RestartPolicySpec>,
 }
 
 impl HostConfigPatch {
@@ -376,6 +387,9 @@ fn parse_raw_container_options(options: &str) -> Result<RawContainerOptions, Con
             "--no-healthcheck" => raw.no_healthcheck = true,
             "--read-only" => raw.readonly_rootfs = true,
             "--init" => raw.init = true,
+            "--stop-signal" => raw.stop_signal = Some(take_value(inline_value, &words, &mut i)?),
+            "--stop-timeout" => raw.stop_timeout = Some(take_value(inline_value, &words, &mut i)?),
+            "--restart" => raw.restart_policy = Some(take_value(inline_value, &words, &mut i)?),
             "--cap-add" => raw.cap_add.push(take_value(inline_value, &words, &mut i)?),
             "--cap-drop" => raw.cap_drop.push(take_value(inline_value, &words, &mut i)?),
             "--pid" => raw.pid_mode = Some(take_value(inline_value, &words, &mut i)?),
@@ -542,8 +556,31 @@ fn materialize_options(
         no_healthcheck: raw.no_healthcheck,
         readonly_rootfs: raw.readonly_rootfs,
         init: raw.init,
+        stop_signal: raw
+            .stop_signal
+            .as_deref()
+            .map(parse_stop_signal)
+            .transpose()?,
+        stop_timeout: raw
+            .stop_timeout
+            .as_deref()
+            .map(parse_stop_timeout)
+            .transpose()?,
+        restart_policy: raw
+            .restart_policy
+            .as_deref()
+            .map(parse_restart_policy)
+            .transpose()?,
         ..HostConfigPatch::default()
     };
+
+    if let Some(mode) = &raw.cgroupns_mode
+        && !matches!(mode.as_str(), "" | "private" | "host")
+    {
+        return Err(ContainerError::Options(format!(
+            "invalid value for --cgroupns: {mode}"
+        )));
+    }
 
     for device in &raw.devices {
         if is_cdi_qualified_name(device) {

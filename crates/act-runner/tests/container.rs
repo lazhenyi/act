@@ -233,6 +233,10 @@ fn go_test_network_name_and_job_container_network_mode() {
         resolve_network_name("job", "act-x", false, "bridge"),
         ("bridge".to_owned(), false)
     );
+    assert_eq!(
+        resolve_network_name("job", "act-x", true, "bridge"),
+        ("act-x-job-network".to_owned(), true)
+    );
 
     let config = Config {
         container_network_mode: String::new(),
@@ -254,6 +258,45 @@ fn go_test_network_name_and_job_container_network_mode() {
     assert_eq!(
         job_container_network_mode(&config, false, "act-x-job-network"),
         "host".to_owned()
+    );
+    let config = Config {
+        container_network_mode: "bridge".to_owned(),
+        ..Config::default()
+    };
+    assert_eq!(
+        job_container_network_mode(&config, true, "act-x-job-network"),
+        "act-x-job-network".to_owned()
+    );
+    assert_eq!(
+        job_container_network_mode(&config, false, "act-x-job-network"),
+        "bridge".to_owned()
+    );
+}
+
+#[test]
+fn host_and_bridge_artifact_address_selection() {
+    let outbound = act_core::net::outbound_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    assert_eq!(
+        act_artifacts::listen_address("linux", "host", false, "", false),
+        "127.0.0.1"
+    );
+    assert_eq!(
+        act_artifacts::listen_address("linux", "", false, "", false),
+        "127.0.0.1"
+    );
+    assert_eq!(
+        act_artifacts::listen_address("linux", "bridge", false, "", false),
+        outbound
+    );
+    assert_eq!(
+        act_artifacts::listen_address("linux", "host", true, "", false),
+        outbound
+    );
+    assert_eq!(
+        act_artifacts::listen_address("linux", "bridge", false, "127.0.0.1", true),
+        "127.0.0.1"
     );
 }
 
@@ -972,6 +1015,91 @@ jobs:
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn fake_runtime_bridge_network_service_alias_and_mounts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let yaml = r#"
+name: wf
+on: push
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:3.20
+    services:
+      web:
+        image: localhost/act-s10-httpd:latest
+        env:
+          ROLE: web
+        volumes:
+          - "webdata:/srv"
+    steps:
+      - run: echo hi
+"#;
+    let mut plan = make_plan(yaml);
+    let fake = FakeRuntime::default();
+    let mut config = fake_config(dir.path());
+    config.container_network_mode = "bridge".to_owned();
+    let runner = Runner::new(config)
+        .expect("runner")
+        .with_container_runtime(Arc::new(fake.clone()));
+    let sink = Arc::new(RecordingSink::default());
+    runner
+        .run_plan(&mut plan, sink.clone())
+        .await
+        .expect("plan ok");
+
+    let state = lock_state(&fake.state);
+    assert_eq!(state.created_specs.len(), 2);
+    let service = &state.created_specs[0];
+    let job = &state.created_specs[1];
+    let job_name = job.name.as_ref().expect("job name").as_str().to_owned();
+    let network = service.network_mode.clone().expect("service network");
+    assert!(network.ends_with("-network"));
+    assert!(
+        network.starts_with(&format!("{job_name}-bridge-")),
+        "network={network}"
+    );
+    assert_ne!(network, "bridge");
+    assert_eq!(service.network_aliases, vec!["web".to_owned()]);
+    assert_eq!(service.image.as_str(), "localhost/act-s10-httpd:latest");
+    assert_eq!(service.env, vec!["ROLE=web".to_owned()]);
+    assert!(
+        service
+            .binds
+            .contains(&"/tmp/act-test-docker.sock:/var/run/docker.sock".to_owned())
+    );
+    assert!(service.mounts.iter().any(|mount| matches!(
+        mount,
+        act_container::Mount::Volume { source: Some(source), target, .. }
+            if source == "webdata" && target == "/srv"
+    )));
+
+    assert_eq!(job.network_mode.as_deref(), Some(network.as_str()));
+    assert_eq!(job.network_aliases, vec!["bridge".to_owned()]);
+    assert!(
+        job.binds
+            .contains(&"/tmp/act-test-docker.sock:/var/run/docker.sock".to_owned())
+    );
+    let workspace = job.working_dir.clone().expect("workspace");
+    assert!(job.mounts.iter().any(|mount| matches!(
+        mount,
+        act_container::Mount::Volume { source: Some(source), target, .. }
+            if source == &job_name && target == &workspace
+    )));
+    assert!(job.mounts.iter().any(|mount| matches!(
+        mount,
+        act_container::Mount::Volume { source: Some(source), target, .. }
+            if source == "act-toolcache" && target == "/opt/hostedtoolcache"
+    )));
+    assert_eq!(state.networks_created, vec![network.clone()]);
+    assert_eq!(
+        state.networks_removed,
+        vec![network.clone(), network.clone()]
+    );
+    assert!(state.removed_containers.len() >= 2);
 }
 
 #[tokio::test]

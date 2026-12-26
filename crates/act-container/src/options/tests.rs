@@ -1,5 +1,7 @@
 //! Unit tests for container option parsing and policy checks.
 
+use crate::types::{RestartPolicyName, RestartPolicySpec};
+
 use super::*;
 
 fn merge(
@@ -398,4 +400,147 @@ fn device_cgroup_rule_validation() {
     assert!(validate_device_cgroup_rule("a *:* rwm").is_ok());
     assert!(validate_device_cgroup_rule("x 8:1 rwm").is_err());
     assert!(validate_device_cgroup_rule("b 8 rwm").is_err());
+}
+
+#[test]
+fn namespace_and_cgroup_options_materialize() {
+    let host = merge(
+        "--pid host --ipc shareable --uts host --cgroupns private --cgroup-parent /act",
+        false,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(host.pid_mode.as_deref(), Some("host"));
+    assert_eq!(host.ipc_mode.as_deref(), Some("shareable"));
+    assert_eq!(host.uts_mode.as_deref(), Some("host"));
+    assert_eq!(host.cgroupns_mode.as_deref(), Some("private"));
+    assert_eq!(host.cgroup_parent.as_deref(), Some("/act"));
+    assert!(merge("--cgroupns bogus", false, &[]).is_err());
+}
+
+#[test]
+fn device_and_gpu_options_materialize() {
+    let host = merge(
+        "--device /dev/null:/dev/null:r --device vendor.com/class=name \
+         --device-cgroup-rule 'c 1:3 rwm' --gpus all",
+        false,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(host.devices.len(), 1);
+    assert_eq!(host.devices[0].path_on_host, "/dev/null");
+    assert_eq!(host.devices[0].path_in_container, "/dev/null");
+    assert_eq!(host.devices[0].cgroup_permissions, "r");
+    assert_eq!(host.device_cgroup_rules, vec!["c 1:3 rwm"]);
+    assert_eq!(host.device_requests.len(), 2);
+    assert_eq!(host.device_requests[0].driver, "cdi");
+    assert_eq!(
+        host.device_requests[0].device_ids,
+        vec!["vendor.com/class=name"]
+    );
+    assert_eq!(host.device_requests[1].driver, "");
+    assert_eq!(host.device_requests[1].device_ids, vec!["all"]);
+}
+
+#[test]
+fn volume_and_security_options_materialize() {
+    let host = merge(
+        "--volumes-from data --security-opt no-new-privileges \
+         --security-opt systempaths=unconfined",
+        false,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(host.volumes_from, vec!["data"]);
+    assert_eq!(host.security_opt, vec!["no-new-privileges"]);
+    assert_eq!(host.masked_paths, Some(Vec::new()));
+    assert_eq!(host.readonly_paths, Some(Vec::new()));
+}
+
+#[test]
+fn storage_logging_and_limit_options_materialize() {
+    let host = merge(
+        "--storage-opt size=1G --log-driver json-file --log-opt max-size=10m \
+         --memory 512m --cpus 1.5 --domainname example.com --read-only --init",
+        false,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(host.storage_opt.get("size").map(String::as_str), Some("1G"));
+    assert_eq!(host.log_driver.as_deref(), Some("json-file"));
+    assert_eq!(
+        host.log_opts.get("max-size").map(String::as_str),
+        Some("10m")
+    );
+    assert_eq!(host.memory_bytes, Some(512 * 1024 * 1024));
+    assert_eq!(host.nano_cpus, Some(1_500_000_000));
+    assert_eq!(host.domainname.as_deref(), Some("example.com"));
+    assert!(host.readonly_rootfs);
+    assert!(host.init);
+}
+
+#[test]
+fn stop_and_restart_options_materialize() {
+    let host = merge(
+        "--stop-signal SIGKILL --stop-timeout 15 --restart on-failure:3",
+        false,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(host.stop_signal.as_deref(), Some("SIGKILL"));
+    assert_eq!(host.stop_timeout, Some(15));
+    assert_eq!(
+        host.restart_policy,
+        Some(RestartPolicySpec {
+            name: RestartPolicyName::OnFailure,
+            maximum_retry_count: Some(3),
+        })
+    );
+
+    let cases = [
+        ("no", RestartPolicyName::No, None),
+        ("always", RestartPolicyName::Always, None),
+        ("unless-stopped", RestartPolicyName::UnlessStopped, None),
+        ("on-failure", RestartPolicyName::OnFailure, None),
+        ("on-failure:0", RestartPolicyName::OnFailure, Some(0)),
+    ];
+    for (value, name, retries) in cases {
+        let host = merge(&format!("--restart {value}"), false, &[]).unwrap();
+        assert_eq!(
+            host.restart_policy,
+            Some(RestartPolicySpec {
+                name,
+                maximum_retry_count: retries,
+            }),
+            "{value}"
+        );
+    }
+
+    for invalid in [
+        "--restart bogus",
+        "--restart on-failure:-1",
+        "--restart on-failure:abc",
+        "--restart always:2",
+        "--stop-timeout -1",
+        "--stop-timeout nope",
+        "--stop-signal 'SIG TERM'",
+    ] {
+        assert!(merge(invalid, false, &[]).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn restricted_policy_allows_stop_and_restart_options() {
+    for option in [
+        "--stop-signal SIGTERM",
+        "--stop-timeout 10",
+        "--restart on-failure:2",
+        "--read-only --init",
+        "--cgroupns private",
+        "--storage-opt size=1G",
+        "--log-driver json-file --log-opt max-size=10m",
+        "--domainname example.com",
+    ] {
+        merge(option, true, &[]).unwrap_or_else(|err| panic!("{option}: {err}"));
+    }
 }

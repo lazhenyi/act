@@ -1,0 +1,33 @@
+name: scenario-d
+on: push
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    container:
+      image: docker.io/library/alpine:3.20
+    services:
+      web:
+        image: localhost/act-s10-httpd:latest
+    steps:
+      - name: reach-service-over-bridge
+        run: |
+          if ! nslookup web >/dev/null 2>&1; then
+            echo "resolve-failed"
+            exit 1
+          fi
+          echo "resolved-web"
+          attempt=0
+          body=""
+          while [ "$attempt" -lt 20 ]; do
+            body=$(wget -T 2 -qO- http://web:8080/ 2>/dev/null || true)
+            if [ "$body" = "bridge-alive" ]; then
+              break
+            fi
+            attempt=$((attempt + 1))
+            sleep 1
+          done
+          if [ "$body" != "bridge-alive" ]; then
+            echo "reach-failed"
+            exit 1
+          fi
+          echo "reached-web"

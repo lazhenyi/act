@@ -2,61 +2,6 @@
 
 use super::*;
 
-fn options_unsupported(patch: &HostConfigPatch) -> Option<&'static str> {
-    if patch.pid_mode.is_some() {
-        return Some("--pid");
-    }
-    if patch.ipc_mode.is_some() {
-        return Some("--ipc");
-    }
-    if patch.uts_mode.is_some() {
-        return Some("--uts");
-    }
-    if patch.cgroupns_mode.is_some() {
-        return Some("--cgroupns");
-    }
-    if patch.cgroup_parent.is_some() {
-        return Some("--cgroup-parent");
-    }
-    if !patch.devices.is_empty() || !patch.device_cgroup_rules.is_empty() {
-        return Some("--device");
-    }
-    if !patch.device_requests.is_empty() {
-        return Some("--gpus");
-    }
-    if !patch.volumes_from.is_empty() {
-        return Some("--volumes-from");
-    }
-    if !patch.security_opt.is_empty()
-        || patch.masked_paths.is_some()
-        || patch.readonly_paths.is_some()
-    {
-        return Some("--security-opt");
-    }
-    if !patch.storage_opt.is_empty() {
-        return Some("--storage-opt");
-    }
-    if patch.log_driver.is_some() || !patch.log_opts.is_empty() {
-        return Some("--log-driver/--log-opt");
-    }
-    if patch.memory_bytes.is_some() {
-        return Some("--memory");
-    }
-    if patch.nano_cpus.is_some() {
-        return Some("--cpus");
-    }
-    if patch.domainname.is_some() {
-        return Some("--domainname");
-    }
-    if patch.readonly_rootfs {
-        return Some("--read-only");
-    }
-    if patch.init {
-        return Some("--init");
-    }
-    None
-}
-
 fn convert_options_mounts(mounts: &[OptionMountSpec]) -> Result<Vec<Mount>, RunnerError> {
     let mut out = Vec::new();
     for mount in mounts {
@@ -98,7 +43,34 @@ fn convert_options_mounts(mounts: &[OptionMountSpec]) -> Result<Vec<Mount>, Runn
     Ok(out)
 }
 
-pub(super) fn apply_container_options(
+/// Resolves whether workflow-supplied container options are restricted.
+///
+/// # Errors
+///
+/// Returns [`RunnerError::Message`] for an unknown policy value.
+pub(crate) fn container_options_restricted(config: &Config) -> Result<bool, RunnerError> {
+    match config.container_options_policy.as_str() {
+        "" | "auto" => Ok(config.container_daemon_socket == "-"),
+        "restrict" => Ok(true),
+        "allow" => Ok(false),
+        other => Err(RunnerError::Message {
+            message: format!(
+                "unknown container options policy \"{other}\", expected auto, restrict or allow"
+            ),
+        }),
+    }
+}
+
+/// Applies parsed `--container-options` to a container spec.
+///
+/// Existing base binds and mounts are preserved, option-provided environment
+/// and labels are additive, and explicit option values override base scalar
+/// fields.
+///
+/// # Errors
+///
+/// Propagates option parsing, restricted-policy, and invalid-value errors.
+pub(crate) fn apply_container_options(
     spec: &mut ContainerSpec,
     options: &str,
     restrict: bool,
@@ -117,13 +89,6 @@ pub(super) fn apply_container_options(
         operator_cap_drop,
         server_os: "linux",
     })?;
-    if let Some(feature) = options_unsupported(&patch) {
-        return Err(RunnerError::Message {
-            message: format!(
-                "container options {options:?} use {feature}, which is not supported for job containers yet"
-            ),
-        });
-    }
     if patch.privileged {
         spec.privileged = true;
     }
@@ -160,6 +125,78 @@ pub(super) fn apply_container_options(
     }
     if let Some(hostname) = &patch.hostname {
         spec.hostname = Some(hostname.clone());
+    }
+    if let Some(mode) = &patch.pid_mode {
+        spec.pid_mode = Some(mode.clone());
+    }
+    if let Some(mode) = &patch.ipc_mode {
+        spec.ipc_mode = Some(mode.clone());
+    }
+    if let Some(mode) = &patch.uts_mode {
+        spec.uts_mode = Some(mode.clone());
+    }
+    if let Some(mode) = &patch.cgroupns_mode {
+        spec.cgroupns_mode = Some(mode.clone());
+    }
+    if let Some(parent) = &patch.cgroup_parent {
+        spec.cgroup_parent = Some(parent.clone());
+    }
+    if !patch.devices.is_empty() {
+        spec.devices = patch.devices.clone();
+    }
+    if !patch.device_cgroup_rules.is_empty() {
+        spec.device_cgroup_rules = patch.device_cgroup_rules.clone();
+    }
+    if !patch.device_requests.is_empty() {
+        spec.device_requests = patch.device_requests.clone();
+    }
+    if !patch.volumes_from.is_empty() {
+        spec.volumes_from = patch.volumes_from.clone();
+    }
+    if !patch.security_opt.is_empty() {
+        spec.security_opt = patch.security_opt.clone();
+    }
+    if patch.masked_paths.is_some() {
+        spec.masked_paths = patch.masked_paths.clone();
+    }
+    if patch.readonly_paths.is_some() {
+        spec.readonly_paths = patch.readonly_paths.clone();
+    }
+    if !patch.storage_opt.is_empty() {
+        spec.storage_opt = patch.storage_opt.clone();
+    }
+    if let Some(driver) = &patch.log_driver {
+        spec.log_driver = Some(driver.clone());
+    }
+    if !patch.log_opts.is_empty() {
+        spec.log_opts = patch.log_opts.clone();
+    }
+    if let Some(memory) = patch.memory_bytes {
+        let memory = i64::try_from(memory).map_err(|_| RunnerError::Message {
+            message: format!("memory limit is too large: {memory}"),
+        })?;
+        spec.memory_bytes = Some(memory);
+    }
+    if let Some(cpus) = patch.nano_cpus {
+        spec.nano_cpus = Some(cpus);
+    }
+    if let Some(domainname) = &patch.domainname {
+        spec.domainname = Some(domainname.clone());
+    }
+    if patch.readonly_rootfs {
+        spec.readonly_rootfs = true;
+    }
+    if patch.init {
+        spec.init = true;
+    }
+    if let Some(signal) = &patch.stop_signal {
+        spec.stop_signal = Some(signal.clone());
+    }
+    if let Some(timeout) = patch.stop_timeout {
+        spec.stop_timeout = Some(timeout);
+    }
+    if let Some(policy) = &patch.restart_policy {
+        spec.restart_policy = Some(policy.clone());
     }
     spec.env.extend(patch.env.clone());
     for label in &patch.labels {

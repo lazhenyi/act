@@ -12,6 +12,7 @@ use std::sync::Arc;
 pub use tokio_util::sync::CancellationToken;
 
 use crate::error::ContainerError;
+use crate::options::{DeviceMapping, DeviceRequest};
 
 // --- identifiers and paths ---
 
@@ -391,6 +392,52 @@ pub struct ContainerSpec {
     pub user: Option<String>,
     /// Optional hostname override.
     pub hostname: Option<String>,
+    /// PID namespace mode (for example `host`, `private`, `container:<id>`).
+    pub pid_mode: Option<String>,
+    /// IPC namespace mode (for example `private`, `shareable`, `host`, `none`).
+    pub ipc_mode: Option<String>,
+    /// UTS namespace mode (for example `host`).
+    pub uts_mode: Option<String>,
+    /// cgroup namespace mode (`private`, `host`, or empty for the daemon default).
+    pub cgroupns_mode: Option<String>,
+    /// Parent cgroup for the container.
+    pub cgroup_parent: Option<String>,
+    /// Host device mappings.
+    pub devices: Vec<DeviceMapping>,
+    /// Device cgroup rules in `[acb] major:minor [rwm]` form.
+    pub device_cgroup_rules: Vec<String>,
+    /// Device requests for GPUs or CDI devices.
+    pub device_requests: Vec<DeviceRequest>,
+    /// Containers whose volumes are inherited.
+    pub volumes_from: Vec<String>,
+    /// SELinux, AppArmor, seccomp, and other security options.
+    pub security_opt: Vec<String>,
+    /// Paths masked inside the container.
+    pub masked_paths: Option<Vec<String>>,
+    /// Paths mounted read-only inside the container.
+    pub readonly_paths: Option<Vec<String>>,
+    /// Storage driver options.
+    pub storage_opt: BTreeMap<String, String>,
+    /// Optional logging driver name.
+    pub log_driver: Option<String>,
+    /// Logging driver options.
+    pub log_opts: BTreeMap<String, String>,
+    /// Memory limit in bytes.
+    pub memory_bytes: Option<i64>,
+    /// CPU limit in nano-CPUs.
+    pub nano_cpus: Option<i64>,
+    /// Container domain name.
+    pub domainname: Option<String>,
+    /// Mount the root filesystem read-only.
+    pub readonly_rootfs: bool,
+    /// Run an init process as PID 1.
+    pub init: bool,
+    /// Signal sent to stop the container.
+    pub stop_signal: Option<String>,
+    /// Seconds to wait before killing the container.
+    pub stop_timeout: Option<i64>,
+    /// Container restart policy.
+    pub restart_policy: Option<RestartPolicySpec>,
 }
 
 impl ContainerSpec {
@@ -419,8 +466,65 @@ impl ContainerSpec {
             tty: false,
             user: None,
             hostname: None,
+            pid_mode: None,
+            ipc_mode: None,
+            uts_mode: None,
+            cgroupns_mode: None,
+            cgroup_parent: None,
+            devices: Vec::new(),
+            device_cgroup_rules: Vec::new(),
+            device_requests: Vec::new(),
+            volumes_from: Vec::new(),
+            security_opt: Vec::new(),
+            masked_paths: None,
+            readonly_paths: None,
+            storage_opt: BTreeMap::new(),
+            log_driver: None,
+            log_opts: BTreeMap::new(),
+            memory_bytes: None,
+            nano_cpus: None,
+            domainname: None,
+            readonly_rootfs: false,
+            init: false,
+            stop_signal: None,
+            stop_timeout: None,
+            restart_policy: None,
         }
     }
+}
+
+/// Restart policy name accepted by the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartPolicyName {
+    /// Do not restart the container (`no`).
+    No,
+    /// Restart after a non-zero exit (`on-failure`).
+    OnFailure,
+    /// Always restart the container (`always`).
+    Always,
+    /// Restart unless the container was explicitly stopped (`unless-stopped`).
+    UnlessStopped,
+}
+
+impl RestartPolicyName {
+    /// Returns the Docker API spelling of the policy name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::OnFailure => "on-failure",
+            Self::Always => "always",
+            Self::UnlessStopped => "unless-stopped",
+        }
+    }
+}
+
+/// Container restart policy with an optional retry cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartPolicySpec {
+    /// Policy name.
+    pub name: RestartPolicyName,
+    /// Maximum retry count for `on-failure`.
+    pub maximum_retry_count: Option<i64>,
 }
 
 /// Health check overrides applied when creating a container.
