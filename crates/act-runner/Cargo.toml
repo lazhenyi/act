@@ -22,6 +22,8 @@ tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 async-trait.workspace = true
+# Local mock HTTP tests need gix to send Basic credentials over loopback HTTP.
+gix-transport = { version = "0.63", features = ["http-client-insecure-credentials"] }
 tar.workspace = true
 tempfile.workspace = true
 

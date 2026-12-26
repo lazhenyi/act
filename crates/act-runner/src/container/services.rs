@@ -652,6 +652,22 @@ pub async fn start_job_container(
         .unwrap_or_default();
     let has_job_container_image = !job_container_image.is_empty();
     let job_network = job_container_network_mode(config, has_job_container_image, &network_name);
+    logger.emit_with_extra(
+        act_core::logging::LogLevel::Debug,
+        format!("Starting job container with image '{image_text}'"),
+        std::collections::BTreeMap::from([
+            ("containerImage".to_owned(), serde_json::json!(image_text)),
+            (
+                "jobContainerImage".to_owned(),
+                serde_json::json!(has_job_container_image),
+            ),
+            (
+                "containerNetwork".to_owned(),
+                serde_json::json!(job_network),
+            ),
+            ("serviceCount".to_owned(), serde_json::json!(service_count)),
+        ]),
+    );
 
     let service_plans = build_service_plans(
         &job,

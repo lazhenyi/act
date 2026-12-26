@@ -64,6 +64,10 @@ pub struct Config {
     /// Token used when replacement fetches from github.com
     /// (`ReplaceGheActionTokenWithGithubCom`).
     pub replace_ghe_action_token_with_github_com: String,
+    /// Public GitHub base URL used when `ReplaceGheActionWithGithubCom`
+    /// redirects a remote action. Empty uses `https://github.com`; tests point
+    /// it at a local mock server so replacement fetches stay offline.
+    pub replace_ghe_action_github_com_url: String,
     /// Git remote name used for repository discovery.
     pub remote_name: String,
     /// Artifact server storage path; non-empty enables runtime URLs.
@@ -150,6 +154,9 @@ pub struct Config {
     /// Use cached action content without refetching when possible
     /// (`ActionOfflineMode`).
     pub action_offline_mode: bool,
+    /// Use the versioned (`v2`) action cache layout under the configured
+    /// action cache root (`UseNewActionCache`, `--use-new-action-cache`).
+    pub use_new_action_cache: bool,
     /// Rebuild local Dockerfile action images (`ForceRebuild`).
     pub force_rebuild: bool,
     /// Apply `.gitignore` rules when copying directories (`UseGitIgnore`).

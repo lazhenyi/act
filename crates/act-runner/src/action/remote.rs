@@ -48,6 +48,28 @@ pub(crate) fn logged_action_cache<'a>(rc: &RunContext, logger: &'a RunLogger) ->
             dirs,
         ))
     };
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        format!("Prepared action cache at {cache_root}"),
+        BTreeMap::from([
+            (
+                "actionCacheLayout".to_owned(),
+                serde_json::json!(if rc.config.use_new_action_cache {
+                    "v2"
+                } else {
+                    "legacy"
+                }),
+            ),
+            (
+                "actionOfflineMode".to_owned(),
+                serde_json::json!(rc.config.action_offline_mode),
+            ),
+            (
+                "localRepositoryCount".to_owned(),
+                serde_json::json!(rc.config.local_repositories.len()),
+            ),
+        ]),
+    );
     LoggedCache {
         base,
         offline,
@@ -106,6 +128,14 @@ impl ActionCache for LoggedCache<'_> {
                 if let Some(offline) = &self.offline
                     && let Some(sha) = offline.cached_sha(cache_dir, ref_)
                 {
+                    self.logger.emit_with_extra(
+                        LogLevel::Debug,
+                        format!("Reused cached ref {ref_} for {url} after offline fetch failure"),
+                        BTreeMap::from([
+                            ("cacheDir".to_owned(), serde_json::json!(cache_dir)),
+                            ("resolvedSha".to_owned(), serde_json::json!(sha)),
+                        ]),
+                    );
                     return Ok(sha);
                 }
                 Err(error)
@@ -160,23 +190,59 @@ impl ActionStep {
             remote.url = github.server_url.clone();
         }
         let mut fetch_token = github.token.clone();
+        let public_github_url = if rc
+            .config
+            .replace_ghe_action_github_com_url
+            .trim()
+            .is_empty()
+        {
+            "https://github.com".to_owned()
+        } else {
+            rc.config
+                .replace_ghe_action_github_com_url
+                .trim_end_matches('/')
+                .to_owned()
+        };
         // Matching GHE actions are fetched from github.com with the configured
         // token.
+        let mut replaced_ghe = false;
         for action in &rc.config.replace_ghe_action_with_github_com {
             if format!("{}/{}", remote.org, remote.repo).eq_ignore_ascii_case(action) {
-                remote.url = "https://github.com".to_owned();
+                remote.url = public_github_url.clone();
                 fetch_token = rc.config.replace_ghe_action_token_with_github_com.clone();
+                replaced_ghe = true;
             }
         }
         if remote.is_checkout()
             && is_local_checkout(&github, &self.step)
             && !rc.config.no_skip_checkout
         {
+            logger.emit_with_extra(
+                LogLevel::Debug,
+                format!(
+                    "Skipping remote fetch for local actions/checkout '{}'",
+                    self.step.uses
+                ),
+                BTreeMap::from([("noSkipCheckout".to_owned(), serde_json::json!(false))]),
+            );
             self.remote = Some(remote);
             return Ok(());
         }
         let cache_dir = format!("{}/{}", remote.org, remote.repo);
         let repo_url = format!("{}/{}", remote.url, cache_dir);
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            format!("Fetching remote action {repo_url} at ref {}", remote.ref_),
+            BTreeMap::from([
+                ("remoteUrl".to_owned(), serde_json::json!(repo_url)),
+                ("remoteRef".to_owned(), serde_json::json!(remote.ref_)),
+                ("replacedGhe".to_owned(), serde_json::json!(replaced_ghe)),
+                (
+                    "tokenProvided".to_owned(),
+                    serde_json::json!(!fetch_token.is_empty()),
+                ),
+            ]),
+        );
         let cache = self.cache(rc, logger);
         let sha = cache
             .fetch(&cache_dir, &repo_url, &remote.ref_, &fetch_token)

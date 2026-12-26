@@ -111,8 +111,10 @@ Notes:
 - `--container-options-policy` accepts `auto` (default), `restrict`, or `allow`,
   controlling whether workflow-supplied container options and host path volumes are
   restricted.
-- `--use-new-action-cache` is parsed for command-line compatibility but has no
-  observable effect; the cache always uses the current layout.
+- `--use-new-action-cache` selects the versioned `v2` action cache layout under
+  the configured action cache root (`<root>/v2`). The default `false` keeps the
+  legacy top-level bare-repository and extracted-action layout; the two layouts
+  are isolated from each other.
 - `--local-repository` maps `owner/repo@ref` (or full URL plus `@ref`) to a local
   folder for remote actions and reusable workflows.
 - When no `-P`/platform configuration exists, `act` surveys the local configuration

@@ -100,6 +100,53 @@ fn read_action_yml_and_yaml_and_dockerfile_and_trampoline() {
 }
 
 #[test]
+fn config_defaults_use_new_action_cache_false() {
+    assert!(!crate::context::Config::default().use_new_action_cache);
+}
+
+#[test]
+fn action_cache_root_default_layout_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let configured = dir.path().join("cache");
+    let rc = RunContext {
+        config: crate::context::Config {
+            action_cache_dir: configured.to_string_lossy().into_owned(),
+            ..crate::context::Config::default()
+        },
+        ..RunContext::default()
+    };
+    assert_eq!(action_cache_root(&rc), configured.to_string_lossy());
+}
+
+#[test]
+fn action_cache_root_new_layout_is_versioned_and_isolated() {
+    let dir = tempfile::tempdir().unwrap();
+    let configured = dir.path().join("cache");
+    let rc = RunContext {
+        config: crate::context::Config {
+            action_cache_dir: configured.to_string_lossy().into_owned(),
+            use_new_action_cache: true,
+            ..crate::context::Config::default()
+        },
+        ..RunContext::default()
+    };
+    let root = action_cache_root(&rc);
+    assert_eq!(root, configured.join("v2").to_string_lossy());
+
+    let cache_uses = "org/repo@main";
+    let legacy_action_dir = configured.join(safe_filename(cache_uses));
+    let new_action_dir = Path::new(&root).join(safe_filename(cache_uses));
+    assert_ne!(new_action_dir, legacy_action_dir);
+    assert!(new_action_dir.starts_with(&configured));
+
+    // Bare repository cache handles for the same cache key must not collide.
+    let legacy_cache = GoGitActionCache::new(configured.to_string_lossy().into_owned());
+    let new_cache = GoGitActionCache::new(root);
+    assert_ne!(legacy_cache.path, new_cache.path);
+    assert!(new_cache.path.ends_with("v2"));
+}
+
+#[test]
 fn input_env_keys_match_go_normalization() {
     assert_eq!(input_env_key("foo_bar"), "INPUT_FOO_BAR");
     assert_eq!(input_env_key("foo-bar"), "INPUT_FOO-BAR");

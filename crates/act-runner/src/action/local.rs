@@ -3,7 +3,11 @@
 use super::*;
 
 impl ActionStep {
-    pub(super) async fn prepare_local(&mut self, rc: &mut RunContext) -> Result<(), RunnerError> {
+    pub(super) async fn prepare_local(
+        &mut self,
+        rc: &mut RunContext,
+        logger: &RunLogger,
+    ) -> Result<(), RunnerError> {
         let action_dir =
             resolve_local_action_dir(&rc.config.workdir, &self.step.uses).map_err(|error| {
                 RunnerError::Message {
@@ -11,6 +15,17 @@ impl ActionStep {
                 }
             })?;
         self.action_dir = action_dir.to_string_lossy().into_owned();
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            format!(
+                "Resolved local action '{}' to {}",
+                self.step.uses, self.action_dir
+            ),
+            BTreeMap::from([
+                ("actionKind".to_owned(), serde_json::json!("local")),
+                ("actionDir".to_owned(), serde_json::json!(self.action_dir)),
+            ]),
+        );
 
         let workspace_root = rc.config.workdir.clone();
         let relative = os_safe_relative_path(&self.action_dir, &workspace_root);

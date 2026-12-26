@@ -2,7 +2,10 @@
 
 use super::*;
 
-pub(super) fn action_cache_root(rc: &RunContext) -> String {
+/// Subdirectory added to the action cache root by `--use-new-action-cache`.
+const NEW_ACTION_CACHE_SUBDIR: &str = "v2";
+
+fn action_cache_base(rc: &RunContext) -> String {
     if !rc.config.action_cache_dir.is_empty() {
         return rc.config.action_cache_dir.clone();
     }
@@ -25,6 +28,20 @@ pub(super) fn action_cache_root(rc: &RunContext) -> String {
     }
     std::env::temp_dir()
         .join("act")
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(super) fn action_cache_root(rc: &RunContext) -> String {
+    let base = action_cache_base(rc);
+    if !rc.config.use_new_action_cache {
+        return base;
+    }
+    // Keep the legacy layout as the default and isolate the alternate layout
+    // in a versioned subdirectory so the two never share bare repositories or
+    // extracted action directories.
+    Path::new(&base)
+        .join(NEW_ACTION_CACHE_SUBDIR)
         .to_string_lossy()
         .into_owned()
 }

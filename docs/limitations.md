@@ -41,10 +41,12 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
 
 ## Actions and reusable workflows
 
-- **Action cache layout**: only the current bare-repository cache layout is
-  implemented. `--use-new-action-cache` is accepted for CLI compatibility but has
-  no observable effect. `--local-repository` overrides work for remote actions and
-  remote reusable workflows, including offline-matched bypass of the parent cache.
+- **Action cache layout**: the default layout stores bare repositories and
+  extracted actions directly under the action cache root. Passing
+  `--use-new-action-cache` stores them under the isolated versioned `v2`
+  subdirectory (`<root>/v2`). `--local-repository` overrides work for remote
+  actions and remote reusable workflows, including offline-matched bypass of the
+  parent cache.
 - **Action edge cases**: pre-stage action errors abort main and propagate the
   original error; composite outputs/envs are recorded even when a child step fails;
   composite post child errors are logged while the job still fails. Docker action
@@ -61,7 +63,9 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
   `permissions` is composed into the effective job policy and suppresses
   `GITHUB_TOKEN` exposure when no capability remains. A local runner cannot mint
   a narrower remote token, so per-scope reductions are not enforced against the
-  token value itself.
+  token value itself; when a job declares narrowed scopes, `--verbose` emits a
+  structured debug event with the effective scope summary and states that the
+  opaque token cannot be narrowed per scope.
 
 ## Artifact and cache services
 
@@ -88,8 +92,10 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
 ## CLI, configuration, and logging
 
 - `--verbose` enables debug diagnostics for CLI, planner, socket, input, and matrix
-  handling, but the runner emits fewer internal debug events than an exhaustive
-  engine trace.
+  handling, plus structured runner debug events for job/step lifecycle, expression
+  context setup, environment selection, action resolution and cache decisions,
+  reusable-workflow resolution, and permission/token decisions. The runner still
+  does not emit an exhaustive engine trace.
 - `--bug-report` prints Rust package/version/target/profile metadata for build
   information. Docker connection errors are synthesized for missing Windows named
   pipes, nonexistent Unix sockets, and generic connect failures.
@@ -102,7 +108,9 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
   some baseline runs may exhibit unstable map iteration order for multi-workflow
   plans.
 - Replace-GHE action URL/token switches are wired into remote action preparation
-  but are not network-tested against a live server.
+  and covered by a deterministic local mock HTTP test (rewritten fetch URL and
+  replacement token, plus the unreplaced GHES instance path); they are not tested
+  against a live GitHub or GHES server.
 - `--watch` watches the current working directory (not `--directory`), polls every
   2 seconds, respects `.gitignore`, and exits 0 on the first cancellation signal.
 

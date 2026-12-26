@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use act_actions::ActionCache;
 use act_container::ContainerRuntime;
+use act_core::logging::LogLevel;
 use act_workflow::model::Run as ModelRun;
 use act_workflow::planner::WorkflowPlanner;
 use act_workflow::workflow::Workflow;
@@ -68,6 +69,25 @@ pub(crate) async fn execute_reusable_workflow(
     })?;
     let job_type = job.job_type().map_err(RunnerError::JobType)?;
     let uses = job.uses.clone();
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        format!("Executing reusable workflow '{uses}'"),
+        BTreeMap::from([
+            (
+                "reusableKind".to_owned(),
+                serde_json::json!(match &job_type {
+                    act_workflow::workflow::JobType::ReusableWorkflowLocal => "local",
+                    act_workflow::workflow::JobType::ReusableWorkflowRemote => "remote",
+                    act_workflow::workflow::JobType::Default
+                    | act_workflow::workflow::JobType::Invalid => "invalid",
+                }),
+            ),
+            (
+                "reusableDepth".to_owned(),
+                serde_json::json!(rc.reusable_sources.len()),
+            ),
+        ]),
+    );
     let (source_key, workflow) = match job_type {
         act_workflow::workflow::JobType::ReusableWorkflowLocal => {
             let relative = uses.strip_prefix("./").unwrap_or(&uses);
@@ -111,6 +131,11 @@ pub(crate) async fn execute_reusable_workflow(
         }
     };
 
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        format!("Resolved reusable workflow '{uses}' from {source_key}"),
+        BTreeMap::from([("reusableSource".to_owned(), serde_json::json!(source_key))]),
+    );
     validate_reusable_call(&rc, &workflow)?;
     let planner = WorkflowPlanner::new(vec![workflow]);
     let (mut callee_plan, planner_error) = planner.plan_event("workflow_call");
@@ -380,6 +405,15 @@ fn load_remote_reusable_workflow(
     let server_url = remote.url.as_deref().unwrap_or(&github.server_url);
     let repo_url = format!("{}/{}/{}", server_url, remote.org, remote.repo);
     let include_prefix = format!("{}/{}", remote.workflow_dir, remote.filename);
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        format!("Fetching remote reusable workflow from {repo_url}"),
+        BTreeMap::from([
+            ("remoteUrl".to_owned(), serde_json::json!(repo_url)),
+            ("remoteRef".to_owned(), serde_json::json!(remote.ref_)),
+            ("workflowPath".to_owned(), serde_json::json!(include_prefix)),
+        ]),
+    );
     let archive = {
         let cache = logged_action_cache(rc, logger);
         let sha = cache

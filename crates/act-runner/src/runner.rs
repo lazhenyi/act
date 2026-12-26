@@ -958,6 +958,26 @@ fn evaluate_concurrency(rc: &mut RunContext) -> Option<(String, bool)> {
     Some((group, cancel_in_progress))
 }
 
+fn access_label(access: crate::job_policy::Access) -> &'static str {
+    match access {
+        crate::job_policy::Access::None => "none",
+        crate::job_policy::Access::Read => "read",
+        crate::job_policy::Access::Write => "write",
+    }
+}
+
+fn permissions_summary(permissions: &crate::job_policy::PermissionSet) -> serde_json::Value {
+    let scopes: BTreeMap<String, &'static str> = permissions
+        .scopes
+        .iter()
+        .map(|(scope, access)| (scope.clone(), access_label(*access)))
+        .collect();
+    json!({
+        "all": access_label(permissions.all),
+        "scopes": scopes,
+    })
+}
+
 fn apply_job_policy(rc: &mut RunContext, logger: &RunLogger) {
     let workflow_permissions = rc
         .run
@@ -973,6 +993,17 @@ fn apply_job_policy(rc: &mut RunContext, logger: &RunLogger) {
     let token_allowed = permissions
         .as_ref()
         .is_none_or(crate::job_policy::PermissionSet::allows_any);
+    let narrowed_permissions = permissions
+        .as_ref()
+        .filter(|set| set.all == crate::job_policy::Access::None)
+        .map(|set| {
+            let scope_list = set
+                .scopes
+                .iter()
+                .map(|(scope, access)| format!("{scope}: {}", access_label(*access)))
+                .collect::<Vec<_>>();
+            (scope_list, permissions_summary(set))
+        });
     rc.config.permission_ceiling = permissions;
     if !token_allowed {
         rc.config.token.clear();
@@ -1022,6 +1053,54 @@ fn apply_job_policy(rc: &mut RunContext, logger: &RunLogger) {
             .secrets
             .insert("GITHUB_TOKEN".to_owned(), rc.config.token.clone());
     }
+    let token_exposed = token_allowed && !rc.config.token.is_empty();
+    if token_exposed {
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            "GITHUB_TOKEN is exposed to the job",
+            BTreeMap::from([
+                ("tokenExposed".to_owned(), json!(true)),
+                ("tokenSource".to_owned(), json!("github.token")),
+            ]),
+        );
+    } else if !token_allowed {
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            "GITHUB_TOKEN exposure suppressed because effective permissions allow no scopes",
+            BTreeMap::from([
+                ("tokenExposed".to_owned(), json!(false)),
+                ("tokenSuppressionReason".to_owned(), json!("permissions")),
+            ]),
+        );
+    } else {
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            "GITHUB_TOKEN is not exposed because no configured token is available",
+            BTreeMap::from([
+                ("tokenExposed".to_owned(), json!(false)),
+                ("tokenSuppressionReason".to_owned(), json!("no-token")),
+            ]),
+        );
+    }
+    if let Some((scope_list, summary)) = narrowed_permissions {
+        let message = if scope_list.is_empty() {
+            "Effective permissions declare no scopes; GITHUB_TOKEN exposure is suppressed and an opaque local token cannot be narrowed".to_owned()
+        } else {
+            format!(
+                "Effective permissions are limited to [{}]; a local runner cannot narrow an opaque token per scope",
+                scope_list.join(", ")
+            )
+        };
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            message,
+            BTreeMap::from([
+                ("effectivePermissions".to_owned(), summary),
+                ("tokenExposed".to_owned(), json!(token_exposed)),
+                ("tokenNarrowingEnforced".to_owned(), json!(false)),
+            ]),
+        );
+    }
 }
 
 async fn execute_job(
@@ -1041,12 +1120,28 @@ async fn execute_job(
     // policy has selected the job-scoped values.
     rc.expr_eval = None;
     rc.init_expression_evaluator();
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        "Initialized expression context for job",
+        BTreeMap::from([
+            ("secretCount".to_owned(), json!(rc.config.secrets.len())),
+            ("variableCount".to_owned(), json!(rc.config.vars.len())),
+        ]),
+    );
     let continue_on_error = rc
         .job()
         .and_then(|job| job.continue_on_error.clone())
         .map(|value| evaluate_raw_bool(&rc, &value, false))
         .unwrap_or(false);
     let timeout_minutes = job_timeout_minutes(&rc)?;
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        format!("Starting job '{}'", rc.job_name),
+        BTreeMap::from([
+            ("continueOnError".to_owned(), json!(continue_on_error)),
+            ("timeoutMinutes".to_owned(), json!(timeout_minutes)),
+        ]),
+    );
     let job_cancellation = cancellation.child_token();
     let timed_out = Arc::new(AtomicBool::new(false));
     let timer = timeout_minutes.map(|minutes| {
@@ -1094,7 +1189,23 @@ async fn execute_job(
     }
     if continue_on_error && execution.raw_result.as_deref() == Some("failure") {
         execution.result = Some("success".to_owned());
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            "Job continue-on-error converted failure to success",
+            BTreeMap::from([
+                ("rawResult".to_owned(), json!("failure")),
+                ("result".to_owned(), json!("success")),
+            ]),
+        );
     }
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        "Job execution finished",
+        BTreeMap::from([
+            ("result".to_owned(), json!(execution.result)),
+            ("rawResult".to_owned(), json!(execution.raw_result)),
+        ]),
+    );
     Ok(execution)
 }
 
@@ -1207,7 +1318,24 @@ async fn execute_job_inner(
     let setup_logger = logger.with_pseudo_step("--setup-job", "Set up job");
     setup_logger.info("\u{2b50} Run Set up job");
     rc.container_runtime = runtime.clone();
-    if rc.is_host_env() {
+    let host_environment = rc.is_host_env();
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        if host_environment {
+            "Selected host environment for job"
+        } else {
+            "Selected container environment for job"
+        },
+        BTreeMap::from([(
+            "environment".to_owned(),
+            json!(if host_environment {
+                "host"
+            } else {
+                "container"
+            }),
+        )]),
+    );
+    if host_environment {
         let host = HostEnvironment::create(&config.action_cache_dir, &config.workdir)?;
         host.prepare_job_files(event_json)?;
         let runner_values = host.runner_context();

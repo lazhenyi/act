@@ -558,6 +558,15 @@ pub async fn run_step(
         .map(|evaluator| evaluator.interpolate(&step.timeout_minutes))
         .unwrap_or_default();
     let timeout_minutes = parse_timeout_minutes(&timeout_text);
+    let mut start_extra = BTreeMap::from([("stepPhase".to_owned(), json!("start"))]);
+    if let Some(minutes) = timeout_minutes {
+        start_extra.insert("timeoutMinutes".to_owned(), json!(minutes));
+    }
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        format!("Starting step '{step_string}'"),
+        start_extra,
+    );
     let start_time = Instant::now();
 
     let exec_result = execute_step_body(
@@ -604,6 +613,20 @@ pub async fn run_step(
                 Ok(true) => {
                     logger.info("Failed but continue next step");
                     step_result.conclusion = StepStatus::Success;
+                    logger.emit_with_extra(
+                        LogLevel::Debug,
+                        "Step continue-on-error converted failure to success",
+                        BTreeMap::from([
+                            (
+                                "stepOutcome".to_owned(),
+                                json!(step_result.outcome.as_str()),
+                            ),
+                            (
+                                "stepConclusion".to_owned(),
+                                json!(step_result.conclusion.as_str()),
+                            ),
+                        ]),
+                    );
                 }
                 Ok(false) => {
                     step_result.conclusion = StepStatus::Failure;
@@ -628,6 +651,24 @@ pub async fn run_step(
             );
         }
     }
+    logger.emit_with_extra(
+        LogLevel::Debug,
+        format!("Step '{step_string}' finished"),
+        BTreeMap::from([
+            (
+                "stepOutcome".to_owned(),
+                json!(step_result.outcome.as_str()),
+            ),
+            (
+                "stepConclusion".to_owned(),
+                json!(step_result.conclusion.as_str()),
+            ),
+            (
+                "executionTime".to_owned(),
+                json!(execution_time.as_nanos() as i64),
+            ),
+        ]),
+    );
     write_step_result(rc, true, &step.id, &step_result);
 
     let mut errors: Vec<String> = final_error

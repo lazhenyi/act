@@ -399,9 +399,24 @@ mod tests {
         assert!(get_bool(&matches, "rebuild"));
         assert!(get_bool(&matches, "use-gitignore"));
         assert!(!get_bool(&matches, "reuse"));
+        assert!(!get_bool(&matches, "use-new-action-cache"));
         assert!(get_string(&matches, "job").as_deref() == Some(""));
         assert!(get_string_array(&matches, "platform").is_empty());
         assert!(get_string_array(&matches, "env").is_empty());
+    }
+
+    #[test]
+    fn use_new_action_cache_flag_parses_bare_and_false_forms() {
+        let cmd = build_command(&defaults());
+        let matches = cmd
+            .clone()
+            .try_get_matches_from(["act", "--use-new-action-cache"])
+            .expect("parse use-new-action-cache");
+        assert!(get_bool(&matches, "use-new-action-cache"));
+        let matches = cmd
+            .try_get_matches_from(["act", "--use-new-action-cache=false"])
+            .expect("parse use-new-action-cache=false");
+        assert!(!get_bool(&matches, "use-new-action-cache"));
     }
 
     #[test]

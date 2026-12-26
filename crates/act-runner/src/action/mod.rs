@@ -450,6 +450,16 @@ impl ActionStep {
             .map(|evaluator| evaluator.interpolate(&self.step.timeout_minutes))
             .unwrap_or_default();
         let timeout_minutes = parse_timeout_minutes(&timeout_text);
+        let mut start_extra =
+            BTreeMap::from([("stepPhase".to_owned(), serde_json::json!("start"))]);
+        if let Some(minutes) = timeout_minutes {
+            start_extra.insert("timeoutMinutes".to_owned(), serde_json::json!(minutes));
+        }
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            format!("Starting step '{step_string}'"),
+            start_extra,
+        );
         let start_time = Instant::now();
         let exec_result = self
             .execute_body(
@@ -501,6 +511,20 @@ impl ActionStep {
                     Ok(true) => {
                         logger.info("Failed but continue next step");
                         step_result.conclusion = StepStatus::Success;
+                        logger.emit_with_extra(
+                            LogLevel::Debug,
+                            "Step continue-on-error converted failure to success",
+                            BTreeMap::from([
+                                (
+                                    "stepOutcome".to_owned(),
+                                    serde_json::json!(step_result.outcome.as_str()),
+                                ),
+                                (
+                                    "stepConclusion".to_owned(),
+                                    serde_json::json!(step_result.conclusion.as_str()),
+                                ),
+                            ]),
+                        );
                     }
                     Ok(false) => {
                         step_result.conclusion = StepStatus::Failure;
@@ -528,6 +552,24 @@ impl ActionStep {
                 );
             }
         }
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            format!("Step '{step_string}' finished"),
+            BTreeMap::from([
+                (
+                    "stepOutcome".to_owned(),
+                    serde_json::json!(step_result.outcome.as_str()),
+                ),
+                (
+                    "stepConclusion".to_owned(),
+                    serde_json::json!(step_result.conclusion.as_str()),
+                ),
+                (
+                    "executionTime".to_owned(),
+                    serde_json::json!(execution_time.as_nanos() as i64),
+                ),
+            ]),
+        );
         write_step_result(rc, stage == StepStage::Main, &self.step.id, &step_result);
         let mut errors: Vec<String> = final_error
             .iter()
@@ -759,7 +801,7 @@ impl ActionStep {
                 if rc.config.dryrun {
                     return Ok(());
                 }
-                self.prepare_local(rc).await?;
+                self.prepare_local(rc, logger).await?;
             } else {
                 return Err(RunnerError::Message {
                     message: format!(
@@ -770,6 +812,32 @@ impl ActionStep {
             }
         }
         let action = self.action.clone().unwrap();
+        logger.emit_with_extra(
+            LogLevel::Debug,
+            format!(
+                "Resolved action '{}' using {}",
+                self.step.display_name(),
+                action.runs.using.as_str()
+            ),
+            BTreeMap::from([
+                (
+                    "actionKind".to_owned(),
+                    serde_json::json!(if self.kind == ActionKind::Local {
+                        "local"
+                    } else {
+                        "remote"
+                    }),
+                ),
+                (
+                    "actionUsing".to_owned(),
+                    serde_json::json!(action.runs.using.as_str()),
+                ),
+                (
+                    "actionRepository".to_owned(),
+                    serde_json::json!(self.action_repository),
+                ),
+            ]),
+        );
         let action_path = self
             .remote
             .as_ref()

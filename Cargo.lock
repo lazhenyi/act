@@ -133,6 +133,7 @@ dependencies = [
  "act-workflow",
  "async-trait",
  "gix",
+ "gix-transport",
  "regex",
  "serde_json",
  "tar",
