@@ -137,6 +137,12 @@ impl CacheStorage {
         self.store.presign_read()
     }
 
+    /// Reports whether upload chunks can be staged and composed directly in the
+    /// remote backend without local staging.
+    pub(crate) fn backend_mediated_upload(&self) -> bool {
+        self.store.backend_mediated_upload()
+    }
+
     /// Removes the committed blob and any staged chunks for `id`.
     pub(crate) async fn remove(&self, id: u64) {
         let _ = self.store.delete(&blob_key(id)).await;
@@ -199,6 +205,49 @@ mod tests {
     #[cfg(not(windows))]
     fn symlink_dir(original: &Path, link: &Path) -> std::io::Result<()> {
         std::os::unix::fs::symlink(original, link)
+    }
+
+    #[tokio::test]
+    async fn presign_get_uses_blob_key_layout_and_prefix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut options = std::collections::BTreeMap::new();
+        for (key, value) in [
+            ("bucket", "demo"),
+            ("region", "us-east-1"),
+            ("endpoint", "http://127.0.0.1:9000"),
+            ("access_key_id", "access"),
+            ("secret_access_key", "secret"),
+        ] {
+            options.insert(key.to_owned(), value.to_owned());
+        }
+        let config = StorageConfig {
+            backend: crate::storage::StorageBackend::S3,
+            prefix: "act/cache".to_owned(),
+            mode: crate::storage::TransferMode::Direct,
+            options,
+        };
+        let storage = CacheStorage::new(dir.path().join("cache"), &config).expect("s3 storage");
+        assert!(storage.presign_read());
+        assert!(storage.backend_mediated_upload());
+        let url = storage
+            .presign_get(7, std::time::Duration::from_secs(600))
+            .await
+            .expect("presign")
+            .expect("presigned url");
+        assert!(url.contains("X-Amz-Signature"), "{url}");
+        assert!(url.contains("/demo/act/cache/07/7?"), "{url}");
+        assert!(url.contains("X-Amz-Expires=600"), "{url}");
+        let local =
+            CacheStorage::new(dir.path().join("local"), &StorageConfig::default()).expect("local");
+        assert!(!local.presign_read());
+        assert!(!local.backend_mediated_upload());
+        assert!(
+            local
+                .presign_get(7, std::time::Duration::from_secs(60))
+                .await
+                .expect("local presign")
+                .is_none()
+        );
     }
 
     #[tokio::test]

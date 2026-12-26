@@ -154,6 +154,19 @@ impl LogEvent {
             extra: BTreeMap::new(),
         }
     }
+
+    /// Returns a copy with one additional flattened structured field.
+    ///
+    /// Structured event kinds (for example `event=service_start`) are carried
+    /// as extra JSON fields so renderers can emit them without model changes.
+    pub fn with_extra(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> Self {
+        self.extra.insert(key.into(), value.into());
+        self
+    }
 }
 
 /// Consumer of structured log events.
@@ -251,6 +264,21 @@ mod tests {
         fn emit(&self, event: &LogEvent) {
             self.events.lock().expect("lock").push(event.clone());
         }
+    }
+
+    #[test]
+    fn with_extra_adds_structured_fields() {
+        let event = LogEvent::new(fixed_time(), LogLevel::Info, "service started")
+            .with_extra("event", "service_start")
+            .with_extra("service", "cache");
+        assert_eq!(
+            event.extra.get("event"),
+            Some(&serde_json::json!("service_start"))
+        );
+        assert_eq!(
+            event.extra.get("service"),
+            Some(&serde_json::json!("cache"))
+        );
     }
 
     #[test]

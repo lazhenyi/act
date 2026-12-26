@@ -19,7 +19,7 @@ use act_core::config::paths::{PlatformOs, user_home_dir};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
@@ -33,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 use crate::artifact::MAX_REQUEST_BODY;
 use crate::artifact::query::{parse_query, query_get};
 use crate::error::CacheError;
-use crate::storage::{StorageConfig, TransferMode, validate_transfer_mode};
+use crate::storage::{StorageConfig, StorageError, TransferMode, validate_transfer_mode};
 use storage::{CacheStorage, CommitError, blob_key_id, temp_key_id};
 
 /// Path prefix below the per-run URL token.
@@ -186,10 +186,7 @@ pub async fn start_cache_server(config: CacheServerConfig) -> Result<CacheServer
     validate_transfer_mode(
         "cache",
         &config.storage,
-        &[
-            ("cache downloads", storage.presign_read()),
-            ("cache chunk uploads", false),
-        ],
+        &cache_direct_routes(storage.presign_read(), storage.backend_mediated_upload()),
     )?;
     let outbound_ip = if config.outbound_ip.is_empty() {
         act_core::net::outbound_ip()
@@ -603,13 +600,58 @@ fn not_found_body() -> Response {
         .into_response()
 }
 
+/// Returns the cache routes that must be direct in strict transfer mode.
+///
+/// Downloads use presigned GET URLs. The v1 cache client uploads with PATCH
+/// chunks carrying `Content-Range`, which cannot target a presigned PUT, so
+/// uploads are satisfied by backend-mediated chunk staging: each chunk is
+/// written to the remote backend and composed there without local staging.
+fn cache_direct_routes(
+    presign_read: bool,
+    backend_mediated_upload: bool,
+) -> [(&'static str, bool); 2] {
+    [
+        ("cache downloads", presign_read),
+        (
+            "cache uploads (backend-mediated chunks)",
+            backend_mediated_upload,
+        ),
+    ]
+}
+
+/// Resolves the outcome of a direct presign attempt.
+///
+/// In strict direct mode a missing or failed presigned URL is an error rather
+/// than a silent gateway fallback; `auto` keeps the gateway fallback.
+fn resolve_direct_archive(
+    mode: TransferMode,
+    presigned: Result<Option<String>, StorageError>,
+) -> Result<Option<String>, String> {
+    match mode {
+        TransferMode::Gateway => Ok(None),
+        TransferMode::Auto => Ok(presigned.ok().flatten()),
+        TransferMode::Direct => match presigned {
+            Ok(Some(url)) => Ok(Some(url)),
+            Ok(None) => Err(
+                "cache direct mode: backend did not produce a presigned download URL".to_owned(),
+            ),
+            Err(error) => Err(format!(
+                "cache direct mode: presign download URL failed: {error}"
+            )),
+        },
+    }
+}
+
 fn build_router(state: Arc<CacheState>) -> Router {
     let base = format!("/{}{}", state.token, API_PATH);
     Router::new()
         .route(&format!("{base}/cache"), get(find))
         .route(&format!("{base}/caches"), post(reserve))
         .route(&format!("{base}/caches/{{id}}"), patch(upload).post(commit))
-        .route(&format!("{base}/artifacts/{{id}}"), get(get_artifact))
+        .route(
+            &format!("{base}/artifacts/{{id}}"),
+            get(get_artifact).head(get_artifact),
+        )
         .route(&format!("{base}/clean"), post(clean))
         .fallback(|| async {
             (
@@ -688,17 +730,29 @@ async fn find(State(state): State<Arc<CacheState>>, uri: Uri) -> Response {
     };
     match state.storage.exist(cache.id).await {
         Ok(true) => {
+            let gateway_url = state.gateway_artifact_url(cache.id);
             let archive_location = if state.direct_read() {
-                match state
+                let presigned = state
                     .storage
                     .presign_get(cache.id, Duration::from_secs(PRESIGN_EXPIRE_SECONDS))
-                    .await
-                {
+                    .await;
+                match resolve_direct_archive(state.storage_config.mode, presigned) {
                     Ok(Some(url)) => url,
-                    _ => state.gateway_artifact_url(cache.id),
+                    Ok(None) => gateway_url,
+                    Err(message) => {
+                        return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+                    }
                 }
+            } else if state.storage_config.mode == TransferMode::Direct {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "cache storage backend {:?} has no presigned direct download capability",
+                        state.storage_config.backend.as_str()
+                    ),
+                );
             } else {
-                state.gateway_artifact_url(cache.id)
+                gateway_url
             };
             json_body(
                 StatusCode::OK,
@@ -874,6 +928,7 @@ async fn commit(
 async fn get_artifact(
     State(state): State<Arc<CacheState>>,
     AxumPath(id_text): AxumPath<String>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let Ok(id) = id_text.parse::<u64>() else {
@@ -894,61 +949,194 @@ async fn get_artifact(
         Err(_) => return not_found_body(),
     };
     let len = metadata.len;
-    let mut status = StatusCode::OK;
-    let mut content_range = None;
-    let mut partial: Option<(u64, u64)> = None;
-    if let Some(range_header) = headers
-        .get(header::RANGE)
+    let etag = blob_etag(id, len, metadata.modified);
+    let last_modified = metadata.modified;
+    let last_modified_header = last_modified.and_then(|modified| {
+        header::HeaderValue::from_str(&httpdate::fmt_http_date(modified)).ok()
+    });
+
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok());
+    let not_modified = if let Some(inm) = if_none_match {
+        etag_matches(inm, &etag)
+    } else if let Some(value) = headers
+        .get(header::IF_MODIFIED_SINCE)
         .and_then(|value| value.to_str().ok())
-        && let Some(spec) = range_header.strip_prefix("bytes=")
-        && !spec.contains(',')
+        && let Some(modified) = last_modified
+        && let Ok(since) = httpdate::parse_http_date(value.trim())
+        && system_time_secs(modified) <= system_time_secs(since)
     {
-        match parse_byte_range(spec, len) {
-            Some((first, last)) => {
-                status = StatusCode::PARTIAL_CONTENT;
-                content_range = Some(format!("bytes {first}-{last}/{len}"));
-                partial = Some((first, last));
-            }
-            None => {
-                return (
+        true
+    } else {
+        false
+    };
+    if not_modified {
+        let mut response = Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response());
+        let response_headers = response.headers_mut();
+        response_headers.insert(header::ETAG, header_value(&etag));
+        response_headers.insert(
+            header::ACCEPT_RANGES,
+            header::HeaderValue::from_static("bytes"),
+        );
+        if let Some(modified) = last_modified_header {
+            response_headers.insert(header::LAST_MODIFIED, modified);
+        }
+        return response;
+    }
+
+    let is_head = method == Method::HEAD;
+    let range_header = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let range_allowed = range_header.is_some()
+        && headers
+            .get(header::IF_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .is_none_or(|value| if_range_matches(value, &etag, last_modified));
+    let mut ranges: Option<Vec<(u64, u64)>> = None;
+    if let Some(value) = range_header
+        && range_allowed
+    {
+        match parse_range_header(value, len) {
+            RangeSelection::Ignore => {}
+            RangeSelection::Unsatisfiable => {
+                let mut response = (
                     StatusCode::RANGE_NOT_SATISFIABLE,
                     [(header::CONTENT_RANGE, format!("bytes */{len}"))],
                 )
                     .into_response();
+                response.headers_mut().insert(
+                    header::ACCEPT_RANGES,
+                    header::HeaderValue::from_static("bytes"),
+                );
+                return response;
             }
+            RangeSelection::Ranges(parsed) => ranges = Some(parsed),
         }
     }
-    let body = if let Some((first, last)) = partial {
-        match state.storage.read_range(id, first, last).await {
-            Ok(Some(bytes)) => Body::from(bytes),
-            Ok(None) => return not_found_body(),
-            Err(error) => {
-                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+
+    let prefix = if len == 0 {
+        Bytes::new()
+    } else {
+        let end = (len - 1).min(511);
+        state
+            .storage
+            .read_range(id, 0, end)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+    let content_type = sniff_content_type(&prefix);
+
+    let (status, body, content_range, multipart_type, content_length) = if let Some(ranges) = ranges
+    {
+        if ranges.len() == 1 {
+            let (first, last) = ranges[0];
+            let body = if is_head {
+                Bytes::new()
+            } else {
+                match state.storage.read_range(id, first, last).await {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => return not_found_body(),
+                    Err(error) => {
+                        return error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            error.to_string(),
+                        );
+                    }
+                }
+            };
+            (
+                StatusCode::PARTIAL_CONTENT,
+                Body::from(body),
+                Some(format!("bytes {first}-{last}/{len}")),
+                None,
+                last - first + 1,
+            )
+        } else {
+            let boundary = format!("actcache-{id:x}-{len:x}");
+            let mut payload = Vec::new();
+            if !is_head {
+                for (first, last) in &ranges {
+                    let bytes = match state.storage.read_range(id, *first, *last).await {
+                        Ok(Some(bytes)) => bytes,
+                        Ok(None) => return not_found_body(),
+                        Err(error) => {
+                            return error_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                error.to_string(),
+                            );
+                        }
+                    };
+                    payload.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                    payload
+                        .extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
+                    payload.extend_from_slice(
+                        format!("Content-Range: bytes {first}-{last}/{len}\r\n\r\n").as_bytes(),
+                    );
+                    payload.extend_from_slice(&bytes);
+                    payload.extend_from_slice(b"\r\n");
+                }
+                payload.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
             }
+            let total = multipart_length(&ranges, content_type, &boundary, len);
+            (
+                StatusCode::PARTIAL_CONTENT,
+                Body::from(payload),
+                None,
+                Some(format!("multipart/byteranges; boundary={boundary}")),
+                total,
+            )
         }
+    } else if len == 0 {
+        (StatusCode::OK, Body::empty(), None, None, 0)
+    } else if is_head {
+        (StatusCode::OK, Body::empty(), None, None, len)
     } else {
         match state.storage.open_blob(id).await {
-            Ok(Some(blob)) => blob.into_body(),
+            Ok(Some(blob)) => (StatusCode::OK, blob.into_body(), None, None, len),
             Ok(None) => return not_found_body(),
             Err(error) => {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
             }
         }
     };
+
     let mut response = (status, body).into_response();
     let response_headers = response.headers_mut();
     response_headers.insert(
         header::ACCEPT_RANGES,
         header::HeaderValue::from_static("bytes"),
     );
-    response_headers.insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static("application/octet-stream"),
-    );
-    if let Some(modified) = metadata.modified
-        && let Ok(formatted) = header::HeaderValue::from_str(&httpdate::fmt_http_date(modified))
+    match multipart_type {
+        Some(value) => {
+            if let Ok(header_value) = header::HeaderValue::from_str(&value) {
+                response_headers.insert(header::CONTENT_TYPE, header_value);
+            }
+        }
+        None => {
+            response_headers.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static(content_type),
+            );
+        }
+    }
+    if let Ok(value) = header::HeaderValue::from_str(&content_length.to_string()) {
+        response_headers.insert(header::CONTENT_LENGTH, value);
+    }
+    response_headers.insert(header::ETAG, header_value(&etag));
+    if let Some(modified) = last_modified_header {
+        response_headers.insert(header::LAST_MODIFIED, modified);
+    }
+    if let Some(disposition) = content_disposition(id, content_type)
+        && let Ok(value) = header::HeaderValue::from_str(&disposition)
     {
-        response_headers.insert(header::LAST_MODIFIED, formatted);
+        response_headers.insert(header::CONTENT_DISPOSITION, value);
     }
     if let Some(range) = content_range
         && let Ok(value) = header::HeaderValue::from_str(&range)
@@ -956,6 +1144,180 @@ async fn get_artifact(
         response_headers.insert(header::CONTENT_RANGE, value);
     }
     response
+}
+
+fn header_value(value: &str) -> header::HeaderValue {
+    header::HeaderValue::from_str(value)
+        .unwrap_or_else(|_| header::HeaderValue::from_static("\"\""))
+}
+
+fn system_time_secs(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+fn blob_etag(id: u64, len: u64, modified: Option<SystemTime>) -> String {
+    let modified = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("\"{id:x}-{len:x}-{modified:x}\"")
+}
+
+fn normalize_etag(value: &str) -> &str {
+    let trimmed = value.trim();
+    trimmed.strip_prefix("W/").unwrap_or(trimmed).trim()
+}
+
+fn etag_matches(header: &str, etag: &str) -> bool {
+    let current = normalize_etag(etag);
+    header.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*" || normalize_etag(candidate) == current
+    })
+}
+
+fn etag_strong_matches(header: &str, etag: &str) -> bool {
+    let trimmed = header.trim();
+    !trimmed.starts_with("W/") && trimmed == etag.trim()
+}
+
+fn if_range_matches(value: &str, etag: &str, modified: Option<SystemTime>) -> bool {
+    let trimmed = value.trim();
+    if trimmed.starts_with('"') || trimmed.starts_with("W/") {
+        return etag_strong_matches(trimmed, etag);
+    }
+    if let Ok(date) = httpdate::parse_http_date(trimmed) {
+        return modified
+            .is_some_and(|modified| system_time_secs(modified) <= system_time_secs(date));
+    }
+    false
+}
+
+enum RangeSelection {
+    Ignore,
+    Unsatisfiable,
+    Ranges(Vec<(u64, u64)>),
+}
+
+fn parse_range_header(header: &str, len: u64) -> RangeSelection {
+    let Some(spec) = header.strip_prefix("bytes=") else {
+        return RangeSelection::Ignore;
+    };
+    let mut ranges = Vec::new();
+    for part in spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(range) = parse_byte_range(part, len) {
+            ranges.push(range);
+        }
+    }
+    if ranges.is_empty() {
+        RangeSelection::Unsatisfiable
+    } else {
+        RangeSelection::Ranges(ranges)
+    }
+}
+
+fn multipart_length(ranges: &[(u64, u64)], content_type: &str, boundary: &str, len: u64) -> u64 {
+    let mut total = 0u64;
+    for (first, last) in ranges {
+        let header = format!(
+            "--{boundary}\r\nContent-Type: {content_type}\r\nContent-Range: bytes {first}-{last}/{len}\r\n\r\n"
+        );
+        total += header.len() as u64 + (last - first + 1) + 2;
+    }
+    total += format!("--{boundary}--\r\n").len() as u64;
+    total
+}
+
+fn sniff_content_type(bytes: &[u8]) -> &'static str {
+    if bytes.is_empty() {
+        return "application/octet-stream";
+    }
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return "application/gzip";
+    }
+    if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+    {
+        return "application/zip";
+    }
+    if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        return "application/zstd";
+    }
+    if bytes.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
+        return "application/x-xz";
+    }
+    if bytes.starts_with(b"BZh") && bytes.len() >= 4 && (b'1'..=b'9').contains(&bytes[3]) {
+        return "application/x-bzip2";
+    }
+    if bytes.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+        return "application/x-7z-compressed";
+    }
+    if bytes.len() >= 262 && &bytes[257..262] == b"ustar" {
+        return "application/x-tar";
+    }
+    if bytes.starts_with(b"%PDF-") {
+        return "application/pdf";
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png";
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return "image/jpeg";
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
+    if is_text(bytes) {
+        let trimmed = trim_ascii_start(bytes);
+        if trimmed.starts_with(b"{") || trimmed.starts_with(b"[") {
+            return "application/json";
+        }
+        return "text/plain; charset=utf-8";
+    }
+    "application/octet-stream"
+}
+
+fn trim_ascii_start(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+fn is_text(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| {
+        !text
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t' | '\u{0c}'))
+    })
+}
+
+fn content_disposition(id: u64, content_type: &str) -> Option<String> {
+    let extension = match content_type.split(';').next().unwrap_or(content_type) {
+        "application/gzip" => "tar.gz",
+        "application/zip" => "zip",
+        "application/zstd" => "zst",
+        "application/x-xz" => "xz",
+        "application/x-bzip2" => "bz2",
+        "application/x-7z-compressed" => "7z",
+        "application/x-tar" => "tar",
+        "application/pdf" => "pdf",
+        "application/json" => "json",
+        "text/plain" => "txt",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        _ => return None,
+    };
+    Some(format!("attachment; filename=\"cache-{id}.{extension}\""))
 }
 
 fn parse_byte_range(spec: &str, len: u64) -> Option<(u64, u64)> {
@@ -1024,6 +1386,86 @@ mod tests {
                 Ok(())
             })
             .expect("insert");
+    }
+
+    #[test]
+    fn strict_direct_cache_routes_require_downloads_and_uploads() {
+        use crate::storage::StorageBackend;
+
+        let mut config = StorageConfig {
+            backend: StorageBackend::S3,
+            mode: TransferMode::Direct,
+            ..StorageConfig::default()
+        };
+        assert!(validate_transfer_mode("cache", &config, &cache_direct_routes(true, true)).is_ok());
+        let downloads = validate_transfer_mode("cache", &config, &cache_direct_routes(false, true))
+            .expect_err("downloads must be direct");
+        assert!(
+            downloads.to_string().contains("cache downloads"),
+            "{downloads}"
+        );
+        assert!(
+            downloads
+                .to_string()
+                .contains("--cache-server-storage-mode auto or gateway"),
+            "{downloads}"
+        );
+        let uploads = validate_transfer_mode("cache", &config, &cache_direct_routes(true, false))
+            .expect_err("uploads must be backend-mediated");
+        assert!(
+            uploads
+                .to_string()
+                .contains("cache uploads (backend-mediated chunks)"),
+            "{uploads}"
+        );
+
+        for mode in [TransferMode::Auto, TransferMode::Gateway] {
+            config.mode = mode;
+            assert!(
+                validate_transfer_mode("cache", &config, &cache_direct_routes(false, false))
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn direct_archive_presign_outcomes_are_explicit() {
+        assert_eq!(
+            resolve_direct_archive(
+                TransferMode::Direct,
+                Ok(Some("https://example.invalid/blob".to_owned()))
+            ),
+            Ok(Some("https://example.invalid/blob".to_owned()))
+        );
+        let missing = resolve_direct_archive(TransferMode::Direct, Ok(None))
+            .expect_err("missing URL must fail in strict direct mode");
+        assert!(missing.contains("presigned download URL"), "{missing}");
+        let failed = resolve_direct_archive(
+            TransferMode::Direct,
+            Err(StorageError::Remote("signing exploded".to_owned())),
+        )
+        .expect_err("presign error must fail in strict direct mode");
+        assert!(failed.contains("signing exploded"), "{failed}");
+
+        // Auto and gateway keep the gateway fallback behavior.
+        assert_eq!(
+            resolve_direct_archive(TransferMode::Auto, Ok(None)),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_direct_archive(
+                TransferMode::Auto,
+                Err(StorageError::Remote("signing exploded".to_owned()))
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_direct_archive(
+                TransferMode::Gateway,
+                Ok(Some("https://example.invalid/blob".to_owned()))
+            ),
+            Ok(None)
+        );
     }
 
     #[test]

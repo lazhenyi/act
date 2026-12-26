@@ -129,6 +129,18 @@ pub enum TransferMode {
     Gateway,
 }
 
+impl TransferMode {
+    /// Returns the lowercase mode name used in configuration and logs.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Direct => "direct",
+            Self::Gateway => "gateway",
+        }
+    }
+}
+
 impl FromStr for TransferMode {
     type Err = StorageError;
 
@@ -208,6 +220,7 @@ struct StoreInner {
     prefix: String,
     presign_read: bool,
     presign_write: bool,
+    backend_mediated_upload: bool,
 }
 
 enum StoreKind {
@@ -243,11 +256,18 @@ impl Store {
                 operator: build_operator(backend, &config.options)?,
             },
         };
-        let (presign_read, presign_write) = match &kind {
-            StoreKind::Local { .. } => (false, false),
+        let (presign_read, presign_write, backend_mediated_upload) = match &kind {
+            StoreKind::Local { .. } => (false, false, false),
             StoreKind::Remote { operator } => {
                 let capability = operator.info().capability();
-                (capability.presign_read(), capability.presign_write())
+                (
+                    capability.presign_read(),
+                    capability.presign_write(),
+                    capability.read()
+                        && capability.write()
+                        && capability.list()
+                        && capability.delete(),
+                )
             }
         };
         Ok(Self {
@@ -256,6 +276,7 @@ impl Store {
                 prefix,
                 presign_read,
                 presign_write,
+                backend_mediated_upload,
             }),
         })
     }
@@ -268,6 +289,12 @@ impl Store {
     /// Reports whether the built backend advertises presigned write URLs.
     pub(crate) fn presign_write(&self) -> bool {
         self.inner.presign_write
+    }
+
+    /// Reports whether the backend can stage upload chunks under its own keys
+    /// and compose them server-side (read, write, list, and delete).
+    pub(crate) fn backend_mediated_upload(&self) -> bool {
+        self.inner.backend_mediated_upload
     }
 
     fn full_key(&self, key: &str) -> String {
@@ -790,6 +817,7 @@ mod tests {
         };
         assert!(config.direct_read());
         let store = Store::new(&config, dir.path().to_path_buf()).expect("s3 store");
+        assert!(store.backend_mediated_upload());
         let read_url = store
             .presign_get("7/art/art.zip", Duration::from_secs(60))
             .await
@@ -808,6 +836,9 @@ mod tests {
             ..StorageConfig::default()
         };
         assert!(!webdav.direct_read());
+        let local =
+            Store::new(&StorageConfig::default(), dir.path().to_path_buf()).expect("local store");
+        assert!(!local.backend_mediated_upload());
     }
 
     #[tokio::test]

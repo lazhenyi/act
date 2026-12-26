@@ -86,24 +86,39 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
 ## Artifact and cache services
 
 - Cache metadata is stored as JSON (`metadata.json`, atomic rename). Cache download
-  responses stream as `application/octet-stream` and support single-range requests;
-  content sniffing, multipart ranges, and conditional requests are not replicated.
-  Artifact v4 JSON responses use compact JSON with identical parsed semantics.
+  responses support `ETag`/`Last-Modified` validators, `If-None-Match` and
+  `If-Modified-Since` conditional requests (304), `If-Range`, single and multipart
+  `Range` requests (`206` with `multipart/byteranges` or `416` for unsatisfiable
+  ranges), `HEAD`, and magic-byte content sniffing (gzip, zip, JSON, text, and other
+  common types, falling back to `application/octet-stream`). Artifact v4 JSON
+  responses use compact JSON with identical parsed semantics.
 - Signed URL `expires` fields use local-time formatting; the value is opaque and
   self-verifying, with the same expiry window.
-- Artifact/cache server startup and shutdown are not emitted as structured log
-  events. Dry runs start neither service.
+- Artifact/cache server startup and shutdown emit structured log events carrying
+  `event`, `action`, `service`, address/port/url, path/mode, and stop reason/error
+  fields. The cache URL in events omits the per-run URL token. Dry runs start
+  neither service and emit no lifecycle events.
 - The cache server injects its URL into jobs as `ACTIONS_CACHE_URL`; the artifact
   server binds loopback for Linux host-network jobs and the outbound address for
   other container networks unless explicitly configured.
 - Remote storage uses OpenDAL for S3-compatible stores, Aliyun OSS, Azure Blob,
   GCS, and WebDAV; NFS/SMB mounts use the `local` backend. Cache metadata stays
   local to the host (`metadata.json` plus a lock file) even when blobs live in a
-  remote bucket, so cache uploads are always relayed through the act gateway.
-  Strict `direct` mode is therefore rejected for cache storage. Artifact v4
-  uploads are direct only on Azure Blob, whose block-blob protocol matches the
-  client; S3/OSS/GCS downloads and artifact v4 downloads are direct via presigned
-  GET. WebDAV and local backends always relay through act.
+  remote bucket. Cache downloads are direct via presigned GET when the backend
+  supports presigning (S3/OSS/Azure Blob/GCS) and the mode is `auto` or `direct`;
+  local and WebDAV relay downloads through act. The v1 cache upload protocol
+  sends `PATCH` chunks with `Content-Range`, which cannot target a presigned
+  `PUT` URL, so cache uploads still reach the act endpoint. In `direct` mode
+  those chunks are backend-mediated: each `PATCH` chunk is staged directly in
+  the remote backend (no local blob staging), composed server-side on commit
+  (`read`/`write`/`list`/`delete` capabilities), and removed after commit. Strict
+  `direct` mode fails startup with a route-specific error when presigned
+  downloads or backend-mediated uploads are unavailable, and a failed presigned
+  download lookup is an error rather than a silent gateway fallback; `auto`
+  keeps the gateway fallback. Artifact v4 uploads are direct only on Azure Blob,
+  whose block-blob protocol matches the client; S3/OSS/GCS downloads and
+  artifact v4 downloads are direct via presigned GET. WebDAV and local backends
+  always relay through act.
 
 ## CLI, configuration, and logging
 

@@ -203,8 +203,9 @@ impl Runner {
         sink: Arc<dyn EventSink>,
         cancellation: CancellationToken,
     ) -> Result<(), RunnerError> {
-        let (services, cache_url) = crate::services::RunningServices::start(&self.config).await?;
         let logger = RunLogger::new(Some(sink));
+        let (services, cache_url) =
+            crate::services::RunningServices::start_with_logger(&self.config, &logger).await?;
         let result = if let Some(cache_url) = cache_url {
             let mut effective = self.clone();
             effective
@@ -212,12 +213,13 @@ impl Runner {
                 .env
                 .insert("ACTIONS_CACHE_URL".to_owned(), cache_url);
             effective
-                .run_plan_inner(plan, logger, cancellation, None)
+                .run_plan_inner(plan, logger.clone(), cancellation, None)
                 .await
         } else {
-            self.run_plan_inner(plan, logger, cancellation, None).await
+            self.run_plan_inner(plan, logger.clone(), cancellation, None)
+                .await
         };
-        services.shutdown().await;
+        services.shutdown_with_logger(&logger).await;
         result
     }
 

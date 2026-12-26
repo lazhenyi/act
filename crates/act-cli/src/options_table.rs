@@ -193,7 +193,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         short: None,
         kind: FlagKind::String,
         default: DefaultValue::Static("auto"),
-        description: "Cache transfer policy: auto signs direct download URLs when supported and relays uploads through act, direct requires every route to be direct, and gateway always relays through act.",
+        description: "Cache transfer policy: auto signs direct download URLs when supported and uses backend-mediated upload chunks through act, direct requires presigned downloads and remote backend-mediated uploads, and gateway always relays through act.",
     },
     OptionSpec {
         name: "cache-server-storage-prefix",

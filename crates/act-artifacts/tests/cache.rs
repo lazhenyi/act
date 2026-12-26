@@ -457,8 +457,293 @@ async fn range_download_matches_serve_content_basics() {
     server.close().await.expect("close");
 }
 
+async fn cache_download_path(addr: SocketAddr, api: &str, key: &str) -> String {
+    let response = request(
+        addr,
+        "GET",
+        &format!("{api}/cache?keys={key}&version={VERSION}"),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let location = response.json()["archiveLocation"]
+        .as_str()
+        .expect("archiveLocation")
+        .to_owned();
+    url_path(&location)
+}
+
 #[tokio::test]
-async fn direct_mode_is_rejected_for_cache_storage() {
+async fn download_conditional_headers_and_precedence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut server, addr, api) = start(&dir.path().join("cache")).await;
+    let content = b"conditional cache body";
+    upload_cache_normally(addr, &api, "conditional_key", content).await;
+    let path = cache_download_path(addr, &api, "conditional_key").await;
+
+    let response = request(addr, "GET", &path, &[], b"").await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, content);
+    assert_eq!(response.header("accept-ranges"), Some("bytes"));
+    assert_eq!(
+        response.header("content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert!(
+        response
+            .header("content-disposition")
+            .is_some_and(|value| value.starts_with("attachment; filename=\"cache-"))
+    );
+    assert_eq!(
+        response.header("content-length"),
+        Some(content.len().to_string().as_str())
+    );
+    let etag = response.header("etag").expect("etag").to_owned();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+    let last_modified = response
+        .header("last-modified")
+        .expect("last-modified")
+        .to_owned();
+
+    // If-None-Match matches strongly, weakly, or with `*`.
+    for candidate in [etag.as_str(), "*"] {
+        let response = request(addr, "GET", &path, &[("If-None-Match", candidate)], b"").await;
+        assert_eq!(response.status, 304, "candidate {candidate}");
+        assert!(response.body.is_empty());
+        assert_eq!(response.header("etag"), Some(etag.as_str()));
+        assert_eq!(
+            response.header("last-modified"),
+            Some(last_modified.as_str())
+        );
+    }
+    let weak = format!("W/{etag}");
+    let response = request(addr, "GET", &path, &[("If-None-Match", &weak)], b"").await;
+    assert_eq!(response.status, 304);
+
+    // If-None-Match takes precedence over If-Modified-Since.
+    let response = request(
+        addr,
+        "GET",
+        &path,
+        &[
+            ("If-None-Match", "\"different\""),
+            ("If-Modified-Since", &last_modified),
+        ],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, content);
+
+    // If-Modified-Since matches when the blob was not modified after it.
+    let response = request(
+        addr,
+        "GET",
+        &path,
+        &[("If-Modified-Since", &last_modified)],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 304);
+    assert!(response.body.is_empty());
+    let response = request(
+        addr,
+        "GET",
+        &path,
+        &[("If-Modified-Since", "Thu, 01 Jan 1970 00:00:00 GMT")],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, content);
+    server.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn download_if_range_and_multipart_ranges() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut server, addr, api) = start(&dir.path().join("cache")).await;
+    let content = b"0123456789";
+    upload_cache_normally(addr, &api, "multipart_range_key", content).await;
+    let path = cache_download_path(addr, &api, "multipart_range_key").await;
+
+    let full = request(addr, "GET", &path, &[], b"").await;
+    let etag = full.header("etag").expect("etag").to_owned();
+    let last_modified = full
+        .header("last-modified")
+        .expect("last-modified")
+        .to_owned();
+
+    // Multi-range response is multipart/byteranges with deterministic boundary.
+    let response = request(addr, "GET", &path, &[("Range", "bytes=0-1,4-5,9-9")], b"").await;
+    assert_eq!(response.status, 206);
+    let content_type = response.header("content-type").expect("content-type");
+    let boundary = content_type
+        .strip_prefix("multipart/byteranges; boundary=")
+        .expect("multipart content type");
+    assert!(!boundary.is_empty());
+    let expected = format!(
+        "--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Range: bytes 0-1/10\r\n\r\n01\r\n--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Range: bytes 4-5/10\r\n\r\n45\r\n--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Range: bytes 9-9/10\r\n\r\n9\r\n--{boundary}--\r\n"
+    );
+    assert_eq!(response.text(), expected);
+    assert!(response.header("content-range").is_none());
+    assert_eq!(
+        response.header("content-length"),
+        Some(expected.len().to_string().as_str())
+    );
+
+    // Suffix and open-ended ranges stay single-part 206.
+    let response = request(addr, "GET", &path, &[("Range", "bytes=-3")], b"").await;
+    assert_eq!(response.status, 206);
+    assert_eq!(response.header("content-range"), Some("bytes 7-9/10"));
+    assert_eq!(response.text(), "789");
+    let response = request(addr, "GET", &path, &[("Range", "bytes=7-")], b"").await;
+    assert_eq!(response.status, 206);
+    assert_eq!(response.header("content-range"), Some("bytes 7-9/10"));
+    assert_eq!(response.text(), "789");
+
+    // If-Range with a matching strong ETag or date serves the range.
+    let response = request(
+        addr,
+        "GET",
+        &path,
+        &[("Range", "bytes=2-3"), ("If-Range", &etag)],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 206);
+    assert_eq!(response.text(), "23");
+    let response = request(
+        addr,
+        "GET",
+        &path,
+        &[("Range", "bytes=2-3"), ("If-Range", &last_modified)],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 206);
+    assert_eq!(response.text(), "23");
+
+    // Mismatched or weak If-Range validators fall back to the full response.
+    for candidate in ["\"stale\"".to_owned(), format!("W/{etag}")] {
+        let response = request(
+            addr,
+            "GET",
+            &path,
+            &[("Range", "bytes=2-3"), ("If-Range", &candidate)],
+            b"",
+        )
+        .await;
+        assert_eq!(response.status, 200, "candidate {candidate}");
+        assert_eq!(response.body, content);
+        assert!(response.header("content-range").is_none());
+    }
+
+    // Unsatisfiable single and multi-range requests return 416.
+    for range in ["bytes=20-30", "bytes=20-21,30-31", "bytes=abc"] {
+        let response = request(addr, "GET", &path, &[("Range", range)], b"").await;
+        assert_eq!(response.status, 416, "range {range}");
+        assert_eq!(response.header("content-range"), Some("bytes */10"));
+    }
+    server.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn download_head_and_content_sniffing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut server, addr, api) = start(&dir.path().join("cache")).await;
+    let cases: [(&str, &[u8], &str, Option<&str>); 5] = [
+        (
+            "sniff_gzip",
+            &[0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02],
+            "application/gzip",
+            Some(".tar.gz"),
+        ),
+        (
+            "sniff_zip",
+            b"PK\x03\x04rest-of-zip",
+            "application/zip",
+            Some(".zip"),
+        ),
+        (
+            "sniff_json",
+            b"  {\"key\":true}",
+            "application/json",
+            Some(".json"),
+        ),
+        (
+            "sniff_text",
+            b"plain text line\n",
+            "text/plain; charset=utf-8",
+            Some(".txt"),
+        ),
+        (
+            "sniff_binary",
+            &[0x00, 0x01, 0x02, 0xff],
+            "application/octet-stream",
+            None,
+        ),
+    ];
+    for (key, content, expected_type, expected_suffix) in cases {
+        upload_cache_normally(addr, &api, key, content).await;
+        let path = cache_download_path(addr, &api, key).await;
+        let response = request(addr, "GET", &path, &[], b"").await;
+        assert_eq!(response.status, 200, "key {key}");
+        assert_eq!(
+            response.header("content-type"),
+            Some(expected_type),
+            "key {key}"
+        );
+        match expected_suffix {
+            Some(suffix) => {
+                let disposition = response
+                    .header("content-disposition")
+                    .unwrap_or_else(|| panic!("missing disposition for {key}"));
+                assert!(
+                    disposition.starts_with("attachment; filename=\"cache-"),
+                    "{disposition}"
+                );
+                assert!(
+                    disposition.trim_end_matches('"').ends_with(suffix),
+                    "{disposition}"
+                );
+            }
+            None => assert!(response.header("content-disposition").is_none(), "{key}"),
+        }
+        assert_eq!(response.body, content, "key {key}");
+
+        // HEAD mirrors GET headers without a body.
+        let head = request(addr, "HEAD", &path, &[], b"").await;
+        assert_eq!(head.status, 200, "key {key}");
+        assert!(head.body.is_empty(), "key {key}");
+        assert_eq!(head.header("content-type"), Some(expected_type));
+        assert_eq!(
+            head.header("content-length"),
+            Some(content.len().to_string().as_str())
+        );
+        assert_eq!(head.header("etag"), response.header("etag"), "key {key}");
+        assert_eq!(head.header("accept-ranges"), Some("bytes"));
+    }
+
+    // HEAD on a range request reports the range headers without a body.
+    let head = request(
+        addr,
+        "HEAD",
+        &cache_download_path(addr, &api, "sniff_text").await,
+        &[("Range", "bytes=0-4")],
+        b"",
+    )
+    .await;
+    assert_eq!(head.status, 206);
+    assert!(head.body.is_empty());
+    assert_eq!(head.header("content-range"), Some("bytes 0-4/16"));
+    assert_eq!(head.header("content-length"), Some("5"));
+    server.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn direct_mode_rejects_backends_without_presigned_downloads() {
     let dir = tempfile::tempdir().expect("tempdir");
     let error = start_cache_server(CacheServerConfig {
         dir: dir.path().to_path_buf(),
@@ -472,6 +757,61 @@ async fn direct_mode_is_rejected_for_cache_storage() {
         retention: Default::default(),
     })
     .await
-    .expect_err("direct mode must be rejected because cache uploads need the gateway");
+    .expect_err("local backend cannot presign cache downloads");
     assert!(matches!(error, CacheError::Storage(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("cache downloads"), "{message}");
+    assert!(
+        message.contains("--cache-server-storage-mode auto or gateway"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn direct_mode_starts_with_presigned_remote_backend() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut options = std::collections::BTreeMap::new();
+    for (key, value) in [
+        ("bucket", "demo"),
+        ("region", "us-east-1"),
+        ("endpoint", "http://127.0.0.1:1"),
+        ("access_key_id", "access"),
+        ("secret_access_key", "secret"),
+    ] {
+        options.insert(key.to_owned(), value.to_owned());
+    }
+    let mut server = start_cache_server(CacheServerConfig {
+        dir: dir.path().to_path_buf(),
+        custom_external_url: String::new(),
+        outbound_ip: "127.0.0.1".to_owned(),
+        port: 0,
+        storage: StorageConfig {
+            backend: act_artifacts::StorageBackend::S3,
+            prefix: "act/cache".to_owned(),
+            mode: TransferMode::Direct,
+            options,
+        },
+        retention: Default::default(),
+    })
+    .await
+    .expect("S3 backend supports presigned reads and backend-mediated uploads");
+    let addr = server.local_addr();
+    let token = server
+        .external_url()
+        .rsplit('/')
+        .next()
+        .expect("token")
+        .to_owned();
+    let api = format!("/{token}/_apis/artifactcache");
+    // Metadata lookup misses do not touch the backend.
+    let response = request(
+        addr,
+        "GET",
+        &format!("{api}/cache?keys=missing&version={VERSION}"),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(response.status, 204);
+    server.close().await.expect("close");
 }

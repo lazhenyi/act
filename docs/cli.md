@@ -144,7 +144,12 @@ Notes:
   committing them to the map.
 - `--*-storage-mode` chooses `auto` (default: presigned URL when both the backend
   and the GitHub client protocol support it, otherwise the act gateway), `direct`
-  (fail startup when any route needs the gateway), or `gateway` (always relay).
+  (fail startup with a route-specific error when an enabled route cannot be
+  direct), or `gateway` (always relay). Cache downloads require presigned GET;
+  cache uploads use the v1 `PATCH` chunk protocol, which cannot target a
+  presigned `PUT`, so strict direct cache uploads require a remote backend that
+  stages and composes chunks server-side (`read`/`write`/`list`/`delete`) while
+  the act gateway handles only metadata and chunk control requests.
 - `--*-storage-prefix` isolates objects under a key prefix.
 - Cache lifecycle defaults follow GitHub-style retention: `--cache-server-max-size`
   defaults to `10GiB` (LRU eviction; `0` disables the quota),
