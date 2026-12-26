@@ -70,9 +70,10 @@ Fixture-level evidence is in [fixture-status.md](fixture-status.md).
   depth limit of 10 are enforced with explicit errors. `on.workflow_call.secrets`
   declarations are parsed and required secrets must be supplied (explicitly or via
   `secrets: inherit`); declared inputs reject unknown keys, missing required
-  values, and boolean/number/string type mismatches. Nested result/output
-  propagation updates only the direct caller (intermediate reusable jobs do not
-  update the outer caller's result/outputs).
+  values, and boolean/number/string type mismatches. Result and output
+  propagation walks up every reusable-workflow call level, so intermediate
+  reusable jobs remap and forward callee results/outputs to the outermost
+  caller and its downstream jobs.
 - **Job-level fields**: `timeout-minutes` cancels the job and records failure;
   `continue-on-error` keeps the job's outward result green after a failure;
   `permissions` is composed into the effective job policy and suppresses

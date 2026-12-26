@@ -277,7 +277,7 @@ jobs:
       TOKEN: ${{ secrets.SOURCE_TOKEN }}
   check:
     needs: outer
-    if: ${{ always() }}
+    if: ${{ always() && needs.outer.result == 'success' && needs.outer.outputs.result == 'outer-value-suffix-alpha123' }}
     runs-on: ubuntu-latest
     steps:
       - if: false
@@ -326,7 +326,7 @@ jobs:
 "#;
 
 #[tokio::test]
-async fn nested_reusable_matches_go_caller_result_semantics() {
+async fn nested_reusable_propagates_result_and_outputs_through_levels() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write_workflow(root, ".github/workflows/middle.yml", MIDDLE_YAML);
@@ -343,16 +343,315 @@ async fn nested_reusable_matches_go_caller_result_semantics() {
         .expect("nested plan succeeds");
 
     let outer = job_by_id(&plan, "outer");
-    // Only default callee jobs propagate result and outputs to the caller;
-    // the intermediate reusable job does not update the outer caller.
-    assert_eq!(outer.result, "");
-    assert!(outer.outputs.is_empty());
+    assert_eq!(outer.result, "success");
+    assert_eq!(outer.outputs["result"], "outer-value-suffix-alpha123");
     assert_eq!(job_by_id(&plan, "check").result, "success");
     let succeeded = sink.job_names("Job succeeded");
     assert!(succeeded.iter().any(|job| job == "mid/inner/innerjob"));
     assert!(succeeded.iter().any(|job| job == "nested-caller/check"));
     assert!(!succeeded.iter().any(|job| job == "outer/middle/mid"));
     assert!(!succeeded.iter().any(|job| job == "nested-caller/outer"));
+}
+
+#[tokio::test]
+async fn nested_reusable_multiple_outputs_and_computed_outputs_propagate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_workflow(
+        root,
+        ".github/workflows/leaf.yml",
+        r#"
+name: multi-leaf
+on:
+  workflow_call:
+    inputs:
+      prefix:
+        required: true
+        type: string
+    outputs:
+      first:
+        value: ${{ jobs.work.outputs.first }}
+      second:
+        value: ${{ jobs.work.outputs.second }}
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    outputs:
+      first: ${{ inputs.prefix }}-leaf-first
+      second: ${{ inputs.prefix }}-leaf-second
+    steps:
+      - if: false
+        run: echo skip
+"#,
+    );
+    write_workflow(
+        root,
+        ".github/workflows/middle.yml",
+        r#"
+name: multi-middle
+on:
+  workflow_call:
+    inputs:
+      prefix:
+        required: true
+        type: string
+    outputs:
+      first:
+        value: ${{ jobs.mid.outputs.first }}
+      second:
+        value: ${{ jobs.mid.outputs.second }}
+      combined:
+        value: "${{ jobs.mid.outputs.first }}|${{ jobs.mid.outputs.second }}"
+jobs:
+  mid:
+    uses: ./.github/workflows/leaf.yml
+    with:
+      prefix: ${{ inputs.prefix }}
+"#,
+    );
+    let caller = r#"
+name: multi-caller
+on: push
+jobs:
+  outer:
+    uses: ./.github/workflows/middle.yml
+    with:
+      prefix: p
+  check:
+    needs: outer
+    if: ${{ always() && needs.outer.result == 'success' && needs.outer.outputs.first == 'p-leaf-first' && needs.outer.outputs.second == 'p-leaf-second' && needs.outer.outputs.combined == 'p-leaf-first|p-leaf-second' }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: false
+        run: echo skip
+"#;
+    write_workflow(root, ".github/workflows/caller.yml", caller);
+    let mut plan = make_plan(caller);
+    let sink = Arc::new(RecordingSink::default());
+    let runner = Runner::new(config_for(&root.to_string_lossy())).expect("runner");
+    runner
+        .run_plan(&mut plan, sink.clone())
+        .await
+        .expect("multi-output nested plan succeeds");
+    let outer = job_by_id(&plan, "outer");
+    assert_eq!(outer.result, "success");
+    assert_eq!(outer.outputs["first"], "p-leaf-first");
+    assert_eq!(outer.outputs["second"], "p-leaf-second");
+    assert_eq!(outer.outputs["combined"], "p-leaf-first|p-leaf-second");
+    assert_eq!(job_by_id(&plan, "check").result, "success");
+}
+
+#[tokio::test]
+async fn nested_reusable_matrix_outputs_propagate_to_outer_caller() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_workflow(
+        root,
+        ".github/workflows/leaf.yml",
+        r#"
+name: matrix-leaf
+on:
+  workflow_call:
+    inputs:
+      who:
+        required: true
+        type: string
+    outputs:
+      who:
+        value: ${{ jobs.work.outputs.who }}
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    outputs:
+      who: ${{ inputs.who }}-leaf
+    steps:
+      - if: false
+        run: echo skip
+"#,
+    );
+    write_workflow(
+        root,
+        ".github/workflows/middle.yml",
+        r#"
+name: matrix-middle
+on:
+  workflow_call:
+    outputs:
+      last:
+        value: ${{ jobs.mid.outputs.who }}
+jobs:
+  mid:
+    strategy:
+      max-parallel: 1
+      matrix:
+        who: [a, b]
+    uses: ./.github/workflows/leaf.yml
+    with:
+      who: ${{ matrix.who }}
+"#,
+    );
+    let caller = r#"
+name: matrix-caller
+on: push
+jobs:
+  outer:
+    uses: ./.github/workflows/middle.yml
+  check:
+    needs: outer
+    if: ${{ always() && needs.outer.result == 'success' && needs.outer.outputs.last == 'b-leaf' }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: false
+        run: echo skip
+"#;
+    write_workflow(root, ".github/workflows/caller.yml", caller);
+    let mut plan = make_plan(caller);
+    let sink = Arc::new(RecordingSink::default());
+    let runner = Runner::new(config_for(&root.to_string_lossy())).expect("runner");
+    runner
+        .run_plan(&mut plan, sink.clone())
+        .await
+        .expect("matrix nested plan succeeds");
+    let outer = job_by_id(&plan, "outer");
+    assert_eq!(outer.result, "success");
+    assert_eq!(outer.outputs["last"], "b-leaf");
+    assert_eq!(job_by_id(&plan, "check").result, "success");
+    let succeeded = sink.job_names("Job succeeded");
+    assert!(succeeded.iter().any(|job| job == "mid-1/matrix-leaf/work"));
+    assert!(succeeded.iter().any(|job| job == "mid-2/matrix-leaf/work"));
+}
+
+#[tokio::test]
+async fn nested_reusable_failure_and_skip_semantics() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_workflow(
+        root,
+        ".github/workflows/fail-leaf.yml",
+        r#"
+name: fail-leaf
+on: workflow_call
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./missing-action
+"#,
+    );
+    write_workflow(
+        root,
+        ".github/workflows/fail-middle.yml",
+        r#"
+name: fail-middle
+on: workflow_call
+jobs:
+  mid:
+    uses: ./.github/workflows/fail-leaf.yml
+"#,
+    );
+    let fail_caller = r#"
+name: fail-caller
+on: push
+jobs:
+  outer:
+    uses: ./.github/workflows/fail-middle.yml
+  next:
+    needs: outer
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo never
+"#;
+    write_workflow(root, ".github/workflows/fail-caller.yml", fail_caller);
+    let mut plan = make_plan(fail_caller);
+    let sink = Arc::new(RecordingSink::default());
+    let runner = Runner::new(config_for(&root.to_string_lossy())).expect("runner");
+    let error = runner
+        .run_plan(&mut plan, sink.clone())
+        .await
+        .expect_err("nested callee failure must propagate");
+    assert_eq!(error.to_string(), "Job 'work' failed");
+    assert!(
+        sink.job_names("Job failed")
+            .iter()
+            .any(|job| job == "mid/fail-leaf/work")
+    );
+    assert!(
+        !sink
+            .job_names("Run Set up job")
+            .iter()
+            .any(|job| job == "fail-caller/next")
+    );
+
+    let skip_root = tempfile::tempdir().expect("tempdir");
+    write_workflow(
+        skip_root.path(),
+        ".github/workflows/skip-leaf.yml",
+        r#"
+name: skip-leaf
+on: workflow_call
+jobs:
+  work:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo never
+"#,
+    );
+    write_workflow(
+        skip_root.path(),
+        ".github/workflows/skip-middle.yml",
+        r#"
+name: skip-middle
+on: workflow_call
+jobs:
+  mid:
+    uses: ./.github/workflows/skip-leaf.yml
+"#,
+    );
+    write_workflow(
+        skip_root.path(),
+        ".github/workflows/skip-middle-job.yml",
+        r#"
+name: skip-middle-job
+on: workflow_call
+jobs:
+  mid:
+    if: false
+    uses: ./.github/workflows/skip-leaf.yml
+"#,
+    );
+    let skip_caller = r#"
+name: skip-caller
+on: push
+jobs:
+  skipped_leaf:
+    uses: ./.github/workflows/skip-middle.yml
+  skipped_middle:
+    uses: ./.github/workflows/skip-middle-job.yml
+  after:
+    needs: [skipped_leaf, skipped_middle]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: false
+        run: echo skip
+"#;
+    let mut skip_plan = make_plan(skip_caller);
+    let skip_sink = Arc::new(RecordingSink::default());
+    let runner = Runner::new(config_for(&skip_root.path().to_string_lossy())).expect("runner");
+    runner
+        .run_plan(&mut skip_plan, skip_sink.clone())
+        .await
+        .expect("nested skip plan succeeds");
+    assert_eq!(job_by_id(&skip_plan, "skipped_leaf").result, "");
+    assert_eq!(job_by_id(&skip_plan, "skipped_middle").result, "");
+    assert_eq!(job_by_id(&skip_plan, "after").result, "success");
+    assert!(
+        !skip_sink
+            .job_names("Job succeeded")
+            .iter()
+            .any(|job| job.contains("skip-leaf"))
+    );
 }
 
 const FAIL_CALLER_YAML: &str = r#"

@@ -5,9 +5,10 @@
 //! plan `workflow_call`, and run the callee jobs with a `caller` context that
 //! exposes `with` inputs, secret mappings or `secrets: inherit`, caller
 //! display prefixes, and `on.workflow_call.outputs` remapping into the caller
-//! job's outputs. Active sources are tracked on the caller chain, rejecting
-//! cycles and excessive nesting with a clear error instead of overflowing the
-//! stack.
+//! job's outputs. Result and output propagation walks up every call level, so
+//! an outermost caller receives values remapped by intermediate reusable jobs.
+//! Active sources are tracked on the caller chain, rejecting cycles and
+//! excessive nesting with a clear error instead of overflowing the stack.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -177,12 +178,9 @@ pub(crate) async fn execute_reusable_workflow(
             let Some(job) = run.job() else {
                 continue;
             };
-            // Only default (non-reusable) callee jobs update the caller's
-            // result and outputs. A callee job that is itself reusable updates
-            // its own caller (the intermediate job), not the outer caller.
-            if !job.uses.is_empty() {
-                continue;
-            }
+            // Reusable callee jobs already had their result and outputs
+            // applied to this plan by their own nested run, so they propagate
+            // outward exactly like default jobs.
             if job.result == "success" || job.result == "failure" {
                 any_ran = true;
                 caller_result = Some(job.result.clone());

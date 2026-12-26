@@ -15,5 +15,6 @@ jobs:
       - name: check nested output
         run: |
           echo "nested result=${{ needs.outer.result }} output=${{ needs.outer.outputs.result }}"
-          test "${{ needs.outer.outputs.result }}" = ""
+          test "${{ needs.outer.result }}" = "success"
+          test "${{ needs.outer.outputs.result }}" = "outer-value-suffix-inner"
           echo "nested ok"
