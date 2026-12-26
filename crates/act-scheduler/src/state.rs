@@ -57,6 +57,8 @@ pub(crate) struct JobRecord {
     pub job_id: String,
     pub job_name: String,
     pub stage: usize,
+    /// Workflow job ids this job depends on, scoped to `workflow_file`.
+    pub needs: Vec<String>,
     pub workflow_file: String,
     pub workflow_source: String,
     pub labels: Vec<String>,
@@ -184,6 +186,8 @@ struct PersistedJob {
     job_id: String,
     job_name: String,
     stage: usize,
+    #[serde(default)]
+    needs: Vec<String>,
     workflow_file: String,
     labels: Vec<String>,
     state: JobState,
@@ -207,6 +211,36 @@ struct PersistedRun {
 struct PersistedState {
     next_run: u64,
     runs: Vec<PersistedRun>,
+}
+
+/// Immutable, already-sanitized persistence snapshot detached from live state.
+///
+/// Callers build it while holding the scheduler state lock, then release the
+/// lock before calling [`StateSnapshot::save`], so neither JSON serialization
+/// nor file I/O blocks request handling.
+#[derive(Debug, Clone)]
+pub(crate) struct StateSnapshot {
+    persisted: PersistedState,
+}
+
+impl StateSnapshot {
+    /// Writes the snapshot atomically to `state.json` under `state_dir`.
+    pub fn save(&self, state_dir: Option<&Path>) -> Result<(), String> {
+        let Some(dir) = state_dir else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("create {}: {error}", dir.display()))?;
+        let path = dir.join("state.json");
+        let temp = dir.join("state.json.tmp");
+        let contents = serde_json::to_string_pretty(&self.persisted)
+            .map_err(|error| format!("serialize state: {error}"))?;
+        std::fs::write(&temp, contents)
+            .map_err(|error| format!("write {}: {error}", temp.display()))?;
+        std::fs::rename(&temp, &path)
+            .map_err(|error| format!("rename {}: {error}", path.display()))?;
+        Ok(())
+    }
 }
 
 /// Result of accepting a log batch.
@@ -262,6 +296,7 @@ impl SchedulerState {
                     job_id: job.job_id,
                     job_name: job.job_name,
                     stage: job.stage,
+                    needs: job.needs,
                     workflow_file: job.workflow_file,
                     workflow_source: String::new(),
                     labels: job.labels,
@@ -296,51 +331,54 @@ impl SchedulerState {
         Ok(state)
     }
 
+    /// Builds a sanitized persistence snapshot without touching the filesystem.
+    pub fn snapshot(&self) -> StateSnapshot {
+        // Defense in depth: every persisted string is masked with the owning
+        // run's secrets, even if an in-memory record somehow holds a raw value.
+        StateSnapshot {
+            persisted: PersistedState {
+                next_run: self.next_run,
+                runs: self
+                    .runs
+                    .values()
+                    .map(|run| {
+                        let secrets = run_secret_values(&run.options);
+                        let mask = |value: &str| mask_secret(value, &secrets);
+                        PersistedRun {
+                            run_id: run.run_id.clone(),
+                            event_name: mask(&run.event_name),
+                            state: run.state,
+                            jobs: run
+                                .jobs
+                                .iter()
+                                .map(|job| PersistedJob {
+                                    job_key: job.job_key.clone(),
+                                    job_id: mask(&job.job_id),
+                                    job_name: mask(&job.job_name),
+                                    stage: job.stage,
+                                    needs: job.needs.iter().map(|need| mask(need)).collect(),
+                                    workflow_file: mask(&job.workflow_file),
+                                    labels: job.labels.iter().map(|label| mask(label)).collect(),
+                                    state: job.state,
+                                    attempt: job.attempt,
+                                    worker_id: job.worker_id.as_deref().map(mask),
+                                    outputs: mask_outputs(&job.outputs, &secrets),
+                                    message: job.message.as_deref().map(mask),
+                                })
+                                .collect(),
+                        }
+                    })
+                    .collect(),
+            },
+        }
+    }
+
     /// Writes a sanitized snapshot atomically.
+    // Callers on the request path snapshot under the lock and persist after
+    // releasing it; this convenience wrapper remains for tests and tooling.
+    #[allow(dead_code)]
     pub fn save(&self, state_dir: Option<&Path>) -> Result<(), String> {
-        let Some(dir) = state_dir else {
-            return Ok(());
-        };
-        std::fs::create_dir_all(dir)
-            .map_err(|error| format!("create {}: {error}", dir.display()))?;
-        let snapshot = PersistedState {
-            next_run: self.next_run,
-            runs: self
-                .runs
-                .values()
-                .map(|run| PersistedRun {
-                    run_id: run.run_id.clone(),
-                    event_name: run.event_name.clone(),
-                    state: run.state,
-                    jobs: run
-                        .jobs
-                        .iter()
-                        .map(|job| PersistedJob {
-                            job_key: job.job_key.clone(),
-                            job_id: job.job_id.clone(),
-                            job_name: job.job_name.clone(),
-                            stage: job.stage,
-                            workflow_file: job.workflow_file.clone(),
-                            labels: job.labels.clone(),
-                            state: job.state,
-                            attempt: job.attempt,
-                            worker_id: job.worker_id.clone(),
-                            outputs: job.outputs.clone(),
-                            message: job.message.clone(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-        };
-        let path = dir.join("state.json");
-        let temp = dir.join("state.json.tmp");
-        let contents = serde_json::to_string_pretty(&snapshot)
-            .map_err(|error| format!("serialize state: {error}"))?;
-        std::fs::write(&temp, contents)
-            .map_err(|error| format!("write {}: {error}", temp.display()))?;
-        std::fs::rename(&temp, &path)
-            .map_err(|error| format!("rename {}: {error}", path.display()))?;
-        Ok(())
+        self.snapshot().save(state_dir)
     }
 
     /// Registers or updates a worker and returns its token.
@@ -446,12 +484,7 @@ impl SchedulerState {
                 if job.state != JobState::Pending {
                     continue;
                 }
-                // Stage barrier: every job in an earlier stage must be terminal.
-                let earlier_pending = run
-                    .jobs
-                    .iter()
-                    .any(|other| other.stage < job.stage && !other.state.is_terminal());
-                if earlier_pending {
+                if !dependencies_terminal(run, job) {
                     continue;
                 }
                 if job.cloud_target.is_some() {
@@ -623,18 +656,7 @@ impl SchedulerState {
     ) -> Result<LogBatchOutcome, LeaseOpError> {
         let (run_id, job_key) = self.lease_target(worker_id, lease_id)?;
         let run = self.runs.get_mut(&run_id).ok_or(LeaseOpError::NotFound)?;
-        let secret_values: Vec<String> = run
-            .options
-            .secrets
-            .values()
-            .chain(
-                run.options
-                    .environment_secrets
-                    .values()
-                    .flat_map(BTreeMap::values),
-            )
-            .cloned()
-            .collect();
+        let secret_values = run_secret_values(&run.options);
         let job = run.job_mut(&job_key).ok_or(LeaseOpError::NotFound)?;
         let mut accepted = Vec::new();
         for mut record in records {
@@ -668,6 +690,7 @@ impl SchedulerState {
             .cloned()
             .ok_or(LeaseOpError::NotFound)?;
         let run = self.runs.get_mut(&run_id).ok_or(LeaseOpError::NotFound)?;
+        let secrets = run_secret_values(&run.options);
         let job = run.job_mut(&job_key).ok_or(LeaseOpError::NotFound)?;
         if job.worker_id.as_deref() != Some(worker_id) {
             return Err(LeaseOpError::Forbidden);
@@ -683,8 +706,11 @@ impl SchedulerState {
             JobResultKind::Skipped => JobState::Skipped,
             JobResultKind::Cancelled => JobState::Cancelled,
         };
-        job.outputs.clone_from(&completion.outputs);
-        job.message.clone_from(&completion.message);
+        job.outputs = mask_outputs(&completion.outputs, &secrets);
+        job.message = completion
+            .message
+            .as_deref()
+            .map(|message| mask_secret(message, &secrets));
         job.lease_id = None;
         job.lease_expires_unix_ms = 0;
         self.leases.remove(lease_id);
@@ -807,6 +833,7 @@ impl SchedulerState {
                 let raw_labels = run.job().map(|job| job.runs_on()).unwrap_or_default();
                 let base_name = run.name();
                 let mut job = run.job().map(|job| job.into_owned()).unwrap_or_default();
+                let needs = job.needs();
                 let raw_combos = match job.matrixes() {
                     Ok(combos) if !combos.is_empty() => combos,
                     _ => vec![BTreeMap::new()],
@@ -865,6 +892,7 @@ impl SchedulerState {
                         job_id: run.job_id.clone(),
                         job_name,
                         stage: stage_index,
+                        needs: needs.clone(),
                         workflow_file: workflow_file.clone(),
                         workflow_source: workflow_source.clone(),
                         labels,
@@ -897,8 +925,60 @@ impl SchedulerState {
     }
 }
 
+/// Returns whether every dependency of `job` is terminal.
+///
+/// Each entry in [`JobRecord::needs`] is a workflow job id scoped to the same
+/// workflow file. A depended-on workflow job may be expanded into several
+/// matrix jobs, so all matching jobs in the run must be terminal before
+/// dependents become ready. Jobs with no `needs` are ready immediately.
+pub(crate) fn dependencies_terminal(run: &RunRecord, job: &JobRecord) -> bool {
+    job.needs.iter().all(|need| {
+        run.jobs
+            .iter()
+            .filter(|other| other.workflow_file == job.workflow_file && other.job_id == *need)
+            .all(|other| other.state.is_terminal())
+    })
+}
+
+/// Collects every secret value that must be redacted for a run.
+fn run_secret_values(options: &RunOptions) -> Vec<String> {
+    let mut values: Vec<String> = options
+        .secrets
+        .values()
+        .chain(
+            options
+                .environment_secrets
+                .values()
+                .flat_map(BTreeMap::values),
+        )
+        .cloned()
+        .collect();
+    for extra in [
+        &options.token,
+        &options.replace_ghe_action_token_with_github_com,
+    ] {
+        if !extra.is_empty() {
+            values.push(extra.clone());
+        }
+    }
+    values
+}
+/// Masks secret occurrences in one string.
+fn mask_secret(value: &str, secrets: &[String]) -> String {
+    act_core::mask::mask_values(value, secrets, &[])
+}
+/// Masks secret occurrences in job output values, keeping keys intact.
+fn mask_outputs(
+    outputs: &BTreeMap<String, String>,
+    secrets: &[String],
+) -> BTreeMap<String, String> {
+    outputs
+        .iter()
+        .map(|(key, value)| (key.clone(), mask_secret(value, secrets)))
+        .collect()
+}
 fn mask_record(record: &mut LogRecord, secrets: &[String]) {
-    let mask = |value: &str| act_core::mask::mask_values(value, secrets, &[]);
+    let mask = |value: &str| mask_secret(value, secrets);
     record.message = mask(&record.message);
     record.job = record.job.as_deref().map(mask);
     record.job_id = record.job_id.as_deref().map(mask);
@@ -1227,5 +1307,394 @@ providers:
             loaded.run_status("1").expect("status").state,
             RunState::Failure
         );
+    }
+    #[test]
+    fn completion_masks_secret_outputs_and_message() {
+        const SECRET_MARKER: &str = "synthetic-secret-marker-7f3c9a";
+        const ENV_MARKER: &str = "synthetic-env-marker-4b2d1e";
+        const TOKEN_MARKER: &str = "synthetic-token-marker-9c8a60";
+        const REPLACE_MARKER: &str = "synthetic-replace-marker-1a2b3c";
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = SchedulerState::new("inst".to_owned());
+        state.register_worker(&registration("w1", &["linux"]), "worker-tok".to_owned());
+        let options = RunOptions {
+            secrets: BTreeMap::from([("TOKEN".to_owned(), SECRET_MARKER.to_owned())]),
+            environment_secrets: BTreeMap::from([(
+                "prod".to_owned(),
+                BTreeMap::from([("API_KEY".to_owned(), ENV_MARKER.to_owned())]),
+            )]),
+            token: TOKEN_MARKER.to_owned(),
+            replace_ghe_action_token_with_github_com: REPLACE_MARKER.to_owned(),
+            ..RunOptions::default()
+        };
+        state
+            .submit_run(
+                "push".to_owned(),
+                "{}".to_owned(),
+                vec![workflow()],
+                options,
+            )
+            .expect("submit");
+        let lease = state.try_lease("w1", &timing(), None, 1000).expect("lease");
+        let completion = JobCompletion {
+            protocol_version: PROTOCOL_VERSION,
+            lease_id: lease.lease_id.clone(),
+            result: JobResultKind::Failure,
+            outputs: BTreeMap::from([
+                ("masked".to_owned(), format!("value={SECRET_MARKER}")),
+                ("plain".to_owned(), "visible-output".to_owned()),
+            ]),
+            message: Some(format!(
+                "failed with {ENV_MARKER} and {TOKEN_MARKER} and {REPLACE_MARKER}"
+            )),
+        };
+        state
+            .complete_lease("w1", &lease.lease_id, &completion)
+            .expect("complete");
+        let status = state.run_status("1").expect("status");
+        assert_eq!(
+            status.jobs[0].outputs.get("masked").map(String::as_str),
+            Some("value=***")
+        );
+        assert_eq!(
+            status.jobs[0].outputs.get("plain").map(String::as_str),
+            Some("visible-output")
+        );
+        assert_eq!(
+            status.jobs[0].message.as_deref(),
+            Some("failed with *** and *** and ***")
+        );
+        state.save(Some(dir.path())).expect("save");
+        let raw = std::fs::read_to_string(dir.path().join("state.json")).expect("read");
+        for marker in [SECRET_MARKER, ENV_MARKER, TOKEN_MARKER, REPLACE_MARKER] {
+            assert!(!raw.contains(marker), "state.json leaked {marker}");
+        }
+        assert!(raw.contains("value=***"));
+        assert!(raw.contains("visible-output"));
+        assert!(raw.contains("failed with *** and *** and ***"));
+    }
+    #[test]
+    fn save_masks_secret_leaks_without_mutating_memory() {
+        const MARKER: &str = "synthetic-leak-marker-5d6e7f";
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = SchedulerState::new("inst".to_owned());
+        state.register_worker(&registration("w1", &["linux"]), "worker-tok".to_owned());
+        let options = RunOptions {
+            secrets: BTreeMap::from([("TOKEN".to_owned(), MARKER.to_owned())]),
+            ..RunOptions::default()
+        };
+        let (run_id, _) = state
+            .submit_run(
+                "push".to_owned(),
+                "{}".to_owned(),
+                vec![workflow()],
+                options,
+            )
+            .expect("submit");
+        let lease = state.try_lease("w1", &timing(), None, 1000).expect("lease");
+        let completion = JobCompletion {
+            protocol_version: PROTOCOL_VERSION,
+            lease_id: lease.lease_id.clone(),
+            result: JobResultKind::Success,
+            outputs: BTreeMap::new(),
+            message: None,
+        };
+        state
+            .complete_lease("w1", &lease.lease_id, &completion)
+            .expect("complete");
+        let run = state.runs.get_mut(&run_id).expect("run");
+        let job = &mut run.jobs[0];
+        job.outputs
+            .insert("raw".to_owned(), format!("prefix-{MARKER}"));
+        job.message = Some(MARKER.to_owned());
+        job.job_name = format!("job-{MARKER}");
+        job.workflow_file = format!("path/{MARKER}.yml");
+        job.labels.push(MARKER.to_owned());
+        state.save(Some(dir.path())).expect("save");
+        let raw = std::fs::read_to_string(dir.path().join("state.json")).expect("read");
+        assert!(!raw.contains(MARKER), "state.json leaked the secret");
+        assert!(raw.contains("prefix-***"));
+        let in_memory = &state.runs.get(&run_id).expect("run").jobs[0];
+        let expected_raw = format!("prefix-{MARKER}");
+        assert_eq!(
+            in_memory.outputs.get("raw").map(String::as_str),
+            Some(expected_raw.as_str())
+        );
+        assert_eq!(in_memory.message.as_deref(), Some(MARKER));
+        let loaded = SchedulerState::load(Some(dir.path())).expect("load");
+        let loaded_job = &loaded.runs.get(&run_id).expect("loaded run").jobs[0];
+        assert_eq!(
+            loaded_job.outputs.get("raw").map(String::as_str),
+            Some("prefix-***")
+        );
+        assert_eq!(loaded_job.message.as_deref(), Some("***"));
+        assert_eq!(loaded_job.job_name, "job-***");
+        assert_eq!(loaded_job.workflow_file, "path/***.yml");
+        assert!(loaded_job.labels.contains(&"***".to_owned()));
+    }
+
+    #[test]
+    fn snapshot_preserves_masked_content_and_saves_reloadable_state() {
+        const MARKER: &str = "synthetic-snapshot-marker-2f8b1c";
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = SchedulerState::new("inst".to_owned());
+        state.register_worker(&registration("w1", &["linux"]), "worker-tok".to_owned());
+        let options = RunOptions {
+            secrets: BTreeMap::from([("TOKEN".to_owned(), MARKER.to_owned())]),
+            ..RunOptions::default()
+        };
+        let (run_id, _) = state
+            .submit_run(
+                "push".to_owned(),
+                "{}".to_owned(),
+                vec![workflow()],
+                options,
+            )
+            .expect("submit");
+        let lease = state.try_lease("w1", &timing(), None, 1000).expect("lease");
+        let done = completion(&lease.lease_id, JobResultKind::Success);
+        state
+            .complete_lease("w1", &lease.lease_id, &done)
+            .expect("complete");
+        {
+            let run = state.runs.get_mut(&run_id).expect("run");
+            let job = &mut run.jobs[0];
+            job.outputs
+                .insert("raw".to_owned(), format!("value-{MARKER}"));
+            job.message = Some(format!("message-{MARKER}"));
+        }
+        let snapshot = state.snapshot();
+        let serialized = serde_json::to_string(&snapshot.persisted).expect("serialize");
+        assert!(!serialized.contains(MARKER), "snapshot leaked the secret");
+        assert!(serialized.contains("value-***"));
+        assert!(serialized.contains("message-***"));
+        snapshot.save(Some(dir.path())).expect("save");
+        let raw = std::fs::read_to_string(dir.path().join("state.json")).expect("read");
+        assert!(!raw.contains(MARKER), "state.json leaked the secret");
+        let loaded = SchedulerState::load(Some(dir.path())).expect("load");
+        let loaded_job = &loaded.runs.get(&run_id).expect("loaded run").jobs[0];
+        assert_eq!(
+            loaded_job.outputs.get("raw").map(String::as_str),
+            Some("value-***")
+        );
+        assert_eq!(loaded_job.message.as_deref(), Some("message-***"));
+    }
+
+    fn completion(lease_id: &str, result: JobResultKind) -> JobCompletion {
+        JobCompletion {
+            protocol_version: PROTOCOL_VERSION,
+            lease_id: lease_id.to_owned(),
+            result,
+            outputs: BTreeMap::new(),
+            message: None,
+        }
+    }
+
+    fn dag_workflow() -> act_protocol::WorkflowFile {
+        act_protocol::WorkflowFile {
+            path: "ci.yml".to_owned(),
+            content: "name: CI\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo a\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo b\n  c:\n    needs: a\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo c\n"
+                .to_owned(),
+        }
+    }
+
+    fn chain_workflow() -> act_protocol::WorkflowFile {
+        act_protocol::WorkflowFile {
+            path: "ci.yml".to_owned(),
+            content: "name: CI\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo a\n  c:\n    needs: a\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo c\n"
+                .to_owned(),
+        }
+    }
+
+    fn matrix_dependency_workflow() -> act_protocol::WorkflowFile {
+        act_protocol::WorkflowFile {
+            path: "ci.yml".to_owned(),
+            content: "name: CI\non: push\njobs:\n  a:\n    strategy:\n      matrix:\n        v: [1, 2]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo a\n  c:\n    needs: a\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo c\n"
+                .to_owned(),
+        }
+    }
+
+    #[test]
+    fn dependency_ready_schedules_without_stage_barrier() {
+        let mut state = SchedulerState::new("inst".to_owned());
+        for (worker_id, token) in [("w1", "t1"), ("w2", "t2"), ("w3", "t3")] {
+            state.register_worker(
+                &registration(worker_id, &["ubuntu-latest"]),
+                token.to_owned(),
+            );
+        }
+        let (run_id, count) = state
+            .submit_run(
+                "push".to_owned(),
+                "{}".to_owned(),
+                vec![dag_workflow()],
+                RunOptions::default(),
+            )
+            .expect("submit");
+        assert_eq!(count, 3);
+
+        let lease_a = state
+            .try_lease("w1", &timing(), None, 1000)
+            .expect("lease a");
+        assert_eq!(lease_a.job.job_id, "a");
+        let lease_b = state
+            .try_lease("w2", &timing(), None, 1000)
+            .expect("lease b");
+        assert_eq!(lease_b.job.job_id, "b");
+        // C depends on A, which is still leased, so no worker may lease it.
+        assert!(state.try_lease("w3", &timing(), None, 1000).is_none());
+
+        state
+            .complete_lease(
+                "w1",
+                &lease_a.lease_id,
+                &completion(&lease_a.lease_id, JobResultKind::Success),
+            )
+            .expect("complete a");
+        // A is terminal while B is still leased; C is ready without waiting
+        // for B, which the old stage barrier would have blocked.
+        let lease_c = state
+            .try_lease("w3", &timing(), None, 1000)
+            .expect("lease c");
+        assert_eq!(lease_c.job.job_id, "c");
+
+        state
+            .complete_lease(
+                "w2",
+                &lease_b.lease_id,
+                &completion(&lease_b.lease_id, JobResultKind::Success),
+            )
+            .expect("complete b");
+        assert_eq!(
+            state.run_status(&run_id).expect("status").state,
+            RunState::InProgress
+        );
+        state
+            .complete_lease(
+                "w3",
+                &lease_c.lease_id,
+                &completion(&lease_c.lease_id, JobResultKind::Success),
+            )
+            .expect("complete c");
+        assert_eq!(
+            state.run_status(&run_id).expect("status").state,
+            RunState::Success
+        );
+    }
+
+    #[test]
+    fn dependency_failure_or_skip_unblocks_dependents() {
+        for (result, expected, rank) in [
+            (JobResultKind::Failure, "failure", "failure"),
+            (JobResultKind::Skipped, "skipped", "skipped"),
+        ] {
+            let mut state = SchedulerState::new("inst".to_owned());
+            state.register_worker(&registration("w1", &["ubuntu-latest"]), "t1".to_owned());
+            state.register_worker(&registration("w2", &["ubuntu-latest"]), "t2".to_owned());
+            let (run_id, _) = state
+                .submit_run(
+                    "push".to_owned(),
+                    "{}".to_owned(),
+                    vec![chain_workflow()],
+                    RunOptions::default(),
+                )
+                .expect("submit");
+            let lease_a = state
+                .try_lease("w1", &timing(), None, 1000)
+                .expect("lease a");
+            assert_eq!(lease_a.job.job_id, "a");
+            // C blocks while its dependency A is not terminal.
+            assert!(state.try_lease("w2", &timing(), None, 1000).is_none());
+            state
+                .complete_lease(
+                    "w1",
+                    &lease_a.lease_id,
+                    &completion(&lease_a.lease_id, result),
+                )
+                .expect("complete a");
+            let lease_c = state
+                .try_lease("w2", &timing(), None, 1000)
+                .expect("lease c");
+            assert_eq!(lease_c.job.job_id, "c");
+            let dependency = lease_c
+                .job
+                .completed_jobs
+                .get("a")
+                .expect("dependency result propagated");
+            assert_eq!(dependency.result, rank);
+            assert_eq!(
+                state.run_status(&run_id).expect("status").state,
+                RunState::InProgress
+            );
+            state
+                .complete_lease(
+                    "w2",
+                    &lease_c.lease_id,
+                    &completion(&lease_c.lease_id, JobResultKind::Success),
+                )
+                .expect("complete c");
+            let expected_run_state = if expected == "failure" {
+                RunState::Failure
+            } else {
+                RunState::Success
+            };
+            assert_eq!(
+                state.run_status(&run_id).expect("status").state,
+                expected_run_state
+            );
+        }
+    }
+
+    #[test]
+    fn matrix_dependency_requires_all_combinations_terminal() {
+        let mut state = SchedulerState::new("inst".to_owned());
+        for (worker_id, token) in [("w1", "t1"), ("w2", "t2"), ("w3", "t3")] {
+            state.register_worker(
+                &registration(worker_id, &["ubuntu-latest"]),
+                token.to_owned(),
+            );
+        }
+        let (_, count) = state
+            .submit_run(
+                "push".to_owned(),
+                "{}".to_owned(),
+                vec![matrix_dependency_workflow()],
+                RunOptions::default(),
+            )
+            .expect("submit");
+        assert_eq!(count, 3);
+
+        let first = state
+            .try_lease("w1", &timing(), None, 1000)
+            .expect("lease a1");
+        let second = state
+            .try_lease("w2", &timing(), None, 1000)
+            .expect("lease a2");
+        assert_eq!(first.job.job_id, "a");
+        assert_eq!(second.job.job_id, "a");
+        assert_ne!(first.job.job_key, second.job.job_key);
+        assert!(state.try_lease("w3", &timing(), None, 1000).is_none());
+
+        state
+            .complete_lease(
+                "w1",
+                &first.lease_id,
+                &completion(&first.lease_id, JobResultKind::Success),
+            )
+            .expect("complete a1");
+        // One matrix combination of A is still leased, so C stays blocked.
+        assert!(state.try_lease("w1", &timing(), None, 1000).is_none());
+
+        state
+            .complete_lease(
+                "w2",
+                &second.lease_id,
+                &completion(&second.lease_id, JobResultKind::Success),
+            )
+            .expect("complete a2");
+        let lease_c = state
+            .try_lease("w3", &timing(), None, 1000)
+            .expect("lease c");
+        assert_eq!(lease_c.job.job_id, "c");
     }
 }

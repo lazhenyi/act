@@ -18,7 +18,9 @@ use axum::{Json, Router};
 use tokio::sync::Notify;
 
 use crate::services::SharedRuntimeAccess;
-use crate::state::{LeaseOpError, SchedulerState, Timing, now_unix_ms, random_id, tokens_match};
+use crate::state::{
+    LeaseOpError, SchedulerState, StateSnapshot, Timing, now_unix_ms, random_id, tokens_match,
+};
 
 /// Runtime configuration that service handlers need.
 #[derive(Debug, Clone)]
@@ -59,8 +61,9 @@ impl AppState {
             .map_err(|_| ApiError::internal("scheduler state lock poisoned"))
     }
 
-    pub(crate) fn persist(&self, state: &SchedulerState) {
-        if let Err(error) = state.save(self.settings.state_dir.as_deref()) {
+    /// Writes a snapshot to disk; callers must drop the state lock first.
+    pub(crate) fn persist(&self, snapshot: StateSnapshot) {
+        if let Err(error) = snapshot.save(self.settings.state_dir.as_deref()) {
             eprintln!("warning: failed to persist scheduler state: {error}");
         }
     }
@@ -256,15 +259,20 @@ async fn lease(
         tokio::pin!(notified);
         notified.as_mut().enable();
         let now = now_unix_ms();
-        let lease = {
+        let (lease, snapshot) = {
             let mut state = app.lock()?;
             let expired = state.expire_leases(now, &timing);
             let lease = state.try_lease(&worker_id, &timing, app.runtime_access.as_ref(), now);
-            if expired || lease.is_some() {
-                app.persist(&state);
-            }
-            lease
+            let snapshot = if expired || lease.is_some() {
+                Some(state.snapshot())
+            } else {
+                None
+            };
+            (lease, snapshot)
         };
+        if let Some(snapshot) = snapshot {
+            app.persist(snapshot);
+        }
         if lease.is_some() {
             return Ok(Json(LeaseResponse { lease }));
         }
@@ -291,11 +299,19 @@ async fn renew(
     check_protocol(request.protocol_version)?;
     let timing = app.settings.timing();
     let now = now_unix_ms();
-    let mut state = app.lock()?;
-    let expired = state.expire_leases(now, &timing);
-    let result = state.renew_lease(&worker_id, &lease_id, &timing, now);
-    if expired {
-        app.persist(&state);
+    let (result, snapshot) = {
+        let mut state = app.lock()?;
+        let expired = state.expire_leases(now, &timing);
+        let result = state.renew_lease(&worker_id, &lease_id, &timing, now);
+        let snapshot = if expired {
+            Some(state.snapshot())
+        } else {
+            None
+        };
+        (result, snapshot)
+    };
+    if let Some(snapshot) = snapshot {
+        app.persist(snapshot);
     }
     let (cancelled, lease_expires_unix_ms) = result?;
     Ok(Json(RenewResponse {
@@ -359,11 +375,12 @@ async fn complete(
     if completion.lease_id != lease_id {
         return Err(ApiError::bad_request("lease_id does not match path"));
     }
-    {
+    let snapshot = {
         let mut state = app.lock()?;
         state.complete_lease(&worker_id, &lease_id, &completion)?;
-        app.persist(&state);
-    }
+        state.snapshot()
+    };
+    app.persist(snapshot);
     app.notify.notify_waiters();
     Ok(StatusCode::NO_CONTENT)
 }
@@ -375,7 +392,7 @@ async fn submit_run(
 ) -> Result<Json<SubmitRunResponse>, ApiError> {
     require_admin(&app, &headers)?;
     check_protocol(request.protocol_version)?;
-    let (run_id, job_count) = {
+    let (run_id, job_count, snapshot) = {
         let mut state = app.lock()?;
         let result = match app.runner_config.as_deref() {
             Some(config) => state.submit_run_with_config(
@@ -393,9 +410,9 @@ async fn submit_run(
             ),
         };
         let (run_id, count) = result.map_err(ApiError::bad_request)?;
-        app.persist(&state);
-        (run_id, count)
+        (run_id, count, state.snapshot())
     };
+    app.persist(snapshot);
     app.notify.notify_waiters();
     Ok(Json(SubmitRunResponse { run_id, job_count }))
 }
@@ -426,12 +443,12 @@ async fn cancel_run(
     headers: HeaderMap,
 ) -> Result<Json<RunStatusResponse>, ApiError> {
     require_admin(&app, &headers)?;
-    let status = {
+    let (status, snapshot) = {
         let mut state = app.lock()?;
         let status = state.cancel_run(&run_id)?;
-        app.persist(&state);
-        status
+        (status, state.snapshot())
     };
+    app.persist(snapshot);
     app.notify.notify_waiters();
     Ok(Json(status))
 }

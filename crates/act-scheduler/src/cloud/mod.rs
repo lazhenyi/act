@@ -6,7 +6,9 @@
 //! and completed through the same lease machinery as HTTP workers.
 use crate::api::AppState;
 use crate::ssh;
-use crate::state::{LeaseOpError, SchedulerState, Timing, WorkerRecord, now_unix_ms};
+use crate::state::{
+    LeaseOpError, SchedulerState, Timing, WorkerRecord, dependencies_terminal, now_unix_ms,
+};
 use act_cloud::config::TargetMode;
 use act_cloud::providers::{
     CloudProvider, InstanceInfo, InstanceState, ProvisionContext, create_provider,

@@ -53,7 +53,9 @@ HTTPS, front those ports with a TLS-terminating proxy and pass the public
 The scheduler persists only sanitized run metadata in `state.json` and masked
 log files under `logs/`. Secrets and workflow source are never written to disk;
 unfinished jobs become failed after a restart instead of resuming without those
-values.
+values. Persistence builds an immutable sanitized snapshot while the scheduler
+state lock is held, then serializes and writes `state.json` after releasing it;
+a transactional store such as SQLite WAL is deliberately not adopted yet.
 
 ## Start workers
 
@@ -124,11 +126,16 @@ For private git repositories reachable by workers, use `--repo-url`,
   wrong worker are rejected. Expired leases requeue the job up to
   `--max-attempts`; cancellation is delivered through renewal and heartbeat
   responses.
-- A job is dispatched once every job in an earlier dependency stage is
-  terminal. Static `strategy.matrix` jobs are expanded by the scheduler into
-  per-combination jobs, so dynamic `runs-on: ${{ matrix.os }}` values route each
-  member to a matching worker; completed dependency results and outputs are
-  aggregated, passed in the job spec, and injected into `needs` on the worker.
+- Dependency-ready dynamic scheduling: a job is dispatched once every job it
+  declares in `needs` is terminal. Jobs with no `needs` are ready immediately,
+  so independent branches run concurrently instead of waiting on a global
+  stage barrier; a depended-on job expanded by `strategy.matrix` must have all
+  of its combinations terminal first. The local `act-runner` path retains
+  stage ordering for compatibility. Static `strategy.matrix` jobs are expanded
+  by the scheduler into per-combination jobs, so dynamic
+  `runs-on: ${{ matrix.os }}` values route each member to a matching worker;
+  completed dependency results and outputs are aggregated, passed in the job
+  spec, and injected into `needs` on the worker.
 - Git workspaces are fetched and checked out with `gix` into the per-attempt
   directory; private HTTPS URLs receive the optional short-lived token.
 - Logs are masked on the worker with secret values and registered `::add-mask::`

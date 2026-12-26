@@ -192,17 +192,22 @@ pub(super) fn spawn_lease_monitor(
                 _ = ticker.tick() => {
                     let timing = app.settings.timing();
                     let now = now_unix_ms();
-                    let result = {
+                    let (result, snapshot) = {
                         let Ok(mut state) = app.state.lock() else {
                             break;
                         };
                         let expired = state.expire_leases(now, &timing);
                         let result = state.renew_lease(&worker_id, &lease_id, &timing, now);
-                        if expired || result.is_ok() {
-                            app.persist(&state);
-                        }
-                        result
+                        let snapshot = if expired || result.is_ok() {
+                            Some(state.snapshot())
+                        } else {
+                            None
+                        };
+                        (result, snapshot)
                     };
+                    if let Some(snapshot) = snapshot {
+                        app.persist(snapshot);
+                    }
                     match result {
                         Ok((true, _)) => cancellation.cancel(),
                         Ok((false, _)) => {}
@@ -235,26 +240,26 @@ pub(super) async fn finish_lease(
     lease: &JobLease,
     completion: &JobCompletion,
 ) {
-    let changed = {
+    let snapshot = {
         let Ok(mut state) = app.state.lock() else {
             return;
         };
         match state.complete_lease(worker_id, &lease.lease_id, completion) {
             Ok(()) => {
                 state.workers.remove(worker_id);
-                app.persist(&state);
-                true
+                Some(state.snapshot())
             }
             Err(error) => {
                 eprintln!(
                     "warning: failed to complete cloud lease {}: {error:?}",
                     lease.lease_id
                 );
-                false
+                None
             }
         }
     };
-    if changed {
+    if let Some(snapshot) = snapshot {
+        app.persist(snapshot);
         app.notify.notify_waiters();
     }
 }

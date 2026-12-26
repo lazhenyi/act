@@ -276,19 +276,19 @@ fn spawn_housekeeping(
                 _ = shutdown.cancelled() => break,
                 _ = ticker.tick() => {
                     let timing = app.settings.timing();
-                    let changed = {
+                    let snapshot = {
                         let mut state = match app.state.lock() {
                             Ok(state) => state,
                             Err(_) => break,
                         };
                         if state.expire_leases(now_unix_ms(), &timing) {
-                            app.persist(&state);
-                            true
+                            Some(state.snapshot())
                         } else {
-                            false
+                            None
                         }
                     };
-                    if changed {
+                    if let Some(snapshot) = snapshot {
+                        app.persist(snapshot);
                         app.notify.notify_waiters();
                     }
                 }
